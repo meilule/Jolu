@@ -7,8 +7,14 @@ const PROFILE_URL: &str = "https://api.anthropic.com/api/oauth/profile";
 
 /// 不实现 Debug/Serialize：其中含完整授权，只在后端预检与提交之间传递。
 pub(crate) struct PreparedClaude {
+    /// 磁盘文件原文；切换账号写回时以它为基线，因此不混入钥匙串内容。
     pub(crate) files: Vec<(PathBuf, Option<Vec<u8>>)>,
+    /// macOS：凭证文件不存在、凭证来自钥匙串时的原文，只用于身份核实与「期间未变化」复核。
+    keychain: Option<Vec<u8>>,
     bundle: Option<Value>,
+}
+impl Drop for PreparedClaude {
+    fn drop(&mut self) { if let Some(bytes) = self.keychain.as_mut() { bytes.fill(0); } }
 }
 
 fn nonempty<'a>(value: &'a Value, pointer: &str) -> Option<&'a str> {
@@ -120,7 +126,8 @@ fn profile_or_fetch(saved: &[Value], token: &str, fetch: impl FnOnce(&str) -> Re
 
 fn prepare_at(paths: [PathBuf; 3], query: impl FnOnce(&str) -> Result<Value, String>) -> Result<PreparedClaude, String> {
     let files: Vec<_> = paths.into_iter().map(|path| read_optional(&path).map(|bytes| (path, bytes))).collect::<Result<_, _>>()?;
-    let bundle = if let Some(bytes) = &files[0].1 {
+    let keychain = if files[0].1.is_none() { crate::creds::claude_keychain_bytes() } else { None };
+    let bundle = if let Some(bytes) = files[0].1.as_ref().or(keychain.as_ref()) {
         let credentials: Value = serde_json::from_slice(bytes).map_err(|_| "Claude 凭据格式无效")?;
         if credentials.get("claudeAiOauth").is_some() {
             let token = nonempty(&credentials, "/claudeAiOauth/accessToken").ok_or("Claude 授权不完整")?;
@@ -133,15 +140,22 @@ fn prepare_at(paths: [PathBuf; 3], query: impl FnOnce(&str) -> Result<Value, Str
             Some(verified_bundle(&credentials, &profile, &query(token)?)?)
         } else { None }
     } else { None };
-    let prepared = PreparedClaude { files, bundle };
+    let prepared = PreparedClaude { files, keychain, bundle };
     prepared.check_unchanged()?;
     Ok(prepared)
 }
 
 impl PreparedClaude {
     pub(crate) fn check_unchanged(&self) -> Result<(), String> {
+        let changed = || "Claude 配置在身份核实期间发生变化，请重试".to_string();
         for (path, bytes) in &self.files {
-            if &read_optional(path)? != bytes { return Err("Claude 配置在身份核实期间发生变化，请重试".into()); }
+            if &read_optional(path)? != bytes { return Err(changed()); }
+        }
+        if let Some(bytes) = &self.keychain {
+            let mut current = crate::creds::claude_keychain_bytes().ok_or_else(changed)?;
+            let same = &current == bytes;
+            current.fill(0);
+            if !same { return Err(changed()); }
         }
         Ok(())
     }

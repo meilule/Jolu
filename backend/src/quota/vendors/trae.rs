@@ -469,6 +469,18 @@ fn auth_identity(auth: &Value) -> String {
     format!("{:x}", hash.finalize())
 }
 
+/// Trae 变体（`Trae` / `Trae CN`）的用户数据根，与 VS Code 系 Electron 应用的 userData 一致：
+/// Windows `%APPDATA%`，macOS `~/Library/Application Support`，其他 `~/.config`。
+pub(crate) fn trae_user_root(variant: &str) -> Option<PathBuf> {
+    #[cfg(windows)]
+    let base = std::env::var_os("APPDATA").map(PathBuf::from);
+    #[cfg(target_os = "macos")]
+    let base = crate::creds::home().map(|home| home.join("Library").join("Application Support"));
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let base = crate::creds::home().map(|home| home.join(".config"));
+    base.map(|base| base.join(variant))
+}
+
 pub(crate) fn source_auth(source_id: &str) -> Result<(PathBuf, Value), QuotaState> {
     if crate::validation::isolated() {
         return Err(unauthorized("隔离环境不读取本机 Trae 登录"));
@@ -482,10 +494,9 @@ pub(crate) fn source_auth(source_id: &str) -> Result<(PathBuf, Value), QuotaStat
             })
         }
     };
-    let Some(root) = std::env::var_os("APPDATA") else {
+    let Some(root) = trae_user_root(variant) else {
         return Err(unauthorized("未找到本机 Trae 用户数据目录"));
     };
-    let root = Path::new(&root).join(variant);
     let auth = read_auth(&root)?;
     if auth
         .get("host")

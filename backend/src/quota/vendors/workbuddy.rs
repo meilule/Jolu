@@ -54,14 +54,60 @@ fn runtime_output(mut command: Command, input: Vec<u8>) -> Result<Vec<u8>, Quota
     Ok(output)
 }
 
-fn runtime(edition: Edition) -> Option<PathBuf> {
-    let (name, folder, variable) = match edition {
-        Edition::Cn => ("WorkBuddy.exe", "WorkBuddy", "JOLU_WORKBUDDY_EXE"),
-        Edition::Ai => ("WorkBuddyAI.exe", "WorkBuddyAI", "JOLU_WORKBUDDY_AI_EXE"),
-    };
+/// 可用于解码加密登录的官方客户端，按优先级排列。环境变量覆盖时只返回覆盖值。
+/// 版本不对的客户端解不开（脚本校验 keyId），所以 macOS 上可以依次尝试多个候选。
+fn runtimes(edition: Edition) -> Vec<PathBuf> {
+    let variable = match edition { Edition::Cn => "JOLU_WORKBUDDY_EXE", Edition::Ai => "JOLU_WORKBUDDY_AI_EXE" };
     if let Some(path) = std::env::var_os(variable).map(PathBuf::from) {
-        return (path.is_absolute() && path.is_file() && path.file_name().is_some_and(|n| n.eq_ignore_ascii_case(name))).then_some(path);
+        let named = cfg!(not(windows)) || path.file_name().is_some_and(|n| n.eq_ignore_ascii_case(windows_exe(edition)));
+        return if path.is_absolute() && path.is_file() && named { vec![path] } else { Vec::new() };
     }
+    #[cfg(target_os = "macos")]
+    let found = {
+        let mut roots = vec![PathBuf::from("/Applications")];
+        if let Some(home) = crate::creds::home() { roots.push(home.join("Applications")); }
+        mac_runtimes(edition, &roots)
+    };
+    #[cfg(not(target_os = "macos"))]
+    let found: Vec<PathBuf> = windows_runtime(edition).into_iter().collect();
+    found
+}
+
+fn windows_exe(edition: Edition) -> &'static str {
+    match edition { Edition::Cn => "WorkBuddy.exe", Edition::Ai => "WorkBuddyAI.exe" }
+}
+
+/// macOS：`/Applications` 与 `~/Applications` 下名称以 WorkBuddy 开头的 .app，取 `Contents/MacOS` 里的主程序。
+/// 国际版的 .app 名称未经真机核实，因此不按名称排除，只把名称含 AI 的排在国际版前面、国内版后面。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn mac_runtimes(edition: Edition, roots: &[PathBuf]) -> Vec<PathBuf> {
+    let mut apps = Vec::new();
+    for root in roots {
+        let Ok(entries) = std::fs::read_dir(root) else { continue };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let lower = name.to_ascii_lowercase();
+            let Some(stem) = lower.strip_suffix(".app").filter(|stem| stem.starts_with("workbuddy")) else { continue };
+            let is_ai = stem["workbuddy".len()..].trim_start_matches([' ', '-', '_']).starts_with("ai");
+            let macos = entry.path().join("Contents").join("MacOS");
+            let Ok(binaries) = std::fs::read_dir(&macos) else { continue };
+            let mut binaries: Vec<PathBuf> = binaries.flatten().map(|b| b.path()).filter(|p| p.is_file()).collect();
+            binaries.sort();
+            // 优先与 .app 同名的主程序；Electron 的 Helper 在 Frameworks 下，这里不会出现。
+            let main = binaries.iter().find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(&name[..name.len() - 4])))
+                .or_else(|| binaries.iter().find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().to_ascii_lowercase().starts_with("workbuddy"))));
+            if let Some(main) = main { apps.push((is_ai != matches!(edition, Edition::Ai), main.clone())); }
+        }
+    }
+    apps.sort_by(|a, b| a.0.cmp(&b.0));
+    apps.dedup_by(|a, b| a.1 == b.1);
+    apps.into_iter().map(|(_, path)| path).collect()
+}
+
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn windows_runtime(edition: Edition) -> Option<PathBuf> {
+    let name = windows_exe(edition);
+    let folder = match edition { Edition::Cn => "WorkBuddy", Edition::Ai => "WorkBuddyAI" };
     for variable in ["LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)"] {
         if let Some(root) = std::env::var_os(variable).map(PathBuf::from) {
             for path in [root.join("Programs").join(folder).join(name), root.join(folder).join(name)] {
@@ -84,6 +130,21 @@ fn runtime(edition: Edition) -> Option<PathBuf> {
     None
 }
 
+/// 用官方客户端运行时在内存中解码 sym-v1 密文；只返回符合令牌字符集的结果。
+fn decode_token(executable: PathBuf, sealed: &Value) -> Result<String, QuotaState> {
+    let mut command = Command::new(executable);
+    for (key, _) in std::env::vars_os() {
+        let name = key.to_string_lossy().to_ascii_uppercase();
+        if name.starts_with("NODE_") || name.starts_with("ELECTRON_") { command.env_remove(key); }
+    }
+    command.env("ELECTRON_RUN_AS_NODE", "1").args(["-e", include_str!("workbuddy_auth.cjs")]);
+    let output = runtime_output(command, sealed.to_string().into_bytes())?;
+    let result: Value = serde_json::from_slice(&output).map_err(|_| QuotaState::Failed { reason: "WorkBuddy 凭证读取结果无效".into() })?;
+    result.get("token").and_then(Value::as_str).filter(|t| !t.is_empty() && t.len() <= 32768 && t.bytes().all(|b| b.is_ascii_alphanumeric() || b"._~+/-=".contains(&b)))
+        .map(str::to_string)
+        .ok_or_else(|| QuotaState::Unsupported { reason: "无法读取此版本 WorkBuddy 的加密登录；客户端密钥或加密格式不匹配".into() })
+}
+
 fn resolve_session(edition: Edition, mut value: Value, now: chrono::DateTime<chrono::Utc>) -> Result<Session, QuotaState> {
     // 域名/到期时间先检查，未知来源不启动运行时。
     if edition.base(text(&value["auth"], "domain").unwrap_or_default()).is_none() {
@@ -93,18 +154,16 @@ fn resolve_session(edition: Edition, mut value: Value, now: chrono::DateTime<chr
         return Err(QuotaState::Unauthorized { reason: "所选 WorkBuddy 版本登录已过期，请在对应原工具刷新登录".into() });
     }
     if matches!(parse_session(edition, &value, now), Session::Encrypted) {
-        let executable = runtime(edition).ok_or_else(|| QuotaState::Unsupported { reason: "未找到对应 WorkBuddy 官方客户端，无法读取加密登录；请检查安装路径".into() })?;
-        let mut command = Command::new(executable);
-        for (key, _) in std::env::vars_os() {
-            let name = key.to_string_lossy().to_ascii_uppercase();
-            if name.starts_with("NODE_") || name.starts_with("ELECTRON_") { command.env_remove(key); }
+        let executables = runtimes(edition);
+        let mut error = QuotaState::Unsupported { reason: "未找到对应 WorkBuddy 官方客户端，无法读取加密登录；请检查安装路径".into() };
+        let mut token = None;
+        for executable in executables {
+            match decode_token(executable, &value["auth"]["accessToken"]) {
+                Ok(decoded) => { token = Some(decoded); break; }
+                Err(failure) => error = failure,
+            }
         }
-        command.env("ELECTRON_RUN_AS_NODE", "1").args(["-e", include_str!("workbuddy_auth.cjs")]);
-        let output = runtime_output(command, value["auth"]["accessToken"].to_string().into_bytes())?;
-        let result: Value = serde_json::from_slice(&output).map_err(|_| QuotaState::Failed { reason: "WorkBuddy 凭证读取结果无效".into() })?;
-        let token = result.get("token").and_then(Value::as_str).filter(|t| !t.is_empty() && t.len() <= 32768 && t.bytes().all(|b| b.is_ascii_alphanumeric() || b"._~+/-=".contains(&b)))
-            .ok_or_else(|| QuotaState::Unsupported { reason: "无法读取此版本 WorkBuddy 的加密登录；客户端密钥或加密格式不匹配".into() })?;
-        value["auth"]["accessToken"] = json!(token);
+        value["auth"]["accessToken"] = json!(token.ok_or(error)?);
     }
     match parse_session(edition, &value, now) {
         session @ Session::Ready { .. } => Ok(session),
@@ -142,9 +201,16 @@ impl Edition {
     }
 }
 
+/// 与 magpie workbuddy 插件 desktopFile 一致：Windows `%LOCALAPPDATA%`，
+/// macOS `~/Library/Application Support`，其他平台 `~/.local/share`，其下 `CodeBuddyExtension/Data/Public/auth`。
 fn auth_dir() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
-        .map(|dir| dir.join("CodeBuddyExtension").join("Data").join("Public").join("auth"))
+    #[cfg(windows)]
+    let root = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    #[cfg(target_os = "macos")]
+    let root = crate::creds::home().map(|home| home.join("Library").join("Application Support"));
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let root = crate::creds::home().map(|home| home.join(".local").join("share"));
+    root.map(|dir| dir.join("CodeBuddyExtension").join("Data").join("Public").join("auth"))
 }
 
 fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
@@ -594,6 +660,27 @@ pub(crate) fn source_account(source_id: &str) -> Result<Option<String>, QuotaSta
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mac_runtimes_pick_main_binaries_and_order_by_edition() {
+        let root = std::env::temp_dir().join(format!("jolu-wb-apps-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (system, user) = (root.join("Applications"), root.join("home-Applications"));
+        let binary = |app: &Path, name: &str| {
+            let dir = app.join("Contents").join("MacOS");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(name), b"").unwrap();
+            dir.join(name)
+        };
+        let cn = binary(&system.join("WorkBuddy.app"), "WorkBuddy");
+        let ai = binary(&user.join("WorkBuddy AI.app"), "WorkBuddy AI");
+        binary(&system.join("Other.app"), "Other");
+        std::fs::create_dir_all(system.join("WorkBuddy Broken.app")).unwrap();
+        let roots = [system.clone(), user.clone(), root.join("missing")];
+        assert_eq!(mac_runtimes(Edition::Cn, &roots), vec![cn.clone(), ai.clone()]);
+        assert_eq!(mac_runtimes(Edition::Ai, &roots), vec![ai, cn]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn checkin_credentials_keep_account_from_the_same_verified_session() {

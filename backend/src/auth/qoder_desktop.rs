@@ -90,8 +90,52 @@ fn parse_usage(value: &Value) -> QuotaState {
 
 fn auth_path(edition: &str) -> Result<PathBuf, QuotaState> {
     let (_, _, directory) = endpoints(edition).map_err(|_| unsupported("未知 Qoder 版本"))?;
-    let root = std::env::var_os("APPDATA").ok_or_else(|| unauthorized("未找到 Qoder 桌面端登录目录"))?;
-    Ok(PathBuf::from(root).join(directory).join("auth.v1.dat"))
+    #[cfg(windows)]
+    let root = std::env::var_os("APPDATA").map(PathBuf::from);
+    #[cfg(target_os = "macos")]
+    let root = crate::creds::home().map(|home| home.join("Library").join("Application Support"));
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let root = crate::creds::home().map(|home| home.join(".config"));
+    let root = root.ok_or_else(|| unauthorized("未找到 Qoder 桌面端登录目录"))?;
+    Ok(root.join(directory).join("auth.v1.dat"))
+}
+
+/// macOS 上 Electron safeStorage 的 `v10` 格式（Chromium os_crypt mac 版）：
+/// 密钥 = PBKDF2-HMAC-SHA1(钥匙串口令, "saltysalt", 1003 次, 16 字节)，IV 为 16 个空格，AES-128-CBC + PKCS7。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn decrypt_safe_storage_v10_cbc(encrypted: &[u8], password: &[u8]) -> Result<Vec<u8>, ()> {
+    use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyIvInit};
+    let body = encrypted.strip_prefix(b"v10").filter(|body| !body.is_empty() && body.len() % 16 == 0).ok_or(())?;
+    let mut key = [0u8; 16];
+    ring::pbkdf2::derive(ring::pbkdf2::PBKDF2_HMAC_SHA1, std::num::NonZeroU32::new(1003).ok_or(())?, b"saltysalt", password, &mut key);
+    let result = cbc::Decryptor::<aes::Aes128>::new(&key.into(), &[b' '; 16].into())
+        .decrypt_padded_vec_mut::<Pkcs7>(body).map_err(|_| ());
+    key.fill(0);
+    result
+}
+
+/// macOS：auth.v1.dat 由 safeStorage 用钥匙串口令加密。条目名是「<应用名> Safe Storage」，
+/// Qoder 国内 / 国际版的应用名未经真机核实，因此列出名字含 Qoder 的条目，按版本偏好排序后逐个试解，
+/// 解得开且是合法 JSON 的才算数（CBC 用错密钥几乎必然在填充或 JSON 上失败）。
+#[cfg(target_os = "macos")]
+fn mac_local_auth(edition: &str, encrypted: &[u8]) -> Result<Value, QuotaState> {
+    let denied = |error: crate::infra::keychain::KeychainError| unauthorized(error.reason());
+    let mut entries: Vec<(String, Option<String>)> = crate::infra::keychain::list_services("").map_err(denied)?
+        .into_iter().filter(|(service, _)| { let lower = service.to_ascii_lowercase(); lower.contains("qoder") && lower.ends_with(" safe storage") }).collect();
+    if entries.is_empty() { return Err(unauthorized("钥匙串里没有找到 Qoder 的登录密钥，请先在 Qoder 登录或使用浏览器授权")); }
+    entries.sort_by_key(|(service, _)| service.to_ascii_lowercase().contains("cn") != (edition == "cn"));
+    let mut last = unauthorized("无法解锁 Qoder 登录，请使用浏览器授权");
+    for (service, account) in entries {
+        let mut password = match crate::infra::keychain::read_password(&service, account.as_deref()) { Ok(password) => password, Err(error) => { last = denied(error); continue } };
+        let plain = decrypt_safe_storage_v10_cbc(encrypted, &password);
+        password.fill(0);
+        if let Ok(mut plain) = plain {
+            let value = serde_json::from_slice::<Value>(&plain);
+            plain.fill(0);
+            if let Ok(value) = value { return Ok(value); }
+        }
+    }
+    Err(last)
 }
 
 fn read_file(path: &std::path::Path) -> Result<Vec<u8>, QuotaState> {
@@ -113,9 +157,15 @@ fn decrypt(encrypted: &[u8], key: &[u8]) -> Result<Value, QuotaState> {
 
 pub(crate) fn local_session(edition: &str) -> Result<Session, QuotaState> {
     if crate::validation::isolated() { return Err(unauthorized("隔离环境不读取本机 Qoder 登录")); }
-    if !cfg!(windows) { return Err(unsupported("本机 Qoder 登录解锁目前仅支持 Windows，请使用浏览器授权")); }
+    if !cfg!(any(windows, target_os = "macos")) { return Err(unsupported("本机 Qoder 登录解锁目前仅支持 Windows 与 macOS，请使用浏览器授权")); }
     let path = auth_path(edition)?;
     let encrypted = read_file(&path)?;
+    #[cfg(target_os = "macos")]
+    {
+        let value = mac_local_auth(edition, &encrypted)?;
+        return parse_local_auth(&value, chrono::Utc::now());
+    }
+    #[allow(unreachable_code)]
     let state: Value = serde_json::from_slice(&read_file(&path.with_file_name("Local State"))?).map_err(|_| failed("Qoder 本机加密配置无效"))?;
     let wrapped = state.pointer("/os_crypt/encrypted_key").and_then(Value::as_str).and_then(|s| STANDARD.decode(s).ok()).filter(|key| key.starts_with(b"DPAPI") && key.len() > 5)
         .ok_or_else(|| unsupported("Qoder 本机密钥格式不受支持，请使用浏览器授权"))?;
@@ -253,6 +303,22 @@ pub(crate) fn poll_login(edition: &str, nonce: &str, verifier: &str, machine_id:
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn safe_storage_v10_cbc_round_trip() {
+        use aes::cipher::{block_padding::Pkcs7, BlockEncryptMut, KeyIvInit};
+        let mut key = [0u8; 16];
+        ring::pbkdf2::derive(ring::pbkdf2::PBKDF2_HMAC_SHA1, std::num::NonZeroU32::new(1003).unwrap(), b"saltysalt", b"synthetic-password", &mut key);
+        let body = cbc::Encryptor::<aes::Aes128>::new(&key.into(), &[b' '; 16].into())
+            .encrypt_padded_vec_mut::<Pkcs7>(br#"{"schemaVersion":1}"#);
+        let mut encrypted = b"v10".to_vec();
+        encrypted.extend_from_slice(&body);
+        assert_eq!(decrypt_safe_storage_v10_cbc(&encrypted, b"synthetic-password").unwrap(), br#"{"schemaVersion":1}"#);
+        let wrong = decrypt_safe_storage_v10_cbc(&encrypted, b"other-password");
+        assert!(wrong.is_err() || serde_json::from_slice::<Value>(&wrong.unwrap()).is_err(), "错误口令不能得到合法 JSON");
+        assert!(decrypt_safe_storage_v10_cbc(&body, b"synthetic-password").is_err(), "缺 v10 前缀");
+        assert!(decrypt_safe_storage_v10_cbc(b"v10", b"synthetic-password").is_err());
+    }
 
     #[test]
     #[ignore = "鼠鼠已授权：只读查询两区活动，仅输出白名单活动字段，不领取、不输出账号或凭证"]

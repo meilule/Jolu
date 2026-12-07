@@ -471,12 +471,22 @@ fn user_bin_dirs(home: &Path) -> Vec<PathBuf> {
 
 /// 用户级 CLI 安装目录（macOS / Linux）：magpie `UserBinDirs` 的非 Windows 版（proc/path_other.go
 /// `userDirs` 的固定清单部分）。2026-11-17 补：以前只有 Windows 版，macOS / Linux 的发行构建编不过。
+/// 2026-12-07 补 Homebrew（Apple 芯片 `/opt/homebrew/bin`、Intel `/usr/local/bin`）：从访达 / 程序坞启动的
+/// mac 应用只继承 `/usr/bin:/bin:/usr/sbin:/sbin`，用 brew 装的 node、claude、codex 都不在进程 PATH 里。
 #[cfg(not(windows))]
 fn user_bin_dirs(home: &Path) -> Vec<PathBuf> {
-    [".local/bin", ".npm-global/bin", ".npm/bin", ".bun/bin", ".volta/bin", ".asdf/shims", ".local/share/mise/shims", ".cargo/bin", ".deno/bin", "Library/pnpm", ".local/share/pnpm"]
+    let mut dirs: Vec<PathBuf> = [".local/bin", ".npm-global/bin", ".npm/bin", ".bun/bin", ".volta/bin", ".asdf/shims", ".local/share/mise/shims", ".cargo/bin", ".deno/bin", "Library/pnpm", ".local/share/pnpm"]
         .iter()
         .map(|dir| home.join(dir))
-        .collect()
+        .collect();
+    dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
+    dirs
+}
+
+/// 非 Windows 的兜底命令目录（给需要拼子进程 PATH 的调用方用）。
+#[cfg(not(windows))]
+pub(crate) fn unix_fallback_bin_dirs(home: &Path) -> Vec<PathBuf> {
+    user_bin_dirs(home)
 }
 
 /// 各家官方安装器 / 桌面版的固定落点：装完不在 PATH 里，也不在通用兜底目录里。
@@ -684,7 +694,7 @@ pub(crate) fn forget_bin_lookups() {
 /// 命令查找：进程 PATH 失败后，依次在 Windows 兜底目录、注册表 PATH、各家固定落点里找
 /// `name.exe` / `name.cmd` / `name.bat`。固定落点放最后：它是兜底，PATH 上有的优先。
 /// 结果按目录戳缓存（见上方 T5 说明）；「找不到」同样缓存。
-/// 非 Windows 只有进程 PATH（magpie 的 binAt 在非 Windows 也只补 Homebrew，这里没有）。
+/// 非 Windows：进程 PATH 之后是 `user_bin_dirs` 的用户目录与 Homebrew 目录（同 magpie binAt 补 Homebrew）。
 pub(crate) fn find_bin(name: &str, home: &Path) -> Option<PathBuf> {
     let key = format!("{name}\0{}", home.to_string_lossy());
     looked(&LOOKS, &key, &look_env(home), std::time::Instant::now(), || take_stamp(home), |fallback| find_bin_fresh(name, home, fallback))

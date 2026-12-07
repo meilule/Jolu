@@ -49,7 +49,7 @@ pub(crate) fn account_for_secret(platform: &str, expected: &str) -> Option<Strin
             account_from_snapshot(platform, expected, &auth, None)
         }
         "claude" => {
-            let auth = read_json(crate::creds::claude_dir()?.join(".credentials.json"))?;
+            let auth = crate::creds::claude_credentials_json()?;
             let profile = claude_profile_path().and_then(read_json);
             account_from_snapshot(platform, expected, &auth, profile.as_ref())
         }
@@ -104,10 +104,11 @@ fn claude_profile_path() -> Option<PathBuf> {
 }
 
 fn detect_claude() -> LoginDetection {
-    let Some(dir) = crate::creds::claude_dir() else {
+    if crate::creds::claude_dir().is_none() {
         return LoginDetection { message: Some("无法确定用户目录".into()), ..Default::default() };
-    };
-    let credentials = read_json(dir.join(".credentials.json"));
+    }
+    // macOS 上凭证在钥匙串里，统一入口会在没有文件时去读钥匙串。
+    let credentials = crate::creds::claude_credentials_json();
     let profile = claude_profile_path().and_then(read_json);
     parse_claude(credentials.as_ref(), profile.as_ref())
 }

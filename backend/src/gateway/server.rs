@@ -894,7 +894,7 @@ mod tests {
         assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
         let body = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
         let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(value["error"]["message"], "浏览器授权无法解锁，请使用原 Windows 用户重新授权");
+        assert_eq!(value["error"]["message"], "浏览器授权无法解锁，请使用原系统用户重新授权");
     }
 
     /// models 端点真实清单：API 连接调上游 /v1/models（mock），订阅连接用内置清单。
@@ -1106,12 +1106,20 @@ mod tests {
         assert!(request.contains("\"stream\":false"), "{request}");
         assert!(request.contains("\"role\":\"user\""), "{request}");
 
-        // 统一网关：Gemini 入口同样写路由流水，识别新版 UA；不带会话标识时不猜会话
+        // 统一网关：Gemini 入口同样写路由流水，识别新版 UA；Gemini CLI 不带会话头，
+        // 按首轮用户对话指纹稳定归组到 gw: 会话（与 routed_session_identity 同一算法）
         crate::gateway::route_log::flush();
         let rows = crate::gateway::route_log::recent(&deps.db.lock().unwrap(), 5).unwrap();
         let row = rows.iter().find(|r| r.requested_model == "gem/gemini-2.5-pro").expect("Gemini 请求应写入路由流水");
         assert_eq!((row.agent.as_deref(), row.result.as_str(), row.connection_id.as_deref()), (Some("gemini"), "ok", Some("c-gem")));
-        assert_eq!(row.session_id, None);
+        let expected = crate::gateway::wire::routed_session_identity(
+            Some("gemini"),
+            &axum::http::HeaderMap::new(),
+            br#"{"contents":[{"role":"user","parts":[{"text":"hello"}]}]}"#,
+        )
+        .expect("有首轮用户对话就能归组");
+        assert!(expected.session_id.starts_with("gw:"));
+        assert_eq!(row.session_id.as_deref(), Some(expected.session_id.as_str()));
     }
 
     #[tokio::test]
@@ -1351,13 +1359,31 @@ mod tests {
         };
         assert_eq!(row.request_id, Some(request_id), "与路由流水同一个 request_id");
 
-        // 没有会话标识（不带会话头、请求体也没有 metadata）：照常转发，不建快照
+        // 没有原生会话标识（不带会话头、请求体也没有 metadata）：照常转发，
+        // 按首轮用户对话指纹归到 gw: 会话并单独建快照，不并进上面那个原生会话
         let res = send(None).await.unwrap();
         assert_eq!(res.status(), reqwest::StatusCode::OK);
         let _ = res.text().await.unwrap();
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-        let count: i64 = deps.db.lock().unwrap().query_row("SELECT COUNT(*) FROM gateway_context_snapshot", [], |r| r.get(0)).unwrap();
-        assert_eq!(count, 1);
+        let expected = crate::gateway::wire::routed_session_identity(Some("claude-code"), &axum::http::HeaderMap::new(), anonymous.as_bytes())
+            .expect("有首轮用户对话就能归组");
+        assert!(expected.session_id.starts_with("gw:"));
+        let mut latest = None;
+        for _ in 0..100 {
+            let found: Option<(i64, String, String)> = deps.db.lock().unwrap().query_row(
+                "SELECT (SELECT COUNT(*) FROM gateway_context_snapshot), session_platform, session_id
+                 FROM gateway_context_snapshot ORDER BY id DESC LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            ).ok();
+            if found.as_ref().is_some_and(|(count, _, _)| *count >= 2) {
+                latest = found;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let (count, platform, session_id) = latest.expect("匿名请求应在 5 秒内按 gw: 会话建快照");
+        assert_eq!(count, 2);
+        assert_eq!((platform.as_str(), session_id.as_str()), (expected.platform.as_str(), expected.session_id.as_str()));
     }
 
     /// 隐私脱敏（P5）端到端：开启后上游只见占位符，调用方从回复里拿回真值。

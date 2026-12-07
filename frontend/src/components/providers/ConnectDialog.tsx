@@ -365,6 +365,7 @@ export function ConnectDialog({ platform: initialPlatform, actions, onClose, onS
                 onDetect={() => void detect()}
                 browserPending={browser.pending}
                 browserMessage={browser.message}
+                browserLoginUrl={browser.loginUrl}
                 browserSupported={browser.supported}
                 browserReady={!!browser.detection?.found}
                 onBrowser={() => { if (savingRef.current) return; ++loginRequest.current; setDetection(null); setError(null); void browser.start() }}
@@ -531,7 +532,7 @@ export function ConnectDialog({ platform: initialPlatform, actions, onClose, onS
   )
 }
 
-function SubscriptionSection({ providerName, detecting, detection, onDetect, tabs, browserPending, browserMessage, browserSupported, browserReady, onBrowser }: {
+function SubscriptionSection({ providerName, detecting, detection, onDetect, tabs, browserPending, browserMessage, browserLoginUrl, browserSupported, browserReady, onBrowser }: {
   platform: PlatformId
   providerName: string
   detecting: boolean
@@ -540,6 +541,7 @@ function SubscriptionSection({ providerName, detecting, detection, onDetect, tab
   tabs: boolean
   browserPending: boolean
   browserMessage: string | null
+  browserLoginUrl: string | null
   browserSupported: boolean
   browserReady: boolean
   onBrowser: () => void
@@ -600,9 +602,38 @@ function SubscriptionSection({ providerName, detecting, detection, onDetect, tab
         <div className="flex min-w-0 flex-col gap-1">
           <span className="text-[13px] font-medium text-jn-text">{browserPending ? "等待浏览器授权与额度验证" : detecting ? "正在读取本地登录" : "尚未获取有效登录"}</span>
           <span role="status" className="text-xs text-jn-text-3">{browserPending ? browserMessage ?? "请在系统默认浏览器完成官方登录，验证成功后会自动返回。" : detection?.message ?? "读取或授权成功后才能保存连接。"}</span>
+          {browserPending && browserLoginUrl && <CopyLoginUrl url={browserLoginUrl} />}
         </div>
       </div>
     </>
+  )
+}
+
+/**
+ * 浏览器没有自动弹出时的备用办法：复制官方授权链接，自己粘到浏览器打开。
+ * 待确认：设计稿没有这个状态，布局按 2026-12-07 与鼠鼠确认的线框（等待卡片内一行低强调文字按钮）。
+ */
+function CopyLoginUrl({ url }: { url: string }) {
+  const toast = useToast()
+  const [copied, setCopied] = useState(false)
+  useEffect(() => {
+    if (!copied) return
+    const timer = window.setTimeout(() => setCopied(false), 2_000)
+    return () => window.clearTimeout(timer)
+  }, [copied])
+  const copy = () => {
+    void navigator.clipboard.writeText(url).then(() => {
+      setCopied(true)
+      toast.success("已复制", "粘贴到浏览器地址栏打开；完成后这里会自动继续")
+    }, () => toast.danger("复制失败", "请重试"))
+  }
+  return (
+    <div className="mt-1 flex flex-wrap items-center gap-2">
+      <span className="text-xs text-jn-text-3">浏览器没有弹出？</span>
+      <Button kind="ghost" size="sm" icon={copied ? "check" : "copy"} onClick={copy}>
+        {copied ? "已复制" : "复制授权链接"}
+      </Button>
+    </div>
   )
 }
 

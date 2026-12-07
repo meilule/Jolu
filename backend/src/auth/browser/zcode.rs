@@ -120,7 +120,9 @@ fn poll_token() -> Result<String, String> {
 }
 #[cfg(not(windows))]
 fn poll_token() -> Result<String, String> {
-    Err("ZCode 浏览器授权当前仅支持 Windows".into())
+    let mut bytes = [0u8; 32];
+    getrandom::getrandom(&mut bytes).map_err(|_| "无法生成 ZCode 授权安全随机数".to_string())?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 fn client() -> Result<reqwest::blocking::Client, String> {

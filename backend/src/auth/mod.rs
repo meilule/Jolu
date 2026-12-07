@@ -12,6 +12,7 @@ pub(crate) mod creds;
 pub(crate) mod current_connection;
 pub(crate) mod local_active;
 pub(crate) mod local_enroll;
+pub(crate) mod local_key;
 pub(crate) mod login_detect;
 pub(crate) mod opencode;
 pub(crate) mod provider_key;

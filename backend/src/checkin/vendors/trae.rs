@@ -279,8 +279,7 @@ fn quota_error(value: crate::quota::QuotaState) -> Outcome {
 }
 
 fn native_root() -> Result<PathBuf, Outcome> {
-    std::env::var_os("APPDATA")
-        .map(|v| PathBuf::from(v).join("Trae CN"))
+    crate::trae_quota::trae_user_root("Trae CN")
         .ok_or_else(|| Outcome::new(State::Failed, "未找到 Trae 国内版用户目录"))
 }
 
@@ -387,9 +386,39 @@ fn hardware_uuid() -> Result<String, Outcome> {
     }
 }
 
-#[cfg(not(windows))]
+/// macOS：读 IOPlatformExpertDevice 的 IOPlatformUUID（硬件 UUID，对应 Windows 的 SMBIOS UUID）。
+/// 待真机核对：Trae mac 客户端签到时上报的是否就是这个值。
+#[cfg(target_os = "macos")]
+fn hardware_uuid() -> Result<String, Outcome> {
+    use std::process::{Command, Stdio};
+    let mut child = Command::new("/usr/sbin/ioreg")
+        .args(["-rd1", "-c", "IOPlatformExpertDevice"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| device_error())?;
+    match crate::proc::wait_or_kill_tree(&mut child, Duration::from_secs(5), Duration::from_millis(20)) {
+        Some(status) if status.success() => {}
+        _ => return Err(device_error()),
+    }
+    let output = child.wait_with_output().map_err(|_| device_error())?;
+    ioreg_platform_uuid(&String::from_utf8_lossy(&output.stdout))
+        .filter(|uuid| valid_uuid(uuid))
+        .ok_or_else(device_error)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn hardware_uuid() -> Result<String, Outcome> {
     Err(device_error())
+}
+
+/// 从 `ioreg -rd1 -c IOPlatformExpertDevice` 输出里取 `"IOPlatformUUID" = "…"`。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn ioreg_platform_uuid(text: &str) -> Option<String> {
+    text.lines().find_map(|line| {
+        let rest = line.trim().strip_prefix("\"IOPlatformUUID\"")?.trim_start().strip_prefix('=')?.trim();
+        Some(rest.strip_prefix('"')?.strip_suffix('"')?.to_string())
+    })
 }
 
 fn business_error(value: &Value) -> Option<Outcome> {
@@ -486,6 +515,14 @@ fn beijing_period(seconds: i64) -> Option<(String, i64)> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn ioreg_platform_uuid_is_parsed() {
+        let sample = "+-o J314sAP  <class IOPlatformExpertDevice>\n    {\n      \"IOPlatformSerialNumber\" = \"SYNTHETIC\"\n      \"IOPlatformUUID\" = \"12345678-1234-1234-1234-123456789ABC\"\n    }\n";
+        assert_eq!(ioreg_platform_uuid(sample).as_deref(), Some("12345678-1234-1234-1234-123456789ABC"));
+        assert!(valid_uuid("12345678-1234-1234-1234-123456789ABC"));
+        assert_eq!(ioreg_platform_uuid("\"IOPlatformSerialNumber\" = \"x\""), None);
+    }
 
     #[test]
     fn status_requires_boolean_flags_and_preserves_account_and_device_distinction() {

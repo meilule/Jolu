@@ -79,8 +79,10 @@ fn random(bytes: usize) -> Result<String, String> {
     Ok(URL_SAFE_NO_PAD.encode(data))
 }
 #[cfg(not(windows))]
-fn random(_: usize) -> Result<String, String> {
-    Err("Trae 浏览器授权当前仅支持 Windows".into())
+fn random(bytes: usize) -> Result<String, String> {
+    let mut data = vec![0; bytes];
+    getrandom::getrandom(&mut data).map_err(|_| "无法生成 Trae 授权随机数".to_string())?;
+    Ok(URL_SAFE_NO_PAD.encode(data))
 }
 
 // 官方 ExchangeToken 要求 DeviceInfo.DevicePublicKey。临时密钥仅在 CNG 内存中生成，
@@ -148,7 +150,28 @@ fn device_public_key() -> Result<String, String> {
 }
 #[cfg(not(windows))]
 fn device_public_key() -> Result<String, String> {
-    Err(ERROR.into())
+    ring_public_key_pem()
+}
+
+/// 非 Windows：用 ring 在内存里生成临时 P-256 密钥对，只导出公钥（与 Windows CNG 版一样不落盘、不复用）。
+/// 拼出的 SubjectPublicKeyInfo 与 Windows 版逐字节同构：同一段 DER 前缀 + 64 字节 X/Y。
+#[cfg_attr(windows, allow(dead_code))]
+fn ring_public_key_pem() -> Result<String, String> {
+    use ring::{rand::SystemRandom, signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_ASN1_SIGNING}};
+    const SPKI_P256_PREFIX: [u8; 27] = [
+        0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06,
+        0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00, 0x04,
+    ];
+    let rng = SystemRandom::new();
+    let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).map_err(|_| ERROR.to_string())?;
+    let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref(), &rng).map_err(|_| ERROR.to_string())?;
+    let point = pair.public_key().as_ref();
+    if point.len() != 65 || point[0] != 0x04 { return Err(ERROR.into()); }
+    let mut der = SPKI_P256_PREFIX.to_vec();
+    der.extend_from_slice(&point[1..]);
+    let encoded = STANDARD.encode(der);
+    let lines = encoded.as_bytes().chunks(64).map(|c| std::str::from_utf8(c).unwrap_or_default()).collect::<Vec<_>>().join("\n");
+    Ok(format!("-----BEGIN PUBLIC KEY-----\n{lines}\n-----END PUBLIC KEY-----\n"))
 }
 
 fn login_url(
@@ -522,6 +545,18 @@ pub(crate) fn poll(pending: &mut Pending) -> Result<Option<Session>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ring_device_public_key_is_p256_spki_pem() {
+        let pem = ring_public_key_pem().unwrap();
+        assert!(pem.starts_with("-----BEGIN PUBLIC KEY-----\n") && pem.ends_with("\n-----END PUBLIC KEY-----\n"));
+        let body: String = pem.lines().filter(|line| !line.starts_with("-----")).collect();
+        assert!(pem.lines().all(|line| line.len() <= 64));
+        let der = STANDARD.decode(body).unwrap();
+        assert_eq!(der.len(), 91);
+        assert_eq!(&der[..4], &[0x30, 0x59, 0x30, 0x13]);
+        assert_eq!(der[26], 0x04, "未压缩点");
+        assert_ne!(ring_public_key_pem().unwrap(), pem, "每次授权都是新的临时密钥");
+    }
     #[test]
     fn token_expiry_matches_official_millisecond_duration_fallback() {
         let now = chrono::DateTime::from_timestamp_millis(1_800_000_000_000).unwrap();

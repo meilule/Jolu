@@ -49,11 +49,18 @@ impl Drop for Profile {
     }
 }
 
+/// Claude Code 在 macOS 钥匙串里的条目名前缀；隔离目录对应的条目带官方未公开的后缀。
+const CLAUDE_KEYCHAIN_PREFIX: &str = "Claude Code-credentials";
+
 pub(crate) struct Pending {
     child: Option<Child>,
     profile: Profile,
     platform: String,
     started: Instant,
+    /// 官方 CLI 输出里提取到的授权链接（浏览器没弹出时给用户复制）。
+    login_url: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    /// macOS + Claude：启动前钥匙串里已有的 Claude 条目，用来认出本次授权新建的那一条。
+    keychain_before: Option<Vec<(String, Option<String>)>>,
 }
 impl Pending {
     pub(crate) fn poll(&mut self) -> Result<Option<Session>, String> {
@@ -62,7 +69,10 @@ impl Pending {
         let Some(status) = child.try_wait().map_err(|_| "无法读取官方授权进程状态")? else { return Ok(None); };
         self.child = None;
         if !status.success() { return Err("官方浏览器授权未完成，请检查客户端、网络或重新发起".into()); }
-        session_from_profile(&self.profile, &self.platform).map(Some)
+        session_from_profile(&self.profile, &self.platform, self.keychain_before.as_deref()).map(Some)
+    }
+    pub(crate) fn login_url(&self) -> Option<String> {
+        self.login_url.lock().ok().and_then(|url| url.clone())
     }
     fn stop(&mut self) {
         if let Some(mut child) = self.child.take() {
@@ -81,10 +91,58 @@ pub(crate) fn npm_prefix(tool: &str) -> Option<PathBuf> {
     crate::session_threads::find_executable(tool).and_then(|path| path.parent().map(Path::to_path_buf))
         .or_else(|| std::env::var_os("APPDATA").map(|path| PathBuf::from(path).join("npm")))
 }
+#[cfg(windows)]
 fn node() -> Result<PathBuf, String> {
-    crate::session_threads::find_executable("node").filter(|path| !cfg!(windows) || path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe")))
+    crate::session_threads::find_executable("node").filter(|path| path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe")))
         .ok_or_else(|| "未检测到官方 CLI 所需的 Node.js，请先安装后重试".into())
 }
+/// macOS / Linux：经 Agent 探测的查找（进程 PATH + 用户目录 + Homebrew），从访达启动时也找得到。
+#[cfg(not(windows))]
+fn find_unix(name: &str) -> Option<PathBuf> {
+    crate::agent_discovery::find_bin(name, &crate::creds::home()?)
+}
+#[cfg(not(windows))]
+fn node() -> Result<PathBuf, String> {
+    find_unix("node").ok_or_else(|| "未检测到官方 CLI 所需的 Node.js，请先安装后重试".into())
+}
+
+#[cfg(windows)]
+fn locate_claude() -> Result<PathBuf, String> {
+    crate::session_threads::find_executable("claude").filter(|path| path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe")))
+        .or_else(|| npm_prefix("claude").map(|prefix| prefix.join("node_modules/@anthropic-ai/claude-code/bin/claude.exe")).filter(|path| path.is_file()))
+        .ok_or_else(|| "未找到支持浏览器授权的官方 Claude Code，请先安装".into())
+}
+/// 原生安装是二进制；npm 安装是 `#!/usr/bin/env node` 脚本，直接执行即可（进程就是 CLI 本身），PATH 里补了 node。
+#[cfg(not(windows))]
+fn locate_claude() -> Result<PathBuf, String> {
+    find_unix("claude").ok_or_else(|| "未找到支持浏览器授权的官方 Claude Code，请先安装".into())
+}
+
+#[cfg(windows)]
+fn locate_codex() -> Result<PathBuf, String> {
+    crate::session_threads::find_executable("codex").filter(|path| path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe")))
+        .or_else(|| npm_prefix("codex").and_then(|prefix| codex_from_npm(&prefix)))
+        .ok_or_else(|| "未找到官方 Codex CLI，OpenAI 订阅授权需要先安装 Codex CLI".into())
+}
+/// npm 装的 `codex` 是 Node 包装脚本，改用包里的原生二进制；找不到才退回包装脚本。
+#[cfg(not(windows))]
+fn locate_codex() -> Result<PathBuf, String> {
+    let found = find_unix("codex").ok_or("未找到官方 Codex CLI，OpenAI 订阅授权需要先安装 Codex CLI")?;
+    if !super::cli_support::is_script(&found) { return Ok(found); }
+    Ok(super::cli_support::npm_package_root(&found, "@openai", "codex")
+        .and_then(|package| super::cli_support::codex_native_in(&package)).unwrap_or(found))
+}
+
+#[cfg(windows)]
+fn locate_gemini_bundle() -> Option<PathBuf> {
+    npm_prefix("gemini").map(|prefix| prefix.join("node_modules/@google/gemini-cli/bundle"))
+}
+/// npm 全局命令是指向包内脚本的符号链接（Homebrew 版同理），解析回包根目录。
+#[cfg(not(windows))]
+fn locate_gemini_bundle() -> Option<PathBuf> {
+    find_unix("gemini").and_then(|bin| super::cli_support::npm_package_root(&bin, "@google", "gemini-cli")).map(|package| package.join("bundle"))
+}
+#[cfg(windows)]
 fn codex_from_npm(prefix: &Path) -> Option<PathBuf> {
     let (package, target) = if cfg!(target_arch = "aarch64") {
         ("codex-win32-arm64", "aarch64-pc-windows-msvc")
@@ -99,24 +157,18 @@ fn codex_from_npm(prefix: &Path) -> Option<PathBuf> {
 fn command(platform: &str, profile: &Profile) -> Result<Command, String> {
     match platform {
         "claude" => {
-            let executable = crate::session_threads::find_executable("claude").filter(|path| path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe")))
-                .or_else(|| npm_prefix("claude").map(|prefix| prefix.join("node_modules/@anthropic-ai/claude-code/bin/claude.exe")).filter(|path| path.is_file()))
-                .ok_or("未找到支持浏览器授权的官方 Claude Code，请先安装")?;
-            let mut command = Command::new(executable);
+            let mut command = Command::new(locate_claude()?);
             command.args(["auth", "login", "--claudeai"]);
             Ok(command)
         }
         "codex" | "opencode" => {
-            let executable = crate::session_threads::find_executable("codex").filter(|path| path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe")))
-                .or_else(|| npm_prefix("codex").and_then(|prefix| codex_from_npm(&prefix)))
-                .ok_or("未找到官方 Codex CLI，OpenAI 订阅授权需要先安装 Codex CLI")?;
             // Avoid the npm Node wrapper: cancellation can then kill exactly the login process.
-            let mut command = Command::new(executable);
+            let mut command = Command::new(locate_codex()?);
             command.args(["login", "-c", "cli_auth_credentials_store=\"file\""]);
             Ok(command)
         }
         "gemini" => {
-            let bundle = npm_prefix("gemini").map(|prefix| prefix.join("node_modules/@google/gemini-cli/bundle"))
+            let bundle = locate_gemini_bundle()
                 .filter(|path| path.join("gemini.js").is_file()).ok_or("未找到支持授权的官方 Gemini CLI npm 安装")?;
             let helper = profile.path.join("jolu-gemini-auth.cjs");
             fs::write(&helper, GEMINI_HELPER).map_err(|_| "无法准备 Gemini 官方授权")?;
@@ -145,6 +197,19 @@ pub(crate) fn configure_environment(command: &mut Command, profile: &Profile) {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x0800_0000);
     }
+    #[cfg(not(windows))] {
+        // 用户名与临时目录：Claude Code 在 mac 上按用户名写钥匙串，Node 用 TMPDIR 放临时文件。
+        for key in ["USER", "LOGNAME", "SHELL", "TMPDIR"] {
+            if let Some(value) = std::env::var_os(key) { command.env(key, value); }
+        }
+        // 从访达启动时 PATH 只有系统目录：把命令自身目录与 node 目录放最前，再补 Homebrew 等兜底目录。
+        if let Some(home) = crate::creds::home() {
+            let mut front: Vec<PathBuf> = Path::new(command.get_program()).parent().filter(|dir| !dir.as_os_str().is_empty()).map(Path::to_path_buf).into_iter().collect();
+            front.extend(crate::agent_discovery::find_bin("node", &home).and_then(|node| node.parent().map(Path::to_path_buf)));
+            let fallback = crate::agent_discovery::unix_fallback_bin_dirs(&home);
+            if let Some(path) = super::cli_support::child_path(&front, std::env::var_os("PATH").as_deref(), &fallback) { command.env("PATH", path); }
+        }
+    }
 }
 
 fn configure_network(command:&mut Command,mode:&crate::net::NetMode,system_proxy:Option<&str>) {
@@ -163,8 +228,61 @@ pub(crate) fn begin(platform: &str) -> Result<Pending, String> {
     let profile = Profile::new()?;
     let mut command = command(platform, &profile)?;
     configure_environment(&mut command, &profile);
-    let child = command.spawn().map_err(|_| "无法启动官方 CLI 浏览器授权，请检查安装")?;
-    Ok(Pending { child: Some(child), profile, platform: platform.into(), started: Instant::now() })
+    // 输出改走管道：从中找出官方 CLI 打印的授权链接，浏览器没弹出时给用户复制。
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let keychain_before = if cfg!(target_os = "macos") && platform == "claude" {
+        crate::infra::keychain::list_services(CLAUDE_KEYCHAIN_PREFIX).ok()
+    } else { None };
+    let mut child = command.spawn().map_err(|_| "无法启动官方 CLI 浏览器授权，请检查安装")?;
+    let login_url = std::sync::Arc::new(std::sync::Mutex::new(None));
+    if let Some(stdout) = child.stdout.take() { watch_output(stdout, platform, login_url.clone()); }
+    if let Some(stderr) = child.stderr.take() { watch_output(stderr, platform, login_url.clone()); }
+    Ok(Pending { child: Some(child), profile, platform: platform.into(), started: Instant::now(), login_url, keychain_before })
+}
+
+/// 一直读到 EOF（不读完子进程会因管道写满卡住），只保留第一个合格的官方授权链接；其余输出直接丢弃。
+fn watch_output(stream: impl Read + Send + 'static, platform: &str, found: std::sync::Arc<std::sync::Mutex<Option<String>>>) {
+    use std::io::BufRead;
+    let platform = platform.to_string();
+    std::thread::spawn(move || {
+        let mut reader = std::io::BufReader::new(stream);
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            // 单行最多看 16 KB，超出部分照样读掉丢弃。
+            match reader.by_ref().take(16 * 1024).read_until(b'\n', &mut line) {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(_) => break,
+            }
+            if line.last() != Some(&b'\n') && line.len() >= 16 * 1024 {
+                let mut rest = Vec::new();
+                if reader.read_until(b'\n', &mut rest).is_err() { break; }
+            }
+            let Ok(mut slot) = found.lock() else { break };
+            if slot.is_none() { *slot = super::cli_support::extract_login_url(&String::from_utf8_lossy(&line), &platform); }
+        }
+    });
+}
+
+/// 本次隔离授权的 Claude 凭证：文件优先；macOS 上官方写进钥匙串时，取授权期间新出现的那一条，读完即删
+/// （它只属于已删除的临时目录）。授权前就有的条目一律不读、不删。
+fn claude_profile_credentials(profile: &Profile, keychain_before: Option<&[(String, Option<String>)]>) -> Result<Value, String> {
+    let path = profile.path.join(".credentials.json");
+    if path.exists() || !cfg!(target_os = "macos") { return bounded_json(profile, &path); }
+    use crate::infra::keychain;
+    let before = keychain_before.ok_or("无法读取钥匙串，未能取得本次 Claude 授权结果")?;
+    let after = keychain::list_services(CLAUDE_KEYCHAIN_PREFIX).map_err(|error| error.reason().to_string())?;
+    let fresh: Vec<_> = super::cli_support::new_entries(before, &after).into_iter()
+        .filter(|(service, _)| service.starts_with(&format!("{CLAUDE_KEYCHAIN_PREFIX}-"))).collect();
+    let [(service, account)] = fresh.as_slice() else { return Err("未能在钥匙串中找到本次 Claude 授权结果，请重试".into()) };
+    let read = keychain::read_password(service, account.as_deref());
+    let _ = keychain::delete(service, account.as_deref());
+    let mut bytes = read.map_err(|error| error.reason().to_string())?;
+    let value = if bytes.len() as u64 > LIMIT { Err("授权文件大小超出限制".to_string()) }
+        else { serde_json::from_slice(&bytes).map_err(|_| "官方授权文件格式无效".to_string()) };
+    bytes.fill(0);
+    value
 }
 
 fn bounded_json(profile: &Profile, path: &Path) -> Result<Value, String> {
@@ -180,10 +298,10 @@ fn text(value: &Value, key: &str) -> Option<String> {
     value.get(key)?.as_str().map(str::trim).filter(|text| !text.is_empty() && text.len() <= 256 * 1024 && !text.chars().any(char::is_control)).map(str::to_string)
 }
 fn email(value: Option<String>) -> Option<String> { value.filter(|text| text.len() <= 320) }
-fn session_from_profile(profile: &Profile, platform: &str) -> Result<Session, String> {
+fn session_from_profile(profile: &Profile, platform: &str, keychain_before: Option<&[(String, Option<String>)]>) -> Result<Session, String> {
     let (credentials, account) = match platform {
         "claude" => {
-            let credentials = bounded_json(profile, &profile.path.join(".credentials.json"))?;
+            let credentials = claude_profile_credentials(profile, keychain_before)?;
             if text(&credentials["claudeAiOauth"], "accessToken").is_none() { return Err("Claude 授权未返回订阅访问凭证".into()); }
             let config = bounded_json(profile, &profile.path.join(".claude.json"))?;
             let account = email(text(&config["oauthAccount"], "emailAddress"));
@@ -263,6 +381,7 @@ mod tests {
         assert!(!vars.contains_key(std::ffi::OsStr::new("OPENAI_API_KEY")));
     }
 
+    #[cfg(windows)]
     #[test]
     fn npm_codex_is_resolved_to_native_binary_without_a_node_wrapper() {
         let profile = Profile::new().unwrap();
@@ -287,7 +406,7 @@ mod tests {
         process.args(["-e", script]).arg(&heartbeat);
         configure_environment(&mut process, &profile);
         let child = process.spawn().unwrap();
-        let mut pending = Pending { child: Some(child), profile, platform: "synthetic".into(), started: Instant::now() };
+        let mut pending = Pending { child: Some(child), profile, platform: "synthetic".into(), started: Instant::now(), login_url: Default::default(), keychain_before: None };
         let started = Instant::now();
         while !heartbeat.exists() && started.elapsed() < Duration::from_secs(2) {
             std::thread::sleep(Duration::from_millis(20));
@@ -309,7 +428,7 @@ mod tests {
         let parent = profile.parent.clone();
         let fixture = profile.path.join("auth.json");
         fs::write(&fixture, serde_json::to_vec(&json!({"tokens":{"access_token":"synthetic"}})).unwrap()).unwrap();
-        let session = session_from_profile(&profile, "opencode").unwrap();
+        let session = session_from_profile(&profile, "opencode", None).unwrap();
         assert_eq!(session.platform, "opencode");
         assert!(session.account.is_none());
         assert!(!profile.owns(&profile.temp));
@@ -325,9 +444,9 @@ mod tests {
         fs::write(profile.path.join(".credentials.json"), r#"{"claudeAiOauth":{"accessToken":"synthetic"}}"#).unwrap();
         fs::write(profile.path.join(".claude.json"), r#"{"oauthAccount":{"emailAddress":"synthetic@example.invalid"}}"#).unwrap();
         // 不完整授权必须在联网前拒绝；此处不调用真实身份端点。
-        assert!(session_from_profile(&profile, "claude").is_err());
+        assert!(session_from_profile(&profile, "claude", None).is_err());
         fs::write(profile.path.join("jolu-session.json"), r#"{"credentials":{"refresh_token":"synthetic"},"account":"synthetic@example.invalid"}"#).unwrap();
-        assert_eq!(session_from_profile(&profile, "gemini").unwrap().account.as_deref(), Some("synthetic@example.invalid"));
-        assert!(session_from_profile(&profile, "unsupported").is_err());
+        assert_eq!(session_from_profile(&profile, "gemini", None).unwrap().account.as_deref(), Some("synthetic@example.invalid"));
+        assert!(session_from_profile(&profile, "unsupported", None).is_err());
     }
 }

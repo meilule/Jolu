@@ -122,6 +122,16 @@ fn default_auth_files() -> Vec<PathBuf> {
         }
     }
     if let Some(home) = crate::creds::home() {
+        // macOS 应用数据目录（对应 Windows 的 %APPDATA%），未经真机核实，作为候选之一
+        if cfg!(target_os = "macos") {
+            let support = home.join("Library").join("Application Support");
+            for name in ["croli", "Croli"] {
+                let path = support.join(name).join("auth.json");
+                if !out.contains(&path) {
+                    out.push(path);
+                }
+            }
+        }
         let cfg = home.join(".config").join("croli").join("auth.json");
         if !out.contains(&cfg) {
             out.push(cfg);

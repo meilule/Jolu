@@ -335,8 +335,21 @@ fn os_credential_key() -> Result<Vec<u8>, ()> {
     decode_key_blob(&bytes)
 }
 
-/// 非 Windows 没有这套凭据库：ZCode 的 v2 封装只在 Windows 上用系统凭据。
-#[cfg(not(windows))]
+/// macOS：同一把密钥由 keyring 存进登录钥匙串。keyring-rs 在 Windows 把条目拼成
+/// `<account>.<service>`，在 macOS 则 service / account 分开存，因此按 service + account 读。
+/// 首次读取时系统会弹窗请用户允许；读不到按解密失败处理（调用方会提示改用浏览器授权）。
+#[cfg(target_os = "macos")]
+fn os_credential_key() -> Result<Vec<u8>, ()> {
+    let path = crate::creds::zcode_data_dir(&crate::creds::home().ok_or(())?).join("v2").join("credentials.json");
+    let account = hex_of(&sha256_bytes(path_display(&path).as_bytes()));
+    let mut blob = crate::infra::keychain::read_password(OS_KEY_SERVICE, Some(&account)).map_err(|_| ())?;
+    let key = decode_key_blob(&blob);
+    blob.fill(0);
+    key
+}
+
+/// 其他平台（Linux）暂不读系统密钥服务。
+#[cfg(not(any(windows, target_os = "macos")))]
 fn os_credential_key() -> Result<Vec<u8>, ()> {
     Err(())
 }

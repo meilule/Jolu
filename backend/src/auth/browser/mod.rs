@@ -2,6 +2,7 @@
 
 pub(crate) mod callback_page;
 pub(crate) mod cli;
+pub(crate) mod cli_support;
 pub(crate) mod croli;
 pub(crate) mod croli_device;
 pub(crate) mod grok;
@@ -131,7 +132,7 @@ pub(crate) fn validate(id:&str,platform:&str,sealed:&str) -> Result<(),String> {
     load(id,platform,sealed)?.authorize().map(|_| ())
 }
 pub(crate) fn load(id: &str, platform: &str, sealed: &str) -> Result<Credential, String> {
-    let invalid = || "浏览器授权无法解锁，请使用原 Windows 用户重新授权".to_string();
+    let invalid = || "浏览器授权无法解锁，请使用原系统用户重新授权".to_string();
     let data = sealed.strip_prefix(PREFIX).filter(|s| s.len() <= 256 * 1024).ok_or_else(invalid)?;
     let bytes = STANDARD.decode(data).map_err(|_| invalid())?;
     let plain = crate::auth_snapshot::protect(&bytes, id.as_bytes(), false).map_err(|_| invalid())?;
@@ -268,13 +269,19 @@ fn random_hex(bytes: usize) -> Result<String, String> {
     Ok(output.iter().map(|b| format!("{b:02x}")).collect())
 }
 #[cfg(not(windows))]
-fn random_hex(_: usize) -> Result<String, String> { Err("浏览器授权凭证存储当前仅支持 Windows".into()) }
+fn random_hex(bytes: usize) -> Result<String, String> {
+    let mut output = vec![0u8; bytes];
+    getrandom::getrandom(&mut output).map_err(|_| "无法生成授权安全随机数".to_string())?;
+    Ok(output.iter().map(|b| format!("{b:02x}")).collect())
+}
 
 #[derive(Clone, Serialize)]
 pub(crate) struct Status {
     state: &'static str,
     detection: Option<LoginDetection>,
     message: Option<String>,
+    /// 等待期间的官方授权链接，浏览器没弹出时给用户复制；离开 waiting 即清空。只含一次性授权参数，不含凭证。
+    login_url: Option<String>,
 }
 struct Attempt {
     started: Instant,
@@ -298,7 +305,7 @@ fn attempt(id: &str) -> Result<Shared, String> {
 }
 fn fail(attempt: &Shared, message: &str) {
     if let Ok(mut state) = attempt.lock() {
-        if state.status.state == "waiting" { state.status = Status { state:"failed", detection:None, message:Some(message.into()) }; }
+        if state.status.state == "waiting" { state.status = Status { state:"failed", detection:None, message:Some(message.into()), login_url:None }; }
     }
 }
 fn ready(attempt: &Shared, credential: Credential, state: QuotaState) {
@@ -329,7 +336,7 @@ fn ready(attempt: &Shared, credential: Credential, state: QuotaState) {
         if attempt.cancelled.load(Ordering::Acquire) || attempt.started.elapsed() >= LIFETIME || attempt.status.state != "waiting" { return; }
         let detection = LoginDetection { found:true, account, plan, sources:vec!["浏览器授权 · 已验证账号身份".into()], masked:Some("已验证，保存后加密存储".into()), message:message.clone() };
         attempt.credential = Some(credential);
-        attempt.status = Status { state:"ready", detection:Some(detection), message };
+        attempt.status = Status { state:"ready", detection:Some(detection), message, login_url:None };
     }
 }
 
@@ -362,9 +369,10 @@ impl PendingLogin {
             _=>Err("该供应商没有可用的浏览器登录协议".into()),
         }
     }
-    fn login_url(&self)->Option<&str>{match self {
-        Self::Qoder{login_url,..}=>Some(login_url),Self::Workbuddy{pending,..}=>Some(&pending.login_url),Self::Trae{pending,..}=>Some(&pending.login_url),
-        Self::Grok(p)=>Some(&p.login_url),Self::Zcode(p)=>Some(&p.login_url),Self::Croli(p)=>Some(&p.login_url),Self::Cli(_)=>None,
+    /// 命令行授权的链接要等官方 CLI 打印出来，所以每次轮询后都可能变化。
+    fn login_url(&self)->Option<String>{match self {
+        Self::Qoder{login_url,..}=>Some(login_url.clone()),Self::Workbuddy{pending,..}=>Some(pending.login_url.clone()),Self::Trae{pending,..}=>Some(pending.login_url.clone()),
+        Self::Grok(p)=>Some(p.login_url.clone()),Self::Zcode(p)=>Some(p.login_url.clone()),Self::Croli(p)=>Some(p.login_url.clone()),Self::Cli(p)=>p.login_url(),
     }}
     fn user_code(&self)->Option<&str>{match self {Self::Grok(p)=>p.user_code.as_deref(),Self::Zcode(p)=>p.user_code.as_deref(),_=>None}}
     fn poll(&mut self)->Result<Option<Credential>,String>{match self {
@@ -377,6 +385,10 @@ impl PendingLogin {
         Self::Cli(p)=>Ok(p.poll()?.map(|session|Credential::Cli{session})),
     }}
 }
+/// 只在仍处于等待时写入；已结束的授权不再展示链接。
+fn show_login_url(attempt:&Shared,url:&str) {
+    if let Ok(mut state)=attempt.lock(){if state.status.state=="waiting"&&state.status.login_url.as_deref()!=Some(url){state.status.login_url=Some(url.to_string());}}
+}
 fn active(attempt:&Shared)->bool {
     attempt.lock().is_ok_and(|s|!s.cancelled.load(Ordering::Acquire)&&s.started.elapsed()<LIFETIME&&s.status.state=="waiting")
 }
@@ -385,7 +397,7 @@ pub(crate) async fn start_browser_authorization(app: tauri::AppHandle, window: W
     require_main(&window)?;
     if !supported(&platform,&edition){return Err("供应商或区域无效".into());}
     let id=random_hex(16)?;
-    let shared=Arc::new(Mutex::new(Attempt{started:Instant::now(),cancelled:Arc::new(AtomicBool::new(false)),status:Status{state:"waiting",detection:None,message:Some("请在系统默认浏览器完成官方登录，验证成功后即可保存".into())},credential:None}));
+    let shared=Arc::new(Mutex::new(Attempt{started:Instant::now(),cancelled:Arc::new(AtomicBool::new(false)),status:Status{state:"waiting",detection:None,message:Some("请在系统默认浏览器完成官方登录，验证成功后即可保存".into()),login_url:None},credential:None}));
     {
         let mut attempts=ATTEMPTS.lock().map_err(|_|"授权状态不可用")?;
         for (_,old) in attempts.drain(){if let Ok(mut old)=old.lock(){old.cancelled.store(true,Ordering::Release);old.credential=None;}}
@@ -404,7 +416,11 @@ pub(crate) async fn start_browser_authorization(app: tauri::AppHandle, window: W
         let mut pending=match prepared {Ok(Ok(p))=>p,Ok(Err(reason))=>{fail(&shared,&reason);return;},Err(_)=>{fail(&shared,"授权准备异常，请重新发起");return;}};
         if !active(&shared){return;}
         if let Some(code)=pending.user_code(){if let Ok(mut state)=shared.lock(){state.status.message=Some(format!("请在系统默认浏览器输入设备码 {code} 并完成官方授权"));}}
-        if let Some(url)=pending.login_url(){if let Err(message)=open_default_browser(&app,url.into()){fail(&shared,&message);return;}}
+        if let Some(url)=pending.login_url(){
+            show_login_url(&shared,&url);
+            // 打不开系统浏览器不算失败：链接已经给到界面，用户可以复制后自己打开。
+            if open_default_browser(&app,url).is_err(){if let Ok(mut state)=shared.lock(){if state.status.state=="waiting"{state.status.message=Some("没能自动打开浏览器，请复制授权链接到浏览器打开".into());}}}
+        }
         loop {
             if !active(&shared){fail(&shared,"授权已取消或超时，请重新发起");break;}
             let result=tauri::async_runtime::spawn_blocking(move ||{let result=pending.poll();(pending,result)}).await;
@@ -420,7 +436,7 @@ pub(crate) async fn start_browser_authorization(app: tauri::AppHandle, window: W
                     }
                     break;
                 }
-                Ok((next,Ok(None)))=>pending=next,
+                Ok((next,Ok(None)))=>{pending=next;if let Some(url)=pending.login_url(){show_login_url(&shared,&url);}},
                 Ok((_,Err(reason)))=>{fail(&shared,&reason);break;},
                 Err(_)=>{fail(&shared,"授权轮询异常，请重新发起");break;},
             }
@@ -462,6 +478,7 @@ pub(crate) async fn save_browser_connection(app: tauri::AppHandle, window: Webvi
         }
         state.credential = None;
         state.status.state = "saved";
+        state.status.login_url = None;
         Ok(output)
     }).await?;
     ATTEMPTS.lock().map_err(|_| "授权状态不可用")?.remove(&id);
@@ -520,7 +537,7 @@ mod tests {
     }
     fn synthetic_attempt() -> Shared {
         Arc::new(Mutex::new(Attempt { started: Instant::now(), cancelled: Arc::new(AtomicBool::new(false)),
-            status: Status { state: "waiting", detection: None, message: None }, credential: None }))
+            status: Status { state: "waiting", detection: None, message: None, login_url: None }, credential: None }))
     }
     #[test]
     fn verified_account_names_do_not_accept_frontend_labels() {
@@ -755,7 +772,7 @@ mod tests {
     #[test]
     fn cancelled_expired_or_consumed_authorization_cannot_be_saved() {
         let credential=synthetic_credential();
-        let mut attempt=Attempt{started:Instant::now(),cancelled:Arc::new(AtomicBool::new(false)),status:Status{state:"ready",detection:Some(LoginDetection::default()),message:None},credential:Some(credential)};
+        let mut attempt=Attempt{started:Instant::now(),cancelled:Arc::new(AtomicBool::new(false)),status:Status{state:"ready",detection:Some(LoginDetection::default()),message:None,login_url:None},credential:Some(credential)};
         assert!(attempt.saveable());
         attempt.cancelled.store(true,Ordering::Release);
         assert!(!attempt.saveable());
@@ -773,7 +790,7 @@ mod tests {
         assert!(matches!(platform.as_str(),"grok"|"zcode"|"trae"));
         let edition=if platform=="trae" {std::env::var("JOLU_AUTH_PROBE_EDITION").unwrap_or_else(|_|"cn".into())}else{"default".into()};
         let mut pending=PendingLogin::begin(&platform,&edition).unwrap_or_else(|reason|panic!("{platform} official begin: {reason}"));
-        let url=url::Url::parse(pending.login_url().unwrap()).unwrap();
+        let url=url::Url::parse(&pending.login_url().unwrap()).unwrap();
         println!("{platform}: begin=ok host={}",url.host_str().unwrap_or("?"));
         assert!(pending.poll().unwrap_or_else(|reason|panic!("{platform} initial poll: {reason}")).is_none());
     }

@@ -877,7 +877,7 @@ export const api = {
   /** 只读检测本机官方客户端登录，不入库；保存走 readLocalConnections */
   detectLocalLogin: (platform: string, edition?: string) => invoke<LoginDetectionDto>("detect_local_login", { platform, edition:edition ?? null }),
   startBrowserAuthorization: (platform: string, edition: string) => invoke<string>("start_browser_authorization", { platform, edition }),
-  browserAuthorizationStatus: (id: string) => invoke<{state: "waiting" | "ready" | "failed" | "saved"; detection: LoginDetectionDto | null; message: string | null}>("browser_authorization_status", { id }),
+  browserAuthorizationStatus: (id: string) => invoke<{state: "waiting" | "ready" | "failed" | "saved"; detection: LoginDetectionDto | null; message: string | null; login_url: string | null}>("browser_authorization_status", { id }),
   cancelBrowserAuthorization: (id: string) => invoke<void>("cancel_browser_authorization", { id }),
   saveBrowserConnection: (id: string, name: string, serve = true) => invoke<string>("save_browser_connection", { id, name, serve }),
   /** 本机 CLI 当前在用的连接 id（每个平台至多一条） */

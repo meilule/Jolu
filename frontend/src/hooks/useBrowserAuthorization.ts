@@ -10,6 +10,8 @@ export function useBrowserAuthorization(platform: string, edition: string, enabl
   const [detection, setDetection] = useState<LoginDetectionDto | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [message, setMessage] = useState<string | null>(null)
+  /** 等待期间的官方授权链接：浏览器没弹出时给用户复制。授权结束即清空。 */
+  const [loginUrl, setLoginUrl] = useState<string | null>(null)
   const supported = ["workbuddy", "qoder", "trae", "claude", "codex", "gemini", "grok", "opencode", "zcode", "croli"].includes(platform)
 
   const release = useCallback(() => {
@@ -25,6 +27,7 @@ export function useBrowserAuthorization(platform: string, edition: string, enabl
     setDetection(null)
     setError(null)
     setMessage(null)
+    setLoginUrl(null)
   }, [release])
 
   useEffect(() => {
@@ -41,6 +44,7 @@ export function useBrowserAuthorization(platform: string, edition: string, enabl
     setDetection(null)
     setError(null)
     setMessage(null)
+    setLoginUrl(null)
     try {
       const current = await api.startBrowserAuthorization(platform, edition)
       if (request !== revision.current) { void api.cancelBrowserAuthorization(current).catch(() => {}); return }
@@ -51,12 +55,13 @@ export function useBrowserAuthorization(platform: string, edition: string, enabl
         if (status.state === "ready" && status.detection?.found) { setDetection(status.detection); return }
         if (status.state !== "waiting") throw new Error(status.message ?? "授权未完成，请重新发起")
         setMessage(status.message)
+        setLoginUrl(status.login_url ?? null)
         await new Promise(resolve => window.setTimeout(resolve, 2_000))
       }
     } catch (reason) {
       if (request === revision.current) setError(String(reason))
     } finally {
-      if (request === revision.current) { busy.current = false; setPending(false) }
+      if (request === revision.current) { busy.current = false; setPending(false); setLoginUrl(null) }
     }
   }
 
@@ -64,5 +69,5 @@ export function useBrowserAuthorization(platform: string, edition: string, enabl
     if (!id.current || !detection?.found) throw new Error("浏览器授权尚未验证通过")
     return api.saveBrowserConnection(id.current, name, serve)
   }
-  return { pending, detection, error, message, supported, start, cancel, save }
+  return { pending, detection, error, message, loginUrl, supported, start, cancel, save }
 }

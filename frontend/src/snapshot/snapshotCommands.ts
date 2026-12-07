@@ -262,7 +262,7 @@ export function routeCommand(cmd: string, args: Args): unknown {
     case "set_connection_paused": return null
     case "read_local_connections": return { added: 1, existing: 1, warnings: [] }
     case "start_browser_authorization": return "snap-auth"
-    case "browser_authorization_status": return { state: "saved", detection: demoLoginDetection("trae"), message: null }
+    case "browser_authorization_status": return { state: "saved", detection: demoLoginDetection("trae"), message: null, login_url: null }
     case "cancel_browser_authorization": return null
     case "save_browser_connection": return `conn-${Date.now()}`
     case "fetch_remote_models": return ["deepseek-v4.1", "deepseek-v4.1-mini", "deepseek-r2"]

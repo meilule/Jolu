@@ -36,6 +36,43 @@ pub(crate) fn claude_dir() -> Option<PathBuf> {
         .or_else(|| home().map(|path| path.join(".claude")))
 }
 
+/// macOS 上 Claude Code 把订阅凭证存进登录钥匙串（条目 `Claude Code-credentials`），只有钥匙串写入失败时
+/// 才回退到 `.credentials.json`（官方文档 authentication#credential-management）。设了 `CLAUDE_CONFIG_DIR`
+/// 时官方会给条目名加一个未公开的后缀，这里不猜，只认文件。
+const CLAUDE_KEYCHAIN_SERVICE: &str = "Claude Code-credentials";
+
+fn claude_uses_default_keychain_entry() -> bool {
+    cfg!(target_os = "macos") && std::env::var_os("CLAUDE_CONFIG_DIR").is_none_or(|value| value.is_empty())
+}
+
+/// 钥匙串里的 Claude 凭证原文（与 `.credentials.json` 同结构的 JSON 字节）。非 macOS 或读不到时为 None。
+/// 读其他程序建的条目时系统可能弹窗请用户允许；先按当前用户名取，条目不存在再不限账号取一次。
+pub(crate) fn claude_keychain_bytes() -> Option<Vec<u8>> {
+    if !claude_uses_default_keychain_entry() { return None; }
+    use crate::infra::keychain::{read_password, KeychainError};
+    let user = std::env::var("USER").ok().filter(|user| !user.is_empty());
+    match read_password(CLAUDE_KEYCHAIN_SERVICE, user.as_deref()) {
+        Ok(bytes) => Some(bytes),
+        Err(KeychainError::NotFound) if user.is_some() => read_password(CLAUDE_KEYCHAIN_SERVICE, None).ok(),
+        Err(_) => None,
+    }
+}
+
+/// 只看钥匙串条目是否存在（读元数据，不弹窗、不读口令），给「当前连接」这类只需要标签的地方用。
+fn claude_keychain_present() -> bool {
+    claude_uses_default_keychain_entry() && crate::infra::keychain::list_services(CLAUDE_KEYCHAIN_SERVICE)
+        .is_ok_and(|entries| entries.iter().any(|(service, _)| service == CLAUDE_KEYCHAIN_SERVICE))
+}
+
+/// 本机 Claude Code 订阅凭证：先读 `.credentials.json`，没有文件时（macOS）读钥匙串。
+pub(crate) fn claude_credentials_json() -> Option<Value> {
+    if let Some(value) = read_json(&claude_dir()?.join(".credentials.json")) { return Some(value); }
+    let mut bytes = claude_keychain_bytes()?;
+    let value = serde_json::from_slice(&bytes).ok();
+    bytes.fill(0);
+    value
+}
+
 /// 绝对路径，或 Windows 上以 `\` / `/` 开头的根路径（magpie `appdir/env.go::rooted` 同款）。
 fn rooted(text: &str) -> bool {
     Path::new(text).is_absolute() || (cfg!(windows) && (text.starts_with('\\') || text.starts_with('/')))
@@ -137,6 +174,11 @@ fn claude() -> ConnectionInfo {
                 label: Some("官方订阅".into()),
             };
         }
+    } else if claude_keychain_present() {
+        return ConnectionInfo {
+            kind: Some("auth".into()),
+            label: Some("官方订阅（钥匙串）".into()),
+        };
     }
     ConnectionInfo { kind: None, label: None }
 }
@@ -232,7 +274,7 @@ pub fn read_secret(platform: &str, kind: &str) -> Option<String> {
         ("claude", "api") => local_claude_api_pair().map(|pair| pair.0),
 
         ("claude", _) => {
-            let v = read_json(&claude_dir()?.join(".credentials.json"))?;
+            let v = claude_credentials_json()?;
             str_at(&v, &["claudeAiOauth", "accessToken"])
         }
 
@@ -533,6 +575,7 @@ pub fn scanned_locations(platform: &str, kind: &str) -> Vec<String> {
     let codex = codex_dir().map(|path| path.display().to_string()).unwrap_or_else(|| "~/.codex".into());
     match (platform, kind) {
         ("claude", "api") => vec!["环境变量 ANTHROPIC_API_KEY".into(), "环境变量 ANTHROPIC_AUTH_TOKEN".into(), format!("{claude}/settings.json 的 env 段")],
+        ("claude", _) if claude_uses_default_keychain_entry() => vec![format!("{claude}/.credentials.json"), format!("macOS 钥匙串 {CLAUDE_KEYCHAIN_SERVICE}")],
         ("claude", _) => vec![format!("{claude}/.credentials.json")],
         ("codex", "api") => vec!["环境变量 OPENAI_API_KEY 或当前供应商 env_key".into(), format!("{codex}/auth.json"), format!("{codex}/config.toml")],
         ("codex", _) => vec![format!("{codex}/auth.json")],

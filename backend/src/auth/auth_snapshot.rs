@@ -160,9 +160,15 @@ pub(crate) fn protect(bytes: &[u8], entropy: &[u8], encrypt: bool) -> Result<Vec
     Ok(result)
 }
 
+/// macOS / Linux：用数据目录下仅本人可读写的主密钥做 AES-256-GCM，entropy 作附加数据（见 `local_key`）。
+/// 解密时不新建密钥：密钥缺失说明这份密文来自别处，直接报无法解锁。
 #[cfg(not(windows))]
-pub(crate) fn protect(_: &[u8], _: &[u8], _: bool) -> Result<Vec<u8>, String> {
-    Err("完整授权存储仅支持 Windows 用户保护".into())
+pub(crate) fn protect(bytes: &[u8], entropy: &[u8], encrypt: bool) -> Result<Vec<u8>, String> {
+    use crate::auth::local_key;
+    let path = crate::infra::paths::config_directory()?.join(local_key::FILE_NAME);
+    let key = if encrypt { local_key::load_or_create(&path)? }
+        else { local_key::load(&path)?.ok_or("无法解锁已保存的授权；请重新同步或重新授权")? };
+    local_key::protect(&key, bytes, entropy, encrypt)
 }
 
 #[cfg(test)]
