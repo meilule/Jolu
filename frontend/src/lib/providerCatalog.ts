@@ -194,6 +194,11 @@ export const PROVIDERS: readonly ProviderEntry[] = [
   { id: "claude", platformId: "claude", name: "Claude Code", access: "订阅账号 / API Key", subscription: "ready", apiKey: "ready", baseUrl: { value: "https://api.anthropic.com", locked: false } },
   { id: "codex", platformId: "codex", name: "Codex", access: "订阅账号 / API Key", subscription: "ready", apiKey: "ready", baseUrl: { value: "https://api.openai.com/v1", locked: false } },
   { id: "gemini", platformId: "gemini", name: "Gemini", access: "账号授权 / API Key", subscription: "ready", apiKey: "ready", baseUrl: { value: "https://generativelanguage.googleapis.com/v1beta/openai", locked: true } },
+  /*
+   * 画板 05 没有这张卡（待确认）。Antigravity 的额度由本机 agy 自己向 Google 查询并续期，
+   * Jolu 只驱动它、不读取也不保存令牌，所以只有「本机登录」一条接入方式，没有 API Key。
+   */
+  { id: "antigravity", platformId: "antigravity", name: "Antigravity", access: "本机登录 / 由 agy 查询额度", subscription: "ready", apiKey: "none" },
   { id: "grok", platformId: "grok", name: "Grok", access: "按可用接入方式连接", subscription: "ready", apiKey: "ready", baseUrl: { value: "https://api.x.ai/v1", locked: true } },
   { id: "opencode", platformId: "opencode", name: "OpenCode", access: "先选择模型服务", subscription: "ready", apiKey: "ready", baseUrl:{value:"https://opencode.ai/zen/go/v1",locked:true} },
   /*
@@ -784,6 +789,7 @@ const DIRECTORY_ORDER: readonly string[] = [
   "stepfun",
   "zcode",
   "gemini",
+  "antigravity",
   "qoder",
   "ollama",
   "trae",

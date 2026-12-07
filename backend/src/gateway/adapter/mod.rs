@@ -16,6 +16,7 @@ pub mod gemini;
 pub mod grok;
 pub mod mimo;
 pub mod codearts;
+pub mod antigravity;
 pub mod codearts_body;
 pub mod minimax;
 mod gemini_chat;

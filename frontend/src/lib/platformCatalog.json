@@ -158,9 +158,10 @@
     "capabilities": [
       "local_sessions",
       "realtime_delta",
-      "cost_estimate"
+      "cost_estimate",
+      "subscription_quota"
     ],
-    "limitation": "只读采集 Antigravity CLI（官方目录与 CCS 托管目录）的本地会话记录与用量（含首字与耗时）；不改写原工具数据，不读取凭证"
+    "limitation": "只读采集 Antigravity CLI（官方目录与 CCS 托管目录）的本地会话记录与用量（含首字与耗时）；额度由 agy 自己向 Google 查询，Jolu 不读取也不保存它的令牌；不改写原工具数据"
   },
   {
     "id": "kimi",

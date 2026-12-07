@@ -81,10 +81,15 @@ mod tests {
         assert!(!known("tare"));
         assert!(!supports("trae", "local_sessions"));
         assert!(supports("opencode","local_sessions"));
-        for id in ["antigravity", "kimi", "pi", "dsh", "qwen"] {
+        for id in ["kimi", "pi", "dsh", "qwen"] {
             assert!(known(id) && native(id) && supports(id, "local_sessions"));
             assert!(!supports(id, "auth_connection") && !supports(id, "subscription_quota"));
         }
+        // Antigravity 由 agy 自己登录并向 Google 查额度：Jolu 不代管授权，但额度照常展示
+        assert!(known("antigravity") && native("antigravity"));
+        assert!(supports("antigravity", "local_sessions"));
+        assert!(!supports("antigravity", "auth_connection"));
+        assert!(supports("antigravity", "subscription_quota"));
         // 自定义供应商只有用户填写的 API Key 连接，不是本机来源平台
         assert!(known("custom") && !native("custom"));
         assert!(supports("custom", "api_connection") && !supports("custom", "local_sessions"));

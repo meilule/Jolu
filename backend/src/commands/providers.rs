@@ -243,6 +243,7 @@ pub(crate) async fn gateway_refresh_models(app: tauri::AppHandle, connection_id:
             "mimo" => crate::gateway::adapter::mimo::models(&deps, &connection_id).await,
             "minimax" => crate::gateway::adapter::minimax::models(&deps, &connection_id).await,
             "codearts" => crate::gateway::adapter::codearts::models(&deps, &connection_id).await,
+            "antigravity" => crate::gateway::adapter::antigravity::models(&deps, &connection_id).await,
             _ => Err(format!("该平台没有可实时拉取的模型清单（{platform}）")),
         }?
     };

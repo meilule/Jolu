@@ -36,7 +36,7 @@ test("供应商目录保留自定义与现有平台，地区版本独立展示",
   // ZCode 拆成国内 / 国际两条（各有上游与账号家族），所以名称与 edition 清单都多一项。
   // 预设库插在 ZCode 与 Qoder 之间（P4.1），Qoder / WorkBuddy / Trae 的地区版本仍在最后
   assert.deepEqual(PROVIDERS.map((p) => p.name), [
-    "自定义供应商", "Claude Code", "Codex", "Gemini", "Grok", "OpenCode",
+    "自定义供应商", "Claude Code", "Codex", "Gemini", "Antigravity", "Grok", "OpenCode",
     "ZCode 国内版", "ZCode 国际版",
     "Qoder CN", "Qoder", "WorkBuddy", "WorkBuddy AI",
     "豆包（火山方舟）", "小米 MiMo", "百度千帆", "腾讯云混元 / TokenHub", "华为云码道 国内版", "华为云码道 国际版", "魔搭（ModelScope）",

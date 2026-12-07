@@ -87,9 +87,10 @@ pub(crate) use ops::{data_files, keep_awake, storage_stats, warmup, warmup_run};
 pub(crate) use pricing::fx;
 pub(crate) use proxy::config as proxy_config;
 pub(crate) use quota::vendors::{
-    codearts as codearts_quota, croli as croli_quota, gemini as gemini_quota, grok as grok_quota,
-    mimo as mimo_quota, minimax as minimax_quota, ollama as ollama_quota, qoder as qoder_quota,
-    trae as trae_quota, workbuddy as workbuddy_quota, zcode as zcode_quota,
+    antigravity as antigravity_quota, codearts as codearts_quota, croli as croli_quota,
+    gemini as gemini_quota, grok as grok_quota, mimo as mimo_quota, minimax as minimax_quota,
+    ollama as ollama_quota, qoder as qoder_quota, trae as trae_quota,
+    workbuddy as workbuddy_quota, zcode as zcode_quota,
 };
 pub(crate) use quota::{
     coding_plan, gateway_balance, registry as quota_registry, service_balance,

@@ -664,7 +664,7 @@ pub fn set_serve(conn: &Sql, id: &str, enabled: bool) -> Result<(), String> {
         .or_else(|e| if e == rusqlite::Error::QueryReturnedNoRows { Ok(None) } else { Err(e.to_string()) })
         .map_err(|e: String| e)?;
     let Some((platform, kind, protocol, account_fp)) = row else { return Err("连接不存在".into()); };
-    let capable = kind == "api" || (kind == "auth" && matches!(platform.as_str(), "claude" | "codex" | "gemini" | "grok" | "opencode" | "workbuddy" | "qoder" | "trae" | "zcode" | "croli" | "mimo" | "minimax" | "codearts"));
+    let capable = kind == "api" || (kind == "auth" && matches!(platform.as_str(), "claude" | "codex" | "gemini" | "grok" | "opencode" | "workbuddy" | "qoder" | "trae" | "zcode" | "croli" | "mimo" | "minimax" | "codearts" | "antigravity"));
     if enabled && !capable {
         return Err(format!("{platform} 的订阅连接暂不支持对外服务"));
     }

@@ -307,7 +307,7 @@ pub(crate) fn capability(conn: &Connection, id: &str) -> Capability {
         result.reason = "可通过 API 接入".into();
         return result;
     }
-    if matches!(platform.as_str(), "grok" | "gemini" | "workbuddy" | "zcode" | "qoder" | "trae" | "croli" | "mimo" | "minimax" | "codearts") {
+    if matches!(platform.as_str(), "grok" | "gemini" | "workbuddy" | "zcode" | "qoder" | "trae" | "croli" | "mimo" | "minimax" | "codearts" | "antigravity") {
         let bound = match platform.as_str() {
             "grok" => super::adapter::grok::bound(conn,id).map(|_|()),
             "workbuddy" => super::adapter::workbuddy::bound(conn,id).map(|_|()),
@@ -320,6 +320,7 @@ pub(crate) fn capability(conn: &Connection, id: &str) -> Capability {
             "mimo" => super::adapter::mimo::bound(conn,id).map(|_|()),
             "minimax" => super::adapter::minimax::bound(conn,id).map(|_|()),
             "codearts" => super::adapter::codearts::bound(conn,id).map(|_|()),
+            "antigravity" => super::adapter::antigravity::bound(conn,id).map(|_|()),
             _ => super::adapter::gemini_subscription::bound(conn,id).map(|_|()),
         };
         match bound {
@@ -333,6 +334,7 @@ pub(crate) fn capability(conn: &Connection, id: &str) -> Capability {
                 "mimo" => "支持 API 调用 · 小米 MiMo 账号 Cookie 转发（含 Token Plan 自动回退），真实账号待验收",
                 "minimax" => "支持 API 调用 · MiniMax Code 原生 Anthropic Messages 转发，真实账号待验收",
                 "codearts" => "支持 API 调用 · 华为云码道 SDK-HMAC-SHA256 流式转发与免费权益支持",
+                "antigravity" => "支持 API 调用 · 经本机 agy 的 ACP 常驻桥转发；每轮约 19k 输入 token 计入 Antigravity 额度，工具调用一律拒绝",
                 _ => "支持 API 调用 · Gemini 非流式 generateContent，真实账号待验收",
             }.into(); }
             Err(reason) => { result.state = "needs_auth"; result.reason = reason; }

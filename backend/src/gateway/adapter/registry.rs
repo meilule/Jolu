@@ -65,7 +65,7 @@ pub(crate) fn check_protocol_support(platform: &str, protocol: CallerProtocol) -
         "claude" if protocol != CallerProtocol::Anthropic => {
             Err(error_response(StatusCode::BAD_REQUEST, "Claude 订阅当前只服务 Anthropic Messages 协议请求"))
         }
-        "codex" | "opencode" | "claude" | "grok" | "workbuddy" | "qoder" | "trae" | "zcode" | "gemini" | "croli" | "mimo" | "minimax" | "codearts" => Ok(()),
+        "codex" | "opencode" | "claude" | "grok" | "workbuddy" | "qoder" | "trae" | "zcode" | "gemini" | "croli" | "mimo" | "minimax" | "codearts" | "antigravity" => Ok(()),
         _ => Err(error_response(StatusCode::NOT_IMPLEMENTED, "该平台的订阅适配器尚未接入")),
     }
 }
@@ -123,13 +123,14 @@ pub(crate) async fn forward_subscription(
                     "croli" => super::croli::forward(deps.clone(), entry, chat_protocol, chat_body).await,
                     "mimo" => super::mimo::forward(deps.clone(), entry, chat_protocol, chat_body).await,
                     "codearts" => super::codearts::forward(deps.clone(), entry, chat_protocol, chat_body).await,
+                    "antigravity" => super::antigravity::forward(deps.clone(), entry, chat_protocol, chat_body).await,
                     _ => super::trae::forward(deps.clone(), entry, chat_protocol, chat_body, session).await,
                 };
                 codec::from_chat_response(protocol, resp, requested_model, body).await
             }
         },
     };
-    if matches!(platform, "grok" | "workbuddy" | "zcode" | "croli" | "mimo" | "minimax" | "codearts") {
+    if matches!(platform, "grok" | "workbuddy" | "zcode" | "croli" | "mimo" | "minimax" | "codearts" | "antigravity") {
         let upstream = (!upstream_model.is_empty()).then(|| upstream_model.to_string());
         crate::gateway::subscription::record_usage_on_end(deps.clone(), entry.clone(), requested_model.to_string(), upstream, started, response)
     } else {

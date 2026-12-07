@@ -567,6 +567,25 @@ export function windowSpec(key: string): ProviderWindow | null {
 }
 
 /**
+ * 窗口的时长档（`rolling-5h` / `weekly-7d` / `monthly` / `daily` …）。
+ *
+ * 先查表；表里没有的动态 key 按后缀推断——Antigravity 的
+ * `antigravity:Gemini Models:gemini-5h`、网关目录的 `<vendor>:weekly` 这类 key
+ * 是运行时拼出来的，不可能逐个登记，但后缀稳定地带着档位。
+ * 推断不出来返回 null，调用方按「未知档」处理，不硬塞一个假档位。
+ */
+export function windowKind(key: string): string | null {
+  const own = WINDOW_INDEX.get(key)
+  if (own) return own.kind
+  const lower = key.toLowerCase()
+  if (/(^|[:_-])(5h|rolling-5h)$/.test(lower)) return "rolling-5h"
+  if (/(^|[:_-])(weekly|7d)$/.test(lower)) return "weekly-7d"
+  if (/(^|[:_-])(monthly|30d)$/.test(lower)) return "monthly"
+  if (/(^|[:_-])(daily|1d)$/.test(lower)) return "daily"
+  return null
+}
+
+/**
  * 窗口标签底色。未声明的 key 用该平台的缺省（各家都声明为中性），
  * 因此 `quotaMap` 这种不带平台的调用与带平台的结果一致。
  */

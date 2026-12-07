@@ -71,6 +71,7 @@ pub(crate) fn local_login(platform: &str) -> Option<fn() -> QuotaState> {
         "opencode" => Some(crate::opencode::local_openai_quota),
         "ollama" => Some(crate::ollama_quota::local_quota),
         "croli" => Some(crate::croli_quota::local_quota),
+        "antigravity" => Some(crate::antigravity_quota::local_quota),
         _ => None,
     }
 }
