@@ -4,6 +4,10 @@ import test from "node:test"
 const {
   versionLabel,
   hasRunnableUpdate,
+  isAgentUpdateAvailable,
+  canRunAgentUpdate,
+  formatVersionTag,
+  formatAgentUpdateToast,
   warmupStateText,
   normalizeWarmupHour,
   otlpEndpointHint,
@@ -20,6 +24,26 @@ test("只有能直接执行的命令才算可复制", () => {
   assert.equal(hasRunnableUpdate({ update_command: "npm install -g @anthropic-ai/claude-code" }), true)
   assert.equal(hasRunnableUpdate({ update_command: "  " }), false)
   assert.equal(hasRunnableUpdate({ update_command: null }), false)
+})
+
+test("官方更新检测与一键更新判定准确", () => {
+  assert.equal(isAgentUpdateAvailable({ found: true, has_update: true, latest_version: "2.1.0" }), true)
+  assert.equal(isAgentUpdateAvailable({ found: false, has_update: true, latest_version: "2.1.0" }), false)
+  assert.equal(isAgentUpdateAvailable({ found: true, has_update: false, latest_version: "2.1.0" }), false)
+  assert.equal(canRunAgentUpdate({ found: true, can_update: true, update_command: "claude update" }), true)
+  assert.equal(canRunAgentUpdate({ found: true, can_update: false, update_command: "claude update" }), false)
+  assert.equal(canRunAgentUpdate({ found: true, can_update: true, update_command: null }), false)
+  assert.equal(formatVersionTag("2.1.0"), "v2.1.0")
+  assert.equal(formatVersionTag("v2.1.0"), "v2.1.0")
+  assert.equal(formatVersionTag(""), null)
+  assert.equal(
+    formatAgentUpdateToast({
+      agent: "claude-code", name: "Claude Code",
+      before_version: "2.0.31", after_version: "2.1.0", latest_version: "2.1.0",
+      updated: true, via: "self", command: "claude update", output: "",
+    }),
+    "Claude Code 已更新：v2.0.31 → v2.1.0",
+  )
 })
 
 test("warm-up 状态区分未开启、今天已完成与等待时间点", () => {

@@ -148,7 +148,11 @@ fn overview(conn: &Connection, auto_checkin_enabled: bool) -> Result<Overview, S
         .map_err(|_| "读取签到账号失败")?
         .into_iter()
         .filter(|c| {
-            c.kind == "auth" && matches!(c.platform.as_str(), "workbuddy" | "qoder" | "trae" | "zcode")
+            c.kind == "auth"
+                && matches!(
+                    c.platform.as_str(),
+                    "workbuddy" | "qoder" | "trae" | "zcode" | "minimax" | "codearts"
+                )
         })
         .map(|c| {
             let account = display_account(conn, &c);
@@ -184,7 +188,7 @@ fn display_account(conn: &Connection, row: &crate::connections::ConnectionDto) -
         };
         return current.or_else(|| {
             let (_, account) = resolve(&row.id, saved.as_ref()?).ok()?;
-            let key = account_key(&row.platform, edition, account.identity());
+            let key = account_key(&row.platform, edition, &account.identity());
             Some(format!("账号 · {}", &key[..16]))
         });
     }
@@ -332,6 +336,15 @@ enum Account {
     Qoder(crate::checkin_qoder::Account),
     Trae(crate::checkin_trae::Account),
     Zcode(crate::checkin_zcode::Account),
+    Minimax {
+        edition: String,
+        session: crate::minimax_browser_auth::Session,
+    },
+    Codearts {
+        edition: String,
+        session: Mutex<crate::codearts_browser_auth::Session>,
+        rotated: Mutex<Option<crate::codearts_browser_auth::Session>>,
+    },
 }
 impl Account {
     fn account_label(&self) -> Option<&str> {
@@ -341,14 +354,40 @@ impl Account {
             Self::Trae(account) => account.account_label(),
             // ZCode 的账号名在会话 JWT 里，签到不用展示，交给额度卡
             Self::Zcode(_) => None,
+            Self::Minimax { session, .. } => session.account.as_deref(),
+            Self::Codearts { .. } => None,
         }
     }
-    fn identity(&self) -> &str {
+    fn owned_account_label(&self) -> Option<String> {
         match self {
-            Self::Workbuddy(a) => a.identity(),
-            Self::Qoder(a) => a.identity(),
-            Self::Trae(a) => a.identity(),
-            Self::Zcode(a) => a.identity(),
+            Self::Codearts { session, .. } => session.lock().ok().and_then(|s| s.account.clone()),
+            _ => self.account_label().map(str::to_string),
+        }
+    }
+    fn take_rotated_credential(&self) -> Option<crate::provider_browser_auth::Credential> {
+        match self {
+            Self::Codearts { edition, rotated, .. } => rotated
+                .lock()
+                .ok()
+                .and_then(|mut slot| slot.take())
+                .map(|session| crate::provider_browser_auth::Credential::Codearts {
+                    edition: edition.clone(),
+                    session,
+                }),
+            _ => None,
+        }
+    }
+    fn identity(&self) -> String {
+        match self {
+            Self::Workbuddy(a) => a.identity().to_string(),
+            Self::Qoder(a) => a.identity().to_string(),
+            Self::Trae(a) => a.identity().to_string(),
+            Self::Zcode(a) => a.identity().to_string(),
+            Self::Minimax { session, .. } => session.user_id.clone(),
+            Self::Codearts { session, .. } => session
+                .lock()
+                .map(|s| s.account_id.clone())
+                .unwrap_or_default(),
         }
     }
     fn status(&self) -> Outcome {
@@ -357,6 +396,19 @@ impl Account {
             Self::Qoder(a) => a.status(),
             Self::Trae(a) => a.status(),
             Self::Zcode(a) => a.status(),
+            Self::Minimax { edition, session } => crate::checkin_minimax::status(edition, session).0,
+            Self::Codearts { edition, session, rotated } => {
+                let current = match session.lock() {
+                    Ok(s) => s.clone(),
+                    Err(_) => return Outcome::new(State::Failed, "华为云码道会话状态暂不可用"),
+                };
+                let (out, next) = crate::checkin_codearts::status(edition, &current);
+                if let Some(updated) = next {
+                    if let Ok(mut s) = session.lock() { *s = updated.clone(); }
+                    if let Ok(mut r) = rotated.lock() { *r = Some(updated); }
+                }
+                out
+            }
         }
     }
     fn claim(&self, before_post: impl FnOnce() -> Result<(), Outcome>) -> Outcome {
@@ -365,6 +417,33 @@ impl Account {
             Self::Qoder(a) => a.claim(before_post),
             Self::Trae(a) => a.claim(before_post),
             Self::Zcode(a) => a.claim(before_post),
+            Self::Minimax { edition, session } => {
+                let (outcome, _) = perform(
+                    || crate::checkin_minimax::status(edition, session).0,
+                    before_post,
+                    || crate::checkin_minimax::claim(edition, session).0,
+                );
+                outcome
+            }
+            Self::Codearts { edition, session, rotated } => {
+                let (outcome, _) = perform(
+                    || self.status(),
+                    before_post,
+                    || {
+                        let current = match session.lock() {
+                            Ok(s) => s.clone(),
+                            Err(_) => return Outcome::new(State::Failed, "华为云码道会话状态暂不可用"),
+                        };
+                        let (out, next) = crate::checkin_codearts::claim(edition, &current);
+                        if let Some(updated) = next {
+                            if let Ok(mut s) = session.lock() { *s = updated.clone(); }
+                            if let Ok(mut r) = rotated.lock() { *r = Some(updated); }
+                        }
+                        out
+                    },
+                );
+                outcome
+            }
         }
     }
 }
@@ -425,6 +504,19 @@ fn resolve(id: &str, c: &crate::connections::Creds) -> Result<(String, Account),
                 &edition, &session,
             )?);
             Ok((edition, account))
+        }
+        crate::provider_browser_auth::Credential::Minimax { edition, session } => {
+            Ok((edition.clone(), Account::Minimax { edition, session }))
+        }
+        crate::provider_browser_auth::Credential::Codearts { edition, session } => {
+            Ok((
+                edition.clone(),
+                Account::Codearts {
+                    edition,
+                    session: Mutex::new(session),
+                    rotated: Mutex::new(None),
+                },
+            ))
         }
         _ => Err(Outcome::new(State::Unsupported, "此供应商未提供每日签到")),
     }
@@ -499,8 +591,9 @@ pub(crate) async fn execute_internal(
     trigger_source: &'static str,
 ) -> Result<Update, String> {
     let pool = app.state::<crate::Db>().0.clone();
+    let _sub_guard = crate::gateway::subscription::lock(&id).await;
     let lookup_id = id.clone();
-    let snapshot = crate::with_database(pool.clone(), move |conn| {
+    let mut snapshot = crate::with_database(pool.clone(), move |conn| {
         crate::connections::query_creds(conn, &lookup_id)?
             .ok_or_else(|| "账号连接已删除，请刷新列表".to_string())
     })
@@ -508,17 +601,18 @@ pub(crate) async fn execute_internal(
     let current = snapshot.clone();
     let target_id = id.clone();
     let before_post_pool = pool.clone();
-    let (edition, key, label, outcome, attempted, source_current) =
+    let (edition, key, label, outcome, attempted, source_current, rotated_cred) =
         tauri::async_runtime::spawn_blocking(move || {
             let (edition, account) = match resolve(&target_id, &current) {
                 Ok(value) => value,
-                Err(outcome) => return Ok((None, None, None, outcome, false, false)),
+                Err(outcome) => return Ok((None, None, None, outcome, false, false, None)),
             };
-            if account.identity().trim().is_empty() {
+            let identity = account.identity();
+            if identity.trim().is_empty() {
                 return Err("未能核实签到账号身份，请重新授权".to_string());
             }
-            let key = account_key(&current.platform, &edition, account.identity());
-            let label = account.account_label().filter(|label| !label.trim().is_empty() && !label.chars().any(char::is_control))
+            let key = account_key(&current.platform, &edition, &identity);
+            let label = account.owned_account_label().filter(|label| !label.trim().is_empty() && !label.chars().any(char::is_control))
                 .map(|label| label.trim().to_string())
                 .or_else(|| current.secret.as_deref().filter(|secret| crate::provider_browser_auth::is_browser(Some(secret)))
                     .and_then(|secret| crate::provider_browser_auth::load(&target_id, &current.platform, secret).ok())
@@ -526,7 +620,7 @@ pub(crate) async fn execute_internal(
                 .or_else(|| Some(format!("账号 · {}", &key[..16])));
             if claim {
                 if let Err(outcome) = check_expected_key(&key, expected_account_key.as_deref()) {
-                    return Ok((Some(edition), Some(key), label, outcome, false, true));
+                    return Ok((Some(edition), Some(key), label, outcome, false, true, None));
                 }
             }
             let _flight = if claim {
@@ -537,7 +631,7 @@ pub(crate) async fn execute_internal(
             let recheck = || {
                 if native_edition(&target_id, &current.platform).is_some() {
                     let same = resolve(&target_id, &current).is_ok_and(|(next_edition, next)| {
-                        next_edition == edition && next.identity() == account.identity()
+                        next_edition == edition && next.identity() == identity
                     });
                     if !same {
                         return Err(Outcome::new(
@@ -566,7 +660,7 @@ pub(crate) async fn execute_internal(
             // 原工具登录可在请求途中改变；不把旧账号结果应用到新账号。
             let source_current = if native_edition(&target_id, &current.platform).is_some() {
                 resolve(&target_id, &current).is_ok_and(|(next_edition, next)| {
-                    next_edition == edition && next.identity() == account.identity()
+                    next_edition == edition && next.identity() == identity
                 })
             } else {
                 true
@@ -577,10 +671,29 @@ pub(crate) async fn execute_internal(
                     "原工具账号已变化，本次结果归属需重新核实，请刷新状态",
                 );
             }
-            Ok((Some(edition), Some(key), label, result, attempted, source_current))
+            let rotated = account.take_rotated_credential();
+            Ok((Some(edition), Some(key), label, result, attempted, source_current, rotated))
         })
         .await
         .map_err(|_| "签到查询执行异常，请刷新状态")??;
+    if let Some(next_cred) = rotated_cred {
+        let save_id = id.clone();
+        let save_platform = snapshot.platform.clone();
+        let old_secret = snapshot.secret.clone().unwrap_or_default();
+        if let Ok(new_sealed) = crate::with_database(pool.clone(), move |conn| {
+            crate::provider_browser_auth::refresh_bound_sealed(
+                conn,
+                &save_id,
+                &save_platform,
+                &old_secret,
+                &next_cred,
+            )
+        })
+        .await
+        {
+            snapshot.secret = Some(new_sealed);
+        }
+    }
     // ZCode 领完礼包后 banner 消失，接口只能回「没有可领的」：用最近领取记录补成「已领取」，
     // 避免用户领完回来看不到痕迹（2026-11-20 鼠鼠反馈）。只读查询，不改任何记录。
     let outcome = match (&key, snapshot.platform.as_str(), claim) {

@@ -5,8 +5,8 @@ use rusqlite::Connection;
 
 use super::format::{
     build_hub_record, check_agent_compatibility, entry_hash_for_server, entry_hash_from_value,
-    normalize_project_dir, project_config_path, render_file_remove, render_file_upsert,
-    server_uses_env_refs, supports_env_refs, supports_sse,
+    normalize_project_dir, project_config_path, project_unsupported_reason, render_file_remove,
+    render_file_upsert, server_uses_env_refs, supports_env_refs, supports_sse,
 };
 use super::runtime::McpRuntime;
 use super::store::{self, AppliedRow};
@@ -145,6 +145,21 @@ fn inspect_single_target(
         .map(|(_, p)| display_path(p))
         .or_else(|| path_of(agent).map(|p| display_path(&p)))
         .unwrap_or_default();
+
+    if scope == "project" {
+        if let Some(reason) = project_unsupported_reason(agent) {
+            return McpTargetView {
+                agent: agent.to_string(),
+                selected,
+                status: if selected { "incompatible".into() } else { "unselected".into() },
+                detail: selected.then(|| reason.to_string()),
+                path: shown_path,
+                env_ref_blocked,
+                transport_blocked,
+                via_hub,
+            };
+        }
+    }
 
     if via_hub {
         let (status, detail) = inspect_hub_target_state(
@@ -388,6 +403,13 @@ pub(crate) fn build_sync_plan_scoped(
         let force = force_agents.contains(*agent);
         let via_hub = server_uses_hub_for_agent(hub_cfg, server, agent);
         let target_paths = resolve_target_paths(path_of, agent, scope, project_dirs);
+
+        if selected && server.enabled && scope == "project" {
+            if let Some(reason) = project_unsupported_reason(agent) {
+                push_skip(&mut skipped, &mut outcomes, agent, "incompatible", reason);
+                continue;
+            }
+        }
 
         if selected && server.enabled && via_hub {
             // 汇聚模式：确保 jolu-hub 入口已写入（全局或项目级），且不写单条直连项

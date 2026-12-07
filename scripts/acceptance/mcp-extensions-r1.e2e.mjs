@@ -1,6 +1,7 @@
-// M-01 ~ M-04 扩展与工具（Skills + MCP 工具第一期）端到端浏览器验收（全合成快照桩，零真实配置文件访问）：
-// 覆盖侧栏「扩展与工具」合并入口、页头页签切换零串台、M-01 列表、M-02 右侧浮层抽屉零挤压与 ZCode 变量拦截、
-// M-03 本机导入与明文密钥转引用、M-04 深色主题与改动预览 Diff、冲突处理与启停保留目标。
+// M-01 ~ M-07 扩展与工具（Skills + MCP 工具 1 / 1.5 / 2 / 3 期）端到端浏览器验收（全合成快照桩，零真实配置文件访问）：
+// 覆盖侧栏「扩展与工具」合并入口、页头页签切换零串台、M-01 列表、M-02 右侧浮层抽屉零挤压与变量拦截
+// （ZCode / Kimi Code / Antigravity）、M-03 本机导入与明文密钥转引用、M-04 深色主题与改动预览 Diff、
+// 冲突处理与启停保留目标、项目范围下无项目文件的 Agent 不可选、汇聚弹窗的 12 家接入与按需发现标注。
 import assert from "node:assert/strict"
 import { createRequire } from "node:module"
 import { mkdir } from "node:fs/promises"
@@ -54,7 +55,7 @@ await import('/src/snapshot/entry.tsx');</script></body></html>`,
   assert.equal(await headerActions.getByRole("button", { name: "添加 MCP" }).count(), 1, "MCP 页签应显示添加 MCP")
   assert.equal(await headerActions.getByRole("button", { name: "从本机导入" }).count(), 1, "MCP 页签应显示从本机导入")
   assert.equal(await headerActions.getByRole("button", { name: "新建 Skill" }).count(), 0, "MCP 页签不应串台 Skills 按钮")
-  for (const name of ["jolu-search", "context7", "postgres-readonly", "filesystem-docs"]) {
+  for (const name of ["jolu-search", "context7", "linear", "postgres-readonly", "filesystem-docs"]) {
     assert.ok(await page.getByText(name, { exact: true }).first().isVisible(), `列表应显示 ${name}`)
   }
   await shot("01-mcp-list-light-m01.png")
@@ -67,7 +68,8 @@ await import('/src/snapshot/entry.tsx');</script></body></html>`,
   await page.waitForTimeout(320)
   const listAfter = await page.locator("[data-mcp-list]").boundingBox()
   assert.ok(listBefore && listAfter && Math.abs(listBefore.width - listAfter.width) < 1, "右侧浮层抽屉不得挤压底层列表宽度")
-  assert.ok(await dialog.getByText("不支持变量").isVisible(), "含变量引用时 ZCode 应标记不支持变量")
+  assert.ok(await dialog.getByText("不支持变量").first().isVisible(), "含变量引用时应标记不支持变量")
+  assert.equal(await dialog.getByText("不支持变量").count(), 3, "ZCode、Kimi Code、Antigravity 没有变量语法，应各标一次不支持变量")
   await shot("02-mcp-drawer-config-m02.png")
 
   // 4. 同抽屉切到「改动预览」并验证深色模式（M-04）
@@ -108,6 +110,7 @@ await import('/src/snapshot/entry.tsx');</script></body></html>`,
   await page.getByText("postgres-readonly", { exact: true }).first().click()
   const pgDlg = page.getByRole("dialog", { name: "配置 postgres-readonly" })
   await pgDlg.waitFor()
+  assert.equal(await pgDlg.getByText("不支持项目").count(), 2, "项目范围下 WorkBuddy 与 Qoder CN 应标为不支持项目")
   await pgDlg.getByRole("button", { name: /范围与子工具/ }).click()
   await pgDlg.locator("[data-mcp-tool-list]").waitFor()
   assert.ok(await pgDlg.getByText("D:/develop/Jolu").isVisible(), "应显示已绑定的项目目录芯片")
@@ -117,11 +120,15 @@ await import('/src/snapshot/entry.tsx');</script></body></html>`,
   await pgDlg.getByRole("button", { name: "关闭抽屉" }).click()
   await page.waitForTimeout(240)
 
-  // 打开网关汇聚接入与进程状态弹窗（M-07）：核对 8 家接入与共享进程，并测关闭切回直连
+  // 打开网关汇聚接入与进程状态弹窗（M-07）：核对 12 家接入、按需发现标注与共享进程，并测关闭切回直连
   await hubBar.getByRole("button", { name: /接入状态/ }).click()
   const hubDlg = page.getByRole("dialog")
-  await hubDlg.getByText("Agent 汇聚接入（8 / 8）").waitFor()
+  await hubDlg.getByText("Agent 汇聚接入（12 / 12）").waitFor()
   await hubDlg.getByText("ZCode").waitFor()
+  await hubDlg.getByText("Kimi Code").waitFor()
+  // Gemini CLI 拿到 18 个工具 > 10：按需发现；Claude Code / Codex / Pi / Antigravity 自带工具搜索
+  await hubDlg.locator('[data-mcp-discovery="on_demand"]').first().waitFor()
+  assert.equal(await hubDlg.locator('[data-mcp-discovery="native"]').count(), 4, "四家自带工具搜索的 Agent 应标出")
   await hubDlg.getByText("后台共享进程与工具探测").waitFor()
   await shot("08-mcp-hub-modal-m07.png")
   await hubDlg.getByRole("button", { name: "关闭并切回直连" }).click()
@@ -153,14 +160,14 @@ await import('/src/snapshot/entry.tsx');</script></body></html>`,
 
   // 7. 切到灵动岛页回归：页头不能残留扩展与工具页签或 MCP 按钮
   await nav.getByRole("button", { name: "灵动岛", exact: true }).click()
-  await page.getByText("显示灵动岛").waitFor()
+  await page.getByText("显示桌面灵动岛").first().waitFor()
   assert.equal(await headerActions.getByRole("button", { name: "添加 MCP" }).count(), 0, "切走后页头不能残留添加 MCP")
   assert.equal(await headerTabs.getByRole("button", { name: "MCP 工具" }).count(), 0, "切走后页头不能残留 MCP 页签")
 
   const unknown = await page.evaluate(() => window.__SNAPSHOT_UNKNOWN__ ?? [])
   assert.deepEqual(unknown, [], `存在未注册的快照命令：${unknown.join(", ")}`)
   assert.deepEqual(errors, [], `浏览器控制台或运行时出现错误：\n${errors.join("\n")}`)
-  console.log(`通过：M-01~M-07 扩展与工具（1期 + 1.5期 + 2期）全部 8 张交互截图与断言通过，见 ${output}`)
+  console.log(`通过：M-01~M-07 扩展与工具（1 / 1.5 / 2 / 3 期）全部 8 张交互截图与断言通过，见 ${output}`)
 } finally {
   await browser.close()
 }

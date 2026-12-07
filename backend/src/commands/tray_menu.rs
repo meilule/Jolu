@@ -1,6 +1,6 @@
 //! 托盘摘要窗与右键上下文菜单命令薄壳。
 
-use crate::context_menu::{self, MenuLayout};
+use crate::context_menu::{self, MenuLayout, MenuSource};
 use crate::tray_summary::{self, Summary};
 
 #[tauri::command]
@@ -16,6 +16,11 @@ pub fn tray_summary_fit(app: tauri::AppHandle, width: f64, height: f64) -> Resul
 #[tauri::command]
 pub fn menu_close(app: tauri::AppHandle) {
     context_menu::menu_close(app)
+}
+
+#[tauri::command]
+pub fn menu_source() -> MenuSource {
+    context_menu::menu_source()
 }
 
 #[tauri::command]

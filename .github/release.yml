@@ -1,0 +1,33 @@
+changelog:
+  exclude:
+    labels:
+      - ignore-for-release
+      - skip-changelog
+    authors:
+      - dependabot[bot]
+      - github-actions[bot]
+  categories:
+    - title: "✨ 新功能 · Features"
+      labels:
+        - feat
+        - feature
+        - enhancement
+    - title: "🐛 问题修复 · Bug Fixes"
+      labels:
+        - fix
+        - bug
+    - title: "⚡ 性能与优化 · Improvements"
+      labels:
+        - perf
+        - refactor
+    - title: "📝 文档与工程 · Docs & Chores"
+      labels:
+        - docs
+        - documentation
+        - chore
+        - ci
+        - build
+        - test
+    - title: "📦 其他变更 · Other Changes"
+      labels:
+        - "*"

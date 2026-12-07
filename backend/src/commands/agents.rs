@@ -3,15 +3,29 @@
 use tauri::{Emitter, Manager};
 
 use crate::app::state::{Cfg, Db};
-use crate::{agent_discovery, agent_version, wsl_probe};
+use crate::{agent_discovery, agent_update, agent_version, wsl_probe};
 
-/// 各 agent CLI 的版本与建议更新命令（只读：不自动执行升级）。
-/// 版本读不到、命令不在 PATH、安装方式认不出来都如实分开表达，不猜。
+/// 各 agent CLI 的版本、官方最新版本对比与更新方式。
+/// - `check_latest` 默认 true（对本机已找到的 CLI 查官方最新版，成功缓存 6 小时）；
+/// - `force` 为 true 时清掉版本、命令查找与官方最新版缓存重新检测。
 #[tauri::command]
-pub(crate) async fn agent_versions() -> Result<Vec<agent_version::AgentVersion>, String> {
-    tauri::async_runtime::spawn_blocking(agent_version::detect)
+pub(crate) async fn agent_versions(
+    check_latest: Option<bool>,
+    force: Option<bool>,
+) -> Result<Vec<agent_version::AgentVersion>, String> {
+    let check_latest = check_latest.unwrap_or(true);
+    let force = force.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || agent_version::detect_with(check_latest, force))
         .await
         .map_err(|error| format!("检测 Agent 版本失败：{error}"))
+}
+
+/// 在 Jolu 内执行对应 Agent CLI 的官方升级命令（由用户显式点击触发）。
+#[tauri::command]
+pub(crate) async fn agent_update(agent: String) -> Result<agent_update::AgentUpdateResult, String> {
+    tauri::async_runtime::spawn_blocking(move || agent_update::run_update(&agent))
+        .await
+        .map_err(|error| format!("执行 Agent 更新失败：{error}"))?
 }
 
 /// Agent 自动发现（A1/A2，只读）：探测本机装了哪些 agent。
@@ -192,6 +206,48 @@ pub(crate) fn gateway_long_context_set(app: tauri::AppHandle, value: String) -> 
             Ok("已保存，并已更新 Claude Code 的配置".into())
         }
         _ => Ok("已保存；下次接入 Claude Code 时生效".into()),
+    }
+}
+
+/// Claude Code 新会话默认思考强度（`effortLevel`）：`""` / `"default"` 默认不覆盖，其余为 `low` / `medium` / `high` / `xhigh` / `max`。
+/// 保存后若 Claude Code 已接入，立即同步写入 `~/.claude/settings.json`。
+#[tauri::command]
+pub(crate) fn gateway_effort_level_set(app: tauri::AppHandle, value: String) -> Result<String, String> {
+    let normalized = match value.trim().to_ascii_lowercase().as_str() {
+        "" | "default" => String::new(),
+        other if crate::gateway::wiring_store::CLAUDE_EFFORTS.contains(&other) => other.to_string(),
+        other => {
+            return Err(format!(
+                "不支持的思考强度「{other}」，可选：默认 / {}",
+                crate::gateway::wiring_store::CLAUDE_EFFORTS.join(" / ")
+            ));
+        }
+    };
+    app.state::<Cfg>()
+        .0
+        .try_update(|settings| settings.claude_effort_level = normalized.clone())?;
+    let applied = app
+        .state::<Db>()
+        .0
+        .lock()
+        .ok()
+        .and_then(|conn| crate::gateway::wiring_store::load(&conn, "claude-code"))
+        .filter(|record| record.state == "wired")
+        .and_then(|record| record.applied());
+    match applied {
+        Some(applied) => {
+            gateway_wiring_set_inner(
+                &app,
+                "claude-code".into(),
+                true,
+                applied.model.as_deref(),
+                applied.subagent_model.as_deref(),
+                applied.tiers.as_ref(),
+            )?;
+            let _ = app.emit(crate::events::GATEWAY_WIRING_CHANGED, ());
+            Ok("已保存，并已更新 Claude Code 的配置".into())
+        }
+        None => Ok("已保存；下次接入 Claude Code 时生效".into()),
     }
 }
 

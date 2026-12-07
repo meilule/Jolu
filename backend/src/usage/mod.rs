@@ -2,6 +2,7 @@
 
 pub(crate) mod attribution;
 pub(crate) mod cli_liveness;
+pub(crate) mod croli_client;
 pub(crate) mod data_contract;
 pub(crate) mod otlp;
 pub(crate) mod session_presence;

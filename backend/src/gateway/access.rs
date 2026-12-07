@@ -270,6 +270,32 @@ pub fn client_key_revoke(conn: &Connection, name: &str) -> Result<(), String> {
     }
 }
 
+/// 按名称解出一条命名客户端 Key 的原文（仅用户显式查看或复制时调用，列表仍只出掩码）。
+pub fn client_key_reveal(conn: &Connection, name: &str) -> Result<String, String> {
+    client_store_init(conn)?;
+    let protected: Option<String> = conn
+        .query_row(
+            "SELECT protected FROM gateway_client_keys WHERE name = ?1",
+            [name],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|_| "无法读取网关客户端密钥".to_string())?;
+    let Some(protected) = protected else {
+        return Err(format!("没有名为「{name}」的客户端 Key"));
+    };
+    decrypt_client_key(name, &protected)
+}
+
+/// 将指定命名客户端 Key 的原文直接写入系统剪贴板，避免列表接口暴露明文。
+pub fn client_key_copy(conn: &Connection, name: &str) -> Result<(), String> {
+    let key = client_key_reveal(conn, name)?;
+    let mut clipboard = arboard::Clipboard::new().map_err(|_| "无法打开剪贴板，请重试")?;
+    clipboard
+        .set_text(key)
+        .map_err(|_| "复制失败，请重试".into())
+}
+
 /// 解出一条命名 Key 的原文；数据损坏时明确报错，不静默当作不存在。
 fn decrypt_client_key(name: &str, protected: &str) -> Result<String, String> {
     let bytes = hex_decode(protected).ok_or_else(|| format!("客户端 Key「{name}」数据损坏"))?;

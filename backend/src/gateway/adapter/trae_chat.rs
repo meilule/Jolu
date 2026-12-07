@@ -279,6 +279,18 @@ fn convert_messages(value: &Value, route: &ModelRoute) -> Result<Vec<Value>, Str
     Ok(messages)
 }
 
+pub(super) fn extract_trae_model<'a>(raw: &'a str, slug: &str) -> Option<&'a str> {
+    let prefix = format!("{slug}/");
+    let model = match raw.strip_prefix(&prefix) {
+        Some(rest) => rest,
+        None if !raw.contains('/') => raw,
+        None => return None,
+    };
+    let trimmed = model.trim();
+    (!trimmed.is_empty() && trimmed.len() <= 512 && !trimmed.chars().any(char::is_control))
+        .then_some(trimmed)
+}
+
 pub(super) fn request(
     body: &[u8],
     slug: &str,
@@ -303,11 +315,9 @@ pub(super) fn request(
     if object.keys().any(|k| !FIELDS.contains(&k.as_str())) {
         return Err("Trae 请求含不支持字段，内部授权与会话参数不可透传".into());
     }
-    let prefix = format!("{slug}/");
     let model = value["model"]
         .as_str()
-        .and_then(|m| m.strip_prefix(&prefix))
-        .filter(|m| !m.trim().is_empty() && m.len() <= 512 && !m.chars().any(char::is_control))
+        .and_then(|m| extract_trae_model(m, slug))
         .ok_or("Trae 模型来源无效")?;
     if value.get("stream").is_some_and(|v| !v.is_boolean())
         || value

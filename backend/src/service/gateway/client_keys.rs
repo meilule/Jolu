@@ -37,6 +37,16 @@ pub fn revoke(conn: &Connection, name: &str) -> Result<(), String> {
     crate::gateway::access::client_key_revoke(conn, name)
 }
 
+/// 按名称获取客户端 Key 明文（供用户显式展开查看）。
+pub fn reveal(conn: &Connection, name: &str) -> Result<String, String> {
+    crate::gateway::access::client_key_reveal(conn, name)
+}
+
+/// 按名称将客户端 Key 明文直接写入系统剪贴板。
+pub fn copy(conn: &Connection, name: &str) -> Result<(), String> {
+    crate::gateway::access::client_key_copy(conn, name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -60,9 +70,11 @@ mod tests {
         assert_eq!(row.requests_per_day, Some(10));
         // 列表里绝不能有原文
         assert!(!row.masked.contains(&issued.key), "列表只能给掩码：{}", row.masked);
+        assert_eq!(reveal(&conn, "书房台式机").unwrap(), issued.key);
 
         revoke(&conn, "书房台式机").unwrap();
         assert!(list(&conn).unwrap().is_empty());
+        assert!(reveal(&conn, "书房台式机").is_err(), "撤销后无法再还原原文");
         drop(conn);
         let _ = std::fs::remove_file(path);
     }

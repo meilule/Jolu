@@ -17,7 +17,7 @@ pub use deps::flush_pending;
 pub use deps::stop;
 pub(crate) use deps::{
     detached_deps, extract_dedup_key, extract_served_model, queue_pending_timing,
-    queue_pending_timing_with_models, running_deps, running_port, ProxyDeps, HEAD_CAP,
+    queue_pending_timing_with_models, running_deps, running_port, ProxyDeps, HEAD_CAP, PENDING_TTL_MS,
 };
 pub use host::{
     on_config_changed, set_gateway_port, set_proxy, shutdown_and_restore, start, startup, status,

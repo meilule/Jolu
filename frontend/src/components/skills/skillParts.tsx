@@ -8,7 +8,7 @@ import { providerName } from "@/lib/providerCatalog"
 import type { PlatformId } from "@/types"
 import { Icon, type IconName } from "@/icons"
 import { useGlidePill } from "@/motion"
-import { Dialog as JnDialog, Switch as JnSwitch, type DialogWidth } from "@/ui"
+import { Dialog as JnDialog, Switch as JnSwitch, type DialogPlacement, type DialogWidth } from "@/ui"
 
 /* ───────────── 小部件 ───────────── */
 
@@ -187,9 +187,13 @@ function mapDialogWidth(width: number): DialogWidth {
   return "xl"
 }
 
-export function DialogShell({ open = true, width, title, description, actions, onClose, busy, children }: {
+export function DialogShell({ open = true, width, placement, subheader, panelClassName, bodyClassName, title, description, actions, onClose, busy, children }: {
   open?: boolean
   width: number
+  placement?: DialogPlacement
+  subheader?: ReactNode
+  panelClassName?: string
+  bodyClassName?: string
   title: ReactNode
   description?: ReactNode
   actions?: ReactNode
@@ -204,6 +208,10 @@ export function DialogShell({ open = true, width, title, description, actions, o
       onOpenChange={(next) => { if (!next && !busy) onClose() }}
       preventClose={busy}
       width={mapDialogWidth(width)}
+      placement={placement}
+      subheader={subheader}
+      panelClassName={panelClassName}
+      bodyClassName={bodyClassName}
       title={title}
       description={description}
       actions={actions}

@@ -1,29 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { animate, SPRING, useMotionValue } from "@/motion"
 import { FollowingBar, SignalRing } from "@/components/island/IslandLinkageBits"
 import { CapsuleIsland } from "@/components/island/CapsuleIsland"
 import { IslandControlPanel } from "@/components/island/IslandControlPanel"
 import { IslandExprLab } from "@/components/island/IslandExprLab"
 import { DockControls, FreeControls } from "@/components/island/PreviewControls"
-import { QuickActionWheel } from "@/components/island/QuickActionWheel"
 import { RecapCard } from "@/components/island/RecapCard"
 import { useIslandHitReporter } from "@/hooks/useIslandHitRegion"
 import { useIslandTheater } from "@/hooks/useIslandTheater"
 import { useIslandWindowModel } from "@/hooks/useIslandWindowModel"
 import { useIslandWindowShell } from "@/hooks/useIslandWindowShell"
-import { api, isTauri, type IslandHitRectDto } from "@/lib/api"
+import { api, isTauri, listenEvent, type IslandHitRectDto } from "@/lib/api"
+import { playOrbPopSound, playOrbRecallSound } from "@/lib/botOrbAudio"
+import { evaluatePullOut } from "@/lib/botOrbPhysics"
+import { EVENTS } from "@/lib/events"
+import { createIslandConnectionControl } from "@/lib/islandConnectionActions"
 import type { BotExpr, BotProp, BotShot } from "@/lib/botExpression"
-import { checkinApi } from "@/lib/checkinApi"
-import { CHECKIN_EDITIONS } from "@/lib/dailyCheckin"
-import { gatewayApi } from "@/lib/gatewayApi"
-import {
-  buildQuickActions,
-  computeQuickActionDock,
-  LONG_PRESS_MS,
-  LONG_PRESS_TOLERANCE,
-  pickQuickActionAtPoint,
-  type QuickActionDockLayout,
-  type QuickActionId,
-} from "@/lib/islandQuickActions"
 import type { TheaterAction } from "@/lib/islandTheater"
 import { capsuleUsesEdgeTab } from "@/lib/islandViewState"
 import { LiveCountsContext } from "@/lib/liveCounts"
@@ -77,6 +69,18 @@ export function CapsuleWindow() {
   const [botActivity, setBotActivity] = useState<{ shot: BotShot | null; inactiveMs: number }>({ shot: null, inactiveMs: 0 })
   const [quickToast, setQuickToast] = useState<string | null>(null)
   const quickToastTimer = useRef(0)
+  // ---------- I-24 独立 Bot 圆球离巢/回巢状态、靠近预扩展与零重渲染 GPU 橡皮筋拉丝 ----------
+  const [orbDetached, setOrbDetached] = useState(false)
+  const [orbApproaching, setOrbApproaching] = useState(false)
+  const [pullingOrb, setPullingOrb] = useState(false)
+  const pullX = useMotionValue(0)
+  const pullY = useMotionValue(0)
+  const pullScale = useMotionValue(1)
+  const tetherLineRef = useRef<SVGLineElement | null>(null)
+  const pullMotion = useMemo(
+    () => ({ x: pullX, y: pullY, scale: pullScale, tetherRef: tetherLineRef }),
+    [pullX, pullY, pullScale],
+  )
 
   const {
     data,
@@ -102,6 +106,75 @@ export function CapsuleWindow() {
     quickToastTimer.current = window.setTimeout(() => setQuickToast(null), 2400)
   }, [])
   useEffect(() => () => window.clearTimeout(quickToastTimer.current), [])
+
+  // 同步后端独立 Bot 圆球状态（本岛负责本体或当前所属分身的缩窄与靠近预扩展）
+  useEffect(() => {
+    if (!isTauri) return
+    let disposed = false
+    let off: (() => void) | undefined
+    const apply = (state: { active: boolean; owner_island: string | null; approaching?: boolean }) => {
+      if (disposed) return
+      const isMine = state.active && (state.owner_island ?? null) === cloneId
+      setOrbDetached(isMine)
+      setOrbApproaching(isMine && Boolean(state.approaching))
+    }
+    void api.botOrbState().then(apply).catch(() => {})
+    void listenEvent(EVENTS.BOT_ORB_STATE, apply).then((un) => {
+      if (disposed) un()
+      else off = un
+    })
+    return () => {
+      disposed = true
+      off?.()
+    }
+  }, [cloneId])
+
+  const orbEnabled = Boolean(linkage.bot_orb_enabled)
+  const orbMuted = Boolean(settings.dnd) || !linkage.bot_orb_sound
+
+  const detachBotOrb = useCallback((screenX?: number, screenY?: number) => {
+    if (!orbEnabled) return
+    playOrbPopSound(orbMuted)
+    setPullingOrb(false)
+    pullX.set(0)
+    pullY.set(0)
+    pullScale.set(1)
+    dragBlockedRef.current = false
+    if (isTauri && lastRectsRef.current.length > 0) {
+      // 切到独立圆球前先立刻释放主胶囊的强制交互锁，避免透明大舞台挡住桌面点击
+      reportHitRegion(lastRectsRef.current, false, true)
+    }
+    if (!isTauri) {
+      setOrbDetached(true)
+      showQuickFeedback("预览：已拔出独立 Bot 圆球（可点顶栏「独立圆球」页签完整体验）")
+      return
+    }
+    void api
+      .botOrbDetach(screenX ?? null, screenY ?? null)
+      .then((st) => {
+        const isMine = st.active && (st.owner_island ?? null) === cloneId
+        setOrbDetached(isMine)
+        setOrbApproaching(isMine && Boolean(st.approaching))
+      })
+      .catch((err) => showQuickFeedback(`放出圆球失败：${String(err)}`))
+  }, [orbEnabled, orbMuted, cloneId, showQuickFeedback, reportHitRegion, pullX, pullY, pullScale])
+
+  const recallBotOrb = useCallback(() => {
+    playOrbRecallSound(orbMuted)
+    setOrbApproaching(false)
+    if (!isTauri) {
+      setOrbDetached(false)
+      showQuickFeedback("预览：已召回小 Bot 回巢")
+      return
+    }
+    void api
+      .botOrbRecall()
+      .then(() => {
+        setOrbDetached(false)
+        setOrbApproaching(false)
+      })
+      .catch((err) => showQuickFeedback(`召回失败：${String(err)}`))
+  }, [orbMuted, showQuickFeedback])
 
   // 通知后端展开态变化
   useEffect(() => {
@@ -150,195 +223,102 @@ export function CapsuleWindow() {
     else if (action.kind === "session") void api.openMainSession(action.platform, action.sessionId).catch(() => {})
   }, [theater, data.platform, data.usageConnectionId, showQuickFeedback])
 
-  // ---------- R2-I-06 长按 bot 快捷动作栏 ----------
-  const [wheel, setWheel] = useState<{
-    open: boolean
-    holding: boolean
-    layout: QuickActionDockLayout | null
-    activeId: QuickActionId | null
-  }>({
-    open: false,
-    holding: false,
-    layout: null,
-    activeId: null,
-  })
-  const longPressTimer = useRef(0)
-
-  const quickActions = useMemo(
-    () => buildQuickActions({
-      relayRunning: Boolean(gateway.relay),
-      hasSession: Boolean(data.sessions?.[0]),
-      canToggleRelay: Boolean(gateway.status) || !isTauri,
-    }),
-    [gateway.relay, gateway.status, data.sessions],
-  )
-
-  const executeQuickAction = useCallback((id: QuickActionId) => {
-    setWheel({ open: false, holding: false, layout: null, activeId: null })
-    dragBlockedRef.current = false
-
-    if (!isTauri) {
-      const label = quickActions.find((a) => a.id === id)?.label ?? id
-      showQuickFeedback(`已执行：${label}`)
-      return
-    }
-
-    if (id === "checkin") {
-      void (async () => {
-        try {
-          const overview = await checkinApi.overview()
-          const targets = overview.accounts.filter(
-            (a) => a.connection_status !== "paused" && CHECKIN_EDITIONS.some((e) => e.manual && e.platform === a.platform && e.edition === a.edition),
-          )
-          if (targets.length === 0) {
-            void api.openMainSection("checkin")
-            return
-          }
-          showQuickFeedback("正在检查签到状态…")
-          let claimed = 0
-          for (const account of targets) {
-            const st = await checkinApi.status(account.id).catch(() => null)
-            if (st?.outcome.state === "ready" && st.account_key) {
-              const res = await checkinApi.claim(account.id, st.account_key).catch(() => null)
-              if (res?.outcome.state === "claimed") claimed += 1
-            }
-          }
-          showQuickFeedback(claimed > 0 ? `已签到 ${claimed} 个账号` : "今日没有待签到账号")
-        } catch {
-          void api.openMainSection("checkin")
-        }
-      })()
-      return
-    }
-
-    if (id === "refresh") {
-      void api.islandAction("refresh", cloneId)
-        .then(() => showQuickFeedback("已触发额度刷新"))
-        .catch(() => showQuickFeedback("刷新失败"))
-      return
-    }
-
-    if (id === "toggle_relay") {
-      const nextMode = gateway.relay ? "observe" : "relay"
-      void gatewayApi.setMode(nextMode, gateway.status?.default_connection ?? null)
-        .then(() => showQuickFeedback(nextMode === "relay" ? "已开启模型中转" : "已停止模型中转"))
-        .catch(() => showQuickFeedback("切换中转失败"))
-      return
-    }
-
-    if (id === "open_session") {
-      const top = data.sessions?.[0]
-      if (top) void api.openMainSession(data.platform, top.id).catch(() => {})
-      else void api.openMainSection("sessions").catch(() => {})
-      return
-    }
-
-    if (id === "new_automation") {
-      const top = data.sessions?.[0]
-      void api.openMainAutomationNew(data.platform, top?.id ?? null).catch(() => {})
-    }
-  }, [quickActions, cloneId, gateway.relay, gateway.status?.default_connection, data.sessions, data.platform, showQuickFeedback])
-
-  const closeWheel = useCallback(() => {
-    setWheel({ open: false, holding: false, layout: null, activeId: null })
-    dragBlockedRef.current = false
-  }, [])
-
+  // ---------- I-24 按住 Bot 拉丝拖出独立圆球（取消主胶囊长按横条，避免妨碍拖出） ----------
   const onBotFacePointerDown = useCallback((event: React.PointerEvent) => {
     if (event.button !== 0 || event.detail > 1) return
-    const fallbackEl = event.currentTarget as Element
+    event.stopPropagation()
+    const canPullOut = orbEnabled && !orbDetached && mode !== "expanded"
+    if (!canPullOut) return
+
+    const fallbackEl = event.currentTarget as HTMLElement
+    const pointerId = event.pointerId
     const startX = event.clientX
     const startY = event.clientY
-    let opened = false
-    let draggedAfterOpen = false
-    let activeLayout: QuickActionDockLayout | null = null
-    let stageOrigin = { left: 0, top: 0 }
-    let latestActive: QuickActionId | null = null
+    let pullingOut = false
+    let snappedOut = false
+    let captured = false
+
+    const releaseCapture = () => {
+      if (!captured) return
+      captured = false
+      try { fallbackEl.releasePointerCapture(pointerId) } catch { /* ignore */ }
+    }
+
+    // 首帧立刻捕获指针，防止高速往下拖拽在首帧就跨出 40px 胶囊边界丢失 pointermove
+    try {
+      fallbackEl.setPointerCapture(pointerId)
+      captured = true
+    } catch { /* ignore */ }
 
     const onMove = (ev: PointerEvent) => {
-      if (!opened) {
-        if (Math.hypot(ev.clientX - startX, ev.clientY - startY) > LONG_PRESS_TOLERANCE) {
-          cleanup()
+      const dx = ev.clientX - startX
+      const dy = ev.clientY - startY
+      const dist = Math.hypot(dx, dy)
+      if (dist > 6 && !pullingOut) {
+        pullingOut = true
+        dragBlockedRef.current = true
+        suppressPokeClickRef.current = true
+        setPullingOrb(true)
+        if (isTauri && lastRectsRef.current.length > 0) {
+          reportHitRegion(lastRectsRef.current, true, true)
         }
+      }
+      if (!pullingOut) return
+
+      const evalRes = evaluatePullOut(dx, dy)
+      if (evalRes.phase === "snapped") {
+        snappedOut = true
+        suppressPokeClickRef.current = true
+        cleanup()
+        detachBotOrb(ev.screenX, ev.screenY)
         return
       }
-      if (!activeLayout) return
-      if (Math.hypot(ev.clientX - startX, ev.clientY - startY) > 10) {
-        draggedAfterOpen = true
+      const rx = evalRes.phase === "stretching" ? evalRes.rubberX : dx * 0.25
+      const ry = evalRes.phase === "stretching" ? evalRes.rubberY : dy * 0.25
+      const prog = evalRes.phase === "stretching" ? evalRes.progress : 0.05
+      // 直接写入 GPU MotionValue 与 SVG 线属性：拖拽过程 0 次 React 重渲染，满帧丝滑
+      pullX.set(rx)
+      pullY.set(ry)
+      pullScale.set(1 + prog * 0.12)
+      const line = tetherLineRef.current
+      if (line) {
+        line.setAttribute("x1", String(-rx))
+        line.setAttribute("y1", String(-ry))
+        line.setAttribute("stroke-opacity", String(0.35 + prog * 0.45))
+        line.setAttribute("stroke-width", String(Math.max(2, 8 - prog * 5)))
       }
-      const px = ev.clientX - stageOrigin.left
-      const py = ev.clientY - stageOrigin.top
-      const picked = pickQuickActionAtPoint(px, py, activeLayout)
-      latestActive = picked
-      setWheel((curr) => (curr.activeId === picked ? curr : { ...curr, activeId: picked }))
     }
 
     const onUp = () => {
-      const wasOpen = opened
-      const chosen = latestActive
-      const didDrag = draggedAfterOpen
+      const wasPulling = pullingOut
+      const didSnap = snappedOut
       cleanup()
-      if (wasOpen) {
-        if (chosen) {
-          executeQuickAction(chosen)
-        } else if (didDrag) {
-          closeWheel()
-        } else {
-          // 长按后直接原地松手：保持动作栏打开，方便看清后直接点选
-          dragBlockedRef.current = false
-          setWheel((curr) => (curr.open ? { ...curr, holding: false } : curr))
+      if (wasPulling && !didSnap) {
+        dragBlockedRef.current = false
+        if (isTauri && lastRectsRef.current.length > 0) {
+          reportHitRegion(lastRectsRef.current, false, true)
         }
+        // 未拉满 36px 松手时用弹簧丝滑回弹回槽位，不再硬跳
+        const done = animate(pullX, 0, SPRING.orbRecall)
+        animate(pullY, 0, SPRING.orbRecall)
+        animate(pullScale, 1, SPRING.orbRecall)
+        void done.then(() => setPullingOrb(false))
       }
     }
 
     const cleanup = () => {
-      window.clearTimeout(longPressTimer.current)
-      longPressTimer.current = 0
+      releaseCapture()
       window.removeEventListener("pointermove", onMove)
       window.removeEventListener("pointerup", onUp)
       window.removeEventListener("pointercancel", onUp)
+      window.removeEventListener("blur", onUp)
     }
-
-    longPressTimer.current = window.setTimeout(() => {
-      const stageEl = stageRef.current
-      if (!stageEl) return
-      const sRect = stageEl.getBoundingClientRect()
-      const capEl = stageEl.querySelector<HTMLElement>("[data-capsule-island]")
-      const cRect = capEl ? capEl.getBoundingClientRect() : fallbackEl.getBoundingClientRect()
-      stageOrigin = { left: sRect.left, top: sRect.top }
-      activeLayout = computeQuickActionDock(
-        quickActions,
-        dockEdge,
-        {
-          x: cRect.left - sRect.left,
-          y: cRect.top - sRect.top,
-          width: cRect.width,
-          height: cRect.height,
-        },
-        { width: sRect.width, height: sRect.height },
-      )
-      opened = true
-      dragBlockedRef.current = true
-      suppressPokeClickRef.current = true
-      setWheel({ open: true, holding: true, layout: activeLayout, activeId: null })
-    }, LONG_PRESS_MS)
 
     window.addEventListener("pointermove", onMove)
     window.addEventListener("pointerup", onUp)
     window.addEventListener("pointercancel", onUp)
-  }, [quickActions, dockEdge, executeQuickAction, closeWheel])
-
-  useEffect(() => () => window.clearTimeout(longPressTimer.current), [])
-  useEffect(() => { closeWheel() }, [dockEdge, mode, closeWheel])
-
-  const wheelOpenRef = useRef(false)
-  wheelOpenRef.current = wheel.open
-  useEffect(() => {
-    if (wheel.open) return
-    if (dockedRef.current && peekRef.current && !expandedRef.current && !capsuleHoverRef.current) {
-      setPeek(false)
-    }
-  }, [wheel.open, dockedRef, peekRef, expandedRef, setPeek])
+    window.addEventListener("blur", onUp)
+  }, [orbEnabled, orbDetached, mode, detachBotOrb, reportHitRegion, pullX, pullY, pullScale])
 
   useEffect(() => {
     if (mode !== "expanded") {
@@ -352,17 +332,16 @@ export function CapsuleWindow() {
     event.preventDefault()
     event.stopPropagation()
     if (peekTimer.current) window.clearTimeout(peekTimer.current)
-    closeWheel()
     if (mode !== "expanded") {
       openDockEdge.current = mode === "docked" ? edge : profile.dock.edge ?? null
       setMode("expanded")
     }
     setConnectionMenuOpen(false)
     setPanelMode("controls")
-  }, [closeWheel, edge, mode, openDockEdge, peekTimer, profile.dock.edge, setConnectionMenuOpen, setMode])
+  }, [edge, mode, openDockEdge, peekTimer, profile.dock.edge, setConnectionMenuOpen, setMode])
 
-  // 强制交互态：内嵌抽屉、控制面、拖动、轮盘或今日回顾卡展开时关闭鼠标穿透
-  const interactive = connectionMenuOpen || panelMode === "controls" || dragging || wheel.open || theater.recapOpen
+  // 强制交互态：内嵌抽屉、控制面、拖动、拔出拉丝或今日回顾卡展开时关闭鼠标穿透
+  const interactive = connectionMenuOpen || panelMode === "controls" || dragging || pullingOrb || theater.recapOpen
   useEffect(() => {
     if (!isTauri || lastRectsRef.current.length === 0) return
     reportHitRegion(lastRectsRef.current, interactive, true)
@@ -377,7 +356,6 @@ export function CapsuleWindow() {
     capsuleHoverRef.current = over
     if (peekTimer.current) { window.clearTimeout(peekTimer.current); peekTimer.current = null }
     if (!over) {
-      if (wheelOpenRef.current) return
       if (peekRef.current) setPeek(false)
       return
     }
@@ -387,7 +365,7 @@ export function CapsuleWindow() {
   }, [peekTimer, peekRef, draggingRef, dockedRef, expandedRef, edgeRef, setPeek])
 
   const onCapsulePointerMove = useCallback((event: React.PointerEvent) => {
-    if (!dockedRef.current || !peekRef.current || expandedRef.current || wheelOpenRef.current) return
+    if (!dockedRef.current || !peekRef.current || expandedRef.current) return
     const target = event.target as HTMLElement | null
     if (target?.closest("[data-capsule-island]")) return
     setPeek(false)
@@ -398,7 +376,7 @@ export function CapsuleWindow() {
       : dockEdge === "bottom" ? "bottom-0 left-1/2 -translate-x-1/2"
         : dockEdge === "left" ? "left-0 top-1/2 -translate-y-1/2"
           : dockEdge === "right" ? "right-0 top-1/2 -translate-y-1/2"
-            : "top-6 left-1/2 -translate-x-1/2"
+            : "top-1 left-1/2 -translate-x-1/2"
 
   const stageBody = (
     <div
@@ -447,6 +425,11 @@ export function CapsuleWindow() {
               suppressPokeClickRef={suppressPokeClickRef}
               onBotActivity={setBotActivity}
               canViewRecap={theater.canViewRecap && !cloneId}
+              orbDetached={orbDetached}
+              orbApproaching={orbApproaching}
+              onRecallOrb={recallBotOrb}
+              pullingOrb={pullingOrb}
+              pullMotion={pullMotion}
               onOpenRecap={() => {
                 collapseExpanded(false)
                 theater.setRecapOpen(true)
@@ -458,28 +441,16 @@ export function CapsuleWindow() {
               previewBubble={previewBubble}
               onHoverChange={onCapsuleHover}
               onHitRects={onHitRects}
-              connectionControl={{
+              connectionControl={createIslandConnectionControl({
                 connections,
                 selectedId: active?.id,
-                followActive: !cloneId && linkage.follow_active,
+                cloneId,
+                linkage,
                 loading: connectionsLoading,
-                onSelectFollowActive: !cloneId
-                  ? () =>
-                      isTauri
-                        ? api.setIslandLinkage({ ...linkage, follow_active: true })
-                        : Promise.resolve(showQuickFeedback("预览：已开启智能跟随"))
-                  : undefined,
-                onSelect: async (id) => {
-                  if (!isTauri) {
-                    showQuickFeedback("预览：已切换连接")
-                    return
-                  }
-                  if (!cloneId && linkage.follow_active) {
-                    await api.setIslandLinkage({ ...linkage, follow_active: false })
-                  }
-                  return api.setIslandConnection(id, cloneId)
-                },
-              }}
+                isTauri,
+                api,
+                onPreviewFeedback: showQuickFeedback,
+              })}
               controlPanel={
                 <IslandControlPanel
                   style="capsule"
@@ -488,6 +459,8 @@ export function CapsuleWindow() {
                   onBack={() => setPanelMode("overview")}
                   onCollapse={() => collapseExpanded(false)}
                   onFeedback={showQuickFeedback}
+                  orbDetached={orbDetached}
+                  onToggleOrb={orbEnabled || orbDetached ? () => (orbDetached ? recallBotOrb() : detachBotOrb()) : undefined}
                 />
               }
             />
@@ -524,17 +497,6 @@ export function CapsuleWindow() {
           )}
         </div>
       </div>
-
-      {/* R2-I-06 长按 bot 弹出的 5 项安全快捷动作栏 */}
-      <QuickActionWheel
-        open={wheel.open}
-        layout={wheel.layout}
-        activeId={wheel.activeId}
-        holding={wheel.holding}
-        onHoverId={(activeId) => setWheel((curr) => ({ ...curr, activeId }))}
-        onSelect={executeQuickAction}
-        onCancel={closeWheel}
-      />
     </div>
   )
 

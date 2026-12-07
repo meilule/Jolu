@@ -27,11 +27,14 @@ struct GatewayState<'a> {
 fn fallback_for_rejected(
     deps: &Arc<ProxyDeps>,
     pool: &[route::PoolEntry],
+    pool_slugs: &std::collections::HashMap<String, String>,
     model: &str,
 ) -> Option<Vec<(route::PoolEntry, String)>> {
     let (slug, name) = route::split_model_id(model)?;
-    let primary = pool.iter().find(|entry| entry.slug == slug)?;
-    let alternates = alternates_for(deps, pool, primary, name);
+    let primary = pool.iter().find(|entry| {
+        entry.slug == slug || pool_slugs.get(&entry.connection_id).is_some_and(|ps| ps == slug)
+    })?;
+    let alternates = alternates_for(deps, pool, pool_slugs, primary, name);
     (!alternates.is_empty()).then(|| alternates.into_iter().map(|alt| (alt, name.to_string())).collect())
 }
 
@@ -39,6 +42,7 @@ fn fallback_for_rejected(
 fn alternates_for(
     deps: &Arc<ProxyDeps>,
     pool: &[route::PoolEntry],
+    pool_slugs: &std::collections::HashMap<String, String>,
     primary: &route::PoolEntry,
     model_name: &str,
 ) -> Vec<route::PoolEntry> {
@@ -48,7 +52,19 @@ fn alternates_for(
         .ok()
         .and_then(|conn| crate::gateway::catalog::list(&conn).ok())
         .unwrap_or_default();
-    let serves = |slug: &str| catalog.iter().any(|entry| entry.slug == slug && entry.model == model_name);
+    let target_key = crate::gateway::model_name::model_match_key(model_name);
+    let serves = |slug: &str| {
+        let eff = pool
+            .iter()
+            .find(|e| e.slug == slug)
+            .and_then(|e| pool_slugs.get(&e.connection_id).map(String::as_str))
+            .unwrap_or(slug);
+        catalog.iter().any(|entry| {
+            (entry.slug == slug || entry.slug == eff)
+                && (entry.model == model_name
+                    || crate::gateway::model_name::model_match_key(&entry.model) == target_key)
+        })
+    };
     route::same_model_alternates(pool, primary, &serves, 2)
 }
 
@@ -213,6 +229,112 @@ async fn expand_routing_group(
     Ok((list, group_note))
 }
 
+fn lookup_bare_in_catalog(deps: &Arc<ProxyDeps>, name: &str, agent: Option<&str>) -> Option<String> {
+    let conn = deps.db.lock().ok()?;
+    let catalog = crate::gateway::catalog::list(&conn).ok()?;
+    route::pick_bare(
+        catalog.iter().map(|entry| {
+            (entry.slug.as_str(), entry.platform.as_deref(), entry.kind.as_str(), entry.model.as_str())
+        }),
+        name,
+        agent,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_pool_target(
+    deps: &Arc<ProxyDeps>,
+    prepared: &PreparedRequest,
+    pool: &[route::PoolEntry],
+    pool_slugs: &std::collections::HashMap<String, String>,
+    state: &GatewayState<'_>,
+    meta: &RouteMeta,
+    target_slug: &str,
+    bare_model: &str,
+) -> Result<Option<Vec<(route::PoolEntry, String)>>, Response> {
+    let matching: Vec<&route::PoolEntry> = pool
+        .iter()
+        .filter(|e| e.slug == target_slug || pool_slugs.get(&e.connection_id).is_some_and(|ps| ps == target_slug))
+        .collect();
+    if matching.is_empty() {
+        return Ok(None);
+    }
+    let now = chrono::Utc::now().timestamp_millis();
+    let bound_id = state.affinity.lock().ok().and_then(|a| a.get(&prepared.session).map(str::to_string));
+    let cooldowns = state
+        .cooldowns
+        .lock()
+        .map_err(|_| error_response(StatusCode::SERVICE_UNAVAILABLE, "网关状态暂不可用，请稍后重试"))?;
+    let (ready, cooling) = route::select_pool_candidates(
+        pool,
+        pool_slugs,
+        target_slug,
+        bound_id.as_deref(),
+        &cooldowns,
+        now,
+    );
+    drop(cooldowns);
+
+    if !ready.is_empty() {
+        let primary = ready[0];
+        let mut out: Vec<(route::PoolEntry, String)> = ready
+            .into_iter()
+            .map(|entry| (entry.clone(), bare_model.to_string()))
+            .collect();
+        for alt in alternates_for(deps, pool, pool_slugs, primary, bare_model) {
+            if !out.iter().any(|(e, _)| e.connection_id == alt.connection_id) {
+                out.push((alt, bare_model.to_string()));
+            }
+        }
+        return Ok(Some(out));
+    }
+
+    if !cooling.is_empty() {
+        let min_rem = cooling.iter().map(|(_, rem)| *rem).min().unwrap_or(1_000);
+        let seconds = (min_rem as u64) / 1000 + 1;
+        let bound = bound_id
+            .as_deref()
+            .is_some_and(|bid| cooling.iter().any(|(e, _)| e.connection_id == bid));
+        let message = if bound {
+            format!(
+                "会话固定的来源「{target_slug}」已被限流，约 {seconds} 秒后恢复；为保留提示词缓存本会话不自动切换来源"
+            )
+        } else {
+            format!("来源「{target_slug}」正在限流，约 {seconds} 秒后恢复")
+        };
+        record_route(deps, prepared.request_id, meta, None, None, Some(429), "rejected", prepared.started);
+        return Err(error_response_with_retry(StatusCode::TOO_MANY_REQUESTS, &message, seconds));
+    }
+
+    let first = matching[0];
+    if matches!(first.status.as_str(), "exhausted" | "invalid" | "expired") {
+        let prefixed = format!("{target_slug}/{bare_model}");
+        if let Some(alts) = fallback_for_rejected(deps, pool, pool_slugs, &prefixed) {
+            return Ok(Some(alts));
+        }
+    }
+    let (status, message) = match first.status.as_str() {
+        "paused" => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            format!("来源「{target_slug}」已暂停，请在供应商页恢复后再试"),
+        ),
+        "invalid" | "expired" => (
+            StatusCode::UNAUTHORIZED,
+            format!("来源「{target_slug}」的登录已失效或过期，请在供应商页重新登录"),
+        ),
+        "exhausted" => (
+            StatusCode::PAYMENT_REQUIRED,
+            format!("来源「{target_slug}」的额度已用尽，请切换其他来源或等待恢复"),
+        ),
+        _ => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            format!("来源「{target_slug}」缺少上游地址或凭证，无法直通"),
+        ),
+    };
+    record_route(deps, prepared.request_id, meta, None, None, Some(status.as_u16()), "rejected", prepared.started);
+    Err(error_response(status, &message))
+}
+
 fn resolve_single_model(
     deps: &Arc<ProxyDeps>,
     prepared: &PreparedRequest,
@@ -222,64 +344,39 @@ fn resolve_single_model(
     meta: &RouteMeta,
 ) -> Result<Vec<(route::PoolEntry, String)>, Response> {
     let settings_default = deps.gateway_default_connection();
-
     let canonical = route::canonical_model(&prepared.model);
-    if !canonical.contains('/') || route::split_model_id(canonical).is_some() {
-        let target = if let Some((slug, model_name)) = route::split_model_id(canonical) {
-            Some((slug.to_string(), model_name.to_string()))
-        } else {
-            let bare_hit = deps.db.lock().ok().and_then(|conn| {
-                let catalog = crate::gateway::catalog::list(&conn).ok()?;
-                route::pick_bare(
-                    catalog.iter().map(|entry| {
-                        (entry.slug.as_str(), entry.platform.as_deref(), entry.kind.as_str(), entry.model.as_str())
-                    }),
-                    canonical,
-                    meta.agent.as_deref(),
-                )
-            });
-            bare_hit
-                .or_else(|| {
-                    let def_id = settings_default.as_deref()?;
-                    let entry = pool.iter().find(|e| e.connection_id == def_id)?;
-                    Some(pool_slugs.get(&entry.connection_id).cloned().unwrap_or_else(|| entry.slug.clone()))
-                })
-                .map(|slug| (slug, canonical.trim().to_string()))
-        };
 
-        if let Some((target_slug, bare_model)) = target {
-            let matching_count = pool
-                .iter()
-                .filter(|e| e.slug == target_slug || pool_slugs.get(&e.connection_id).is_some_and(|ps| ps == &target_slug))
-                .count();
-            if matching_count > 0 {
-                let now = chrono::Utc::now().timestamp_millis();
-                let bound_id = state.affinity.lock().ok().and_then(|a| a.get(&prepared.session).map(str::to_string));
-                if let Ok(cooldowns) = state.cooldowns.lock() {
-                    let (ready, _) = route::select_pool_candidates(
-                        pool,
-                        pool_slugs,
-                        &target_slug,
-                        bound_id.as_deref(),
-                        &cooldowns,
-                        now,
-                    );
-                    if !ready.is_empty() {
-                        let primary = ready[0];
-                        let mut out: Vec<(route::PoolEntry, String)> = ready
-                            .into_iter()
-                            .map(|entry| {
-                                let up = if entry.kind == "api" { bare_model.clone() } else { String::new() };
-                                (entry.clone(), up)
-                            })
-                            .collect();
-                        for alt in alternates_for(deps, pool, primary, &bare_model) {
-                            if !out.iter().any(|(e, _)| e.connection_id == alt.connection_id) {
-                                out.push((alt, bare_model.clone()));
-                            }
-                        }
-                        return Ok(out);
-                    }
+    let default_pool_slug = || -> Option<String> {
+        let def_id = settings_default.as_deref()?;
+        let entry = pool.iter().find(|e| e.connection_id == def_id)?;
+        Some(pool_slugs.get(&entry.connection_id).cloned().unwrap_or_else(|| entry.slug.clone()))
+    };
+
+    if !canonical.contains('/') {
+        let target_slug = lookup_bare_in_catalog(deps, canonical, meta.agent.as_deref())
+            .or_else(default_pool_slug);
+        if let Some(slug) = target_slug {
+            if let Some(out) = resolve_pool_target(deps, prepared, pool, pool_slugs, state, meta, &slug, canonical.trim())? {
+                return Ok(out);
+            }
+        }
+    } else if let Some((slug, model_name)) = route::split_model_id(canonical) {
+        if let Some(out) = resolve_pool_target(deps, prepared, pool, pool_slugs, state, meta, slug, model_name)? {
+            return Ok(out);
+        }
+        // 首段不是已知来源且不在历史改名表里时，支持 `deepseek-ai/DeepSeek-V3` 这类原生命名空间裸名
+        let is_retired_slug = deps
+            .db
+            .try_lock()
+            .ok()
+            .and_then(|conn| route::historical_slug_message(&conn, slug))
+            .is_some();
+        if !is_retired_slug {
+            let owner = lookup_bare_in_catalog(deps, canonical, meta.agent.as_deref())
+                .or_else(default_pool_slug);
+            if let Some(owner_slug) = owner {
+                if let Some(out) = resolve_pool_target(deps, prepared, pool, pool_slugs, state, meta, &owner_slug, canonical.trim())? {
+                    return Ok(out);
                 }
             }
         }
@@ -293,15 +390,7 @@ fn resolve_single_model(
                 .and_then(|conn| route::historical_slug_message(&conn, slug))
         };
         let bare = |name: &str| -> Option<String> {
-            let conn = deps.db.lock().ok()?;
-            let catalog = crate::gateway::catalog::list(&conn).ok()?;
-            route::pick_bare(
-                catalog.iter().map(|entry| {
-                    (entry.slug.as_str(), entry.platform.as_deref(), entry.kind.as_str(), entry.model.as_str())
-                }),
-                name,
-                meta.agent.as_deref(),
-            )
+            lookup_bare_in_catalog(deps, name, meta.agent.as_deref())
         };
         let mut affinity = match state.affinity.lock() {
             Ok(g) => g,
@@ -327,22 +416,22 @@ fn resolve_single_model(
         RouteDecision::Direct(entry, upstream_model) => {
             let bare = upstream_model.clone();
             let mut list = vec![(entry.clone(), upstream_model)];
-            list.extend(alternates_for(deps, pool, entry, &bare).into_iter().map(|alt| (alt, bare.clone())));
+            list.extend(alternates_for(deps, pool, pool_slugs, entry, &bare).into_iter().map(|alt| (alt, bare.clone())));
             Ok(list)
         }
         RouteDecision::Subscription(entry) => {
             let bare = route::split_model_id(&prepared.model)
                 .map(|(_, name)| name.to_string())
                 .unwrap_or_else(|| prepared.model.clone());
-            let mut list = vec![(entry.clone(), String::new())];
-            list.extend(alternates_for(deps, pool, entry, &bare).into_iter().map(|alt| (alt, bare.clone())));
+            let mut list = vec![(entry.clone(), bare.clone())];
+            list.extend(alternates_for(deps, pool, pool_slugs, entry, &bare).into_iter().map(|alt| (alt, bare.clone())));
             Ok(list)
         }
         RouteDecision::Reject {
             kind: route::RejectKind::PaymentRequired | route::RejectKind::Unauthorized,
             ..
-        } if fallback_for_rejected(deps, pool, &prepared.model).is_some() => {
-            Ok(fallback_for_rejected(deps, pool, &prepared.model).unwrap_or_default())
+        } if fallback_for_rejected(deps, pool, pool_slugs, &prepared.model).is_some() => {
+            Ok(fallback_for_rejected(deps, pool, pool_slugs, &prepared.model).unwrap_or_default())
         }
         RouteDecision::Reject { kind, message, retry_after } => {
             let status = match kind {

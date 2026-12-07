@@ -167,8 +167,13 @@ fn collect_and_emit(
         None => collector::scan(&mut writer),
     };
     crate::emit_collection_status(app, &scan);
-    // 本地代理的计时可能在请求记录入库前到达，扫描后按去重键补写（无队列时零开销）
-    writer.write(|conn| crate::proxy::flush_pending(conn));
+    // 本地代理的计时可能在请求记录入库前到达，扫描后按去重键补写（无队列时零开销）；
+    // 网关订阅先记的临时行在本机日志入库后换成本机行；Croli 桌面端会话归到 Croli 账号
+    writer.write(|conn| {
+        crate::proxy::flush_pending(conn);
+        crate::gateway::subscription::flush_superseded(conn);
+        crate::usage::croli_client::sync(conn);
+    });
 
     let settings = app
         .try_state::<Cfg>()

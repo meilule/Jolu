@@ -31,10 +31,11 @@ pub(crate) use claude::{
     CLAUDE_MAX_CONTEXT, CLAUDE_MAX_OUTPUT, CLAUDE_MODEL_CAPABILITIES,
 };
 pub(crate) use claude::{
-    claude_conflicts, claude_env, claude_env_keys, claude_restore, claude_snapshot,
-    claude_snapshot_is_structured, claude_tier_env, claude_wire, drop_our_extras, fit_effort,
-    is_claude_family, is_fable_family, written_by_us, CLAUDE_ABOUT, CLAUDE_CLOUD_SWITCHES,
-    CLAUDE_EXTRA_KEYS, CLAUDE_TIERS,
+    claude_conflicts, claude_env, claude_env_keys, claude_restore, claude_restore_with_effort,
+    claude_snapshot, claude_snapshot_is_structured, claude_tier_env, claude_wire,
+    drop_our_effort, drop_our_extras, effective_effort, fit_effort, is_claude_family,
+    is_fable_family, written_by_us, CLAUDE_ABOUT, CLAUDE_CLOUD_SWITCHES, CLAUDE_EXTRA_KEYS,
+    CLAUDE_TIERS,
 };
 pub(crate) use codex::{
     codex_effective_base, codex_oauth_logged_in, codex_provider_base,

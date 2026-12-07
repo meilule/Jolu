@@ -52,6 +52,7 @@ export const EVENTS = {
   PRICING_CHANGED: "pricing-changed",
   ACTIVE_ACCOUNT_CHANGED: "active-account-changed",
   AGENT_HOOK_CHANGED: "agent-hook-changed",
+  BOT_ORB_STATE: "bot-orb-state",
 } as const
 
 /** 最近一次 warm-up 的结果（`warmup-finished` 载荷，也是 `warmup_last_outcome` 的返回） */
@@ -121,6 +122,8 @@ export interface EventPayloads {
   "active-account-changed": LocalActiveAccountDto[]
   /** 受控轻量级 Agent Hooks 状态回执变化（4B） */
   "agent-hook-changed": AgentHookAlertDto[]
+  /** 独立 Bot 圆球离巢/回巢与靠近预扩展状态（I-24） */
+  "bot-orb-state": { active: boolean; owner_island: string | null; approaching?: boolean }
 }
 
 export type EventName = keyof EventPayloads

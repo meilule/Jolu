@@ -17,27 +17,54 @@ pub fn agent_label(agent: &str) -> &'static str {
         "qoder" => "Qoder",
         "qoder-cn" => "Qoder CN",
         "workbuddy" => "WorkBuddy",
+        "qwen" => "Qwen Code",
+        "kimi" => "Kimi Code",
+        "pi" => "Pi",
+        "antigravity" => "Antigravity",
         _ => "Agent",
     }
 }
 
+/// 配置文件里写 `${VAR}` 时 Agent 会不会自己展开。Kimi Code 的 mcp.json 文档只有
+/// `bearerTokenEnvVar`、没有变量展开（kimi-code docs/en/customization/mcp.md），
+/// Antigravity 的 mcp_config.json 也没有变量语法（antigravity.google/docs/mcp），
+/// magpie `envref.go` 的 refsOf 对这两家同样判为不支持。
 pub fn supports_env_refs(agent: &str) -> bool {
-    agent != "zcode"
+    !matches!(agent, "zcode" | "kimi" | "antigravity")
 }
 
+/// Pi 明确拒绝 `sse`（pi-mono docs/mcp.md「Configuration rules」），Antigravity 只接受
+/// Streamable HTTP（antigravity.google/docs/mcp「Remote servers」）。
 pub fn supports_sse(agent: &str) -> bool {
-    agent != "codex"
+    !matches!(agent, "codex" | "pi" | "antigravity")
 }
 
+/// 条目里能逐个屏蔽子工具的 Agent：Codex `disabled_tools`、Gemini / Qwen `excludeTools`、
+/// OpenCode 顶层 `tools`、Kimi / Antigravity `disabledTools`、Pi `toolExposure: hidden`。
 pub fn supports_direct_tool_disable(agent: &str) -> bool {
-    matches!(agent, "codex" | "gemini" | "opencode")
+    matches!(agent, "codex" | "gemini" | "opencode" | "qwen" | "kimi" | "pi" | "antigravity")
 }
 
 pub fn project_approval_note(agent: &str) -> Option<&'static str> {
     match agent {
         "claude-code" => Some("Claude Code 首次加载项目级 .mcp.json 时需在终端确认批准"),
-        "qoder" | "qoder-cn" => Some("Qoder 首次加载项目级 MCP 配置时需手动确认信任"),
-        "workbuddy" => Some("WorkBuddy 需在 MCP 设置中手动批准后才连接"),
+        "qoder" => Some("Qoder 首次加载项目级 MCP 配置时需手动确认信任；Qoder CN 读同一个文件"),
+        "qwen" => Some("Qwen Code 首次加载项目级 MCP 时需在会话里批准；未信任的目录会跳过全部 MCP"),
+        "kimi" => Some("只有新版 Kimi Code 读项目级 .kimi-code/mcp.json，首次启动需选择 Trust and continue"),
+        "pi" => Some("Pi 只在授予项目信任后读取 .pi/mcp.json"),
+        _ => None,
+    }
+}
+
+/// 没有项目级 MCP 文件的 Agent，选项目范围时说明原因。
+/// Qoder CN 的 qoderclicn 与 qodercli 都读项目里的 `.qoder/settings.json`
+/// （magpie `project_mcp.go` 核对过两个包的 1.1.69 版本），两家共用一个文件，
+/// 同一个条目只能由 Qoder 这一行写，避免两条记录争同一个文件。
+pub fn project_unsupported_reason(agent: &str) -> Option<&'static str> {
+    match agent {
+        "workbuddy" => Some("WorkBuddy 没有项目级 MCP 配置文件，只能全局生效"),
+        "qoder-cn" => Some("Qoder CN 读项目里的 .qoder/settings.json，与 Qoder 共用：项目范围请勾选 Qoder"),
+        _ if !is_supported_agent(agent) => Some("该 Agent 暂不支持项目级 MCP"),
         _ => None,
     }
 }
@@ -51,6 +78,9 @@ pub fn normalize_project_dir(raw: &str) -> String {
     }
 }
 
+/// 各 Agent 读项目级 MCP 的文件。新增四家按官方文档：Qwen Code `.qwen/settings.json`、
+/// Kimi Code `.kimi-code/mcp.json`、Pi `.pi/mcp.json`、Antigravity `.agents/mcp_config.json`。
+/// WorkBuddy 与 Qoder CN 见 [`project_unsupported_reason`]。
 pub fn project_config_path(agent: &str, project_dir: &str) -> Option<std::path::PathBuf> {
     let norm = normalize_project_dir(project_dir);
     if norm.is_empty() {
@@ -64,8 +94,10 @@ pub fn project_config_path(agent: &str, project_dir: &str) -> Option<std::path::
         "opencode" => root.join("opencode.json"),
         "zcode" => root.join(".zcode").join("config.json"),
         "qoder" => root.join(".qoder").join("settings.json"),
-        "qoder-cn" => root.join(".qoder-cn").join("settings.json"),
-        "workbuddy" => root.join(".workbuddy").join("mcp.json"),
+        "qwen" => root.join(".qwen").join("settings.json"),
+        "kimi" => root.join(".kimi-code").join("mcp.json"),
+        "pi" => root.join(".pi").join("mcp.json"),
+        "antigravity" => root.join(".agents").join("mcp_config.json"),
         _ => return None,
     })
 }
@@ -150,6 +182,9 @@ pub fn agent_meta_list(path_of: &impl Fn(&str) -> Option<std::path::PathBuf>) ->
                 supports_direct_tool_disable: supports_direct_tool_disable(agent),
                 note: install_note(agent).map(str::to_string),
                 project_approval_note: project_approval_note(agent).map(str::to_string),
+                supports_project: project_unsupported_reason(agent).is_none(),
+                project_note: project_unsupported_reason(agent).map(str::to_string),
+                native_tool_search: super::on_demand::native_tool_search(agent),
             }
         })
         .collect()
@@ -445,13 +480,20 @@ pub fn suggested_var_name(key: &str) -> String {
 
 pub fn check_agent_compatibility(agent: &str, server: &McpServerRecord) -> Result<(), String> {
     if !is_supported_agent(agent) {
-        return Err(format!("{agent} 不在第一期已验证 Agent 范围内"));
+        return Err(format!("{agent} 不在已验证 Agent 范围内"));
     }
     if server.transport == McpTransport::Sse && !supports_sse(agent) {
-        return Err("Codex 不支持 SSE 传输方式".into());
+        return Err(format!("{} 不支持 SSE 传输方式", agent_label(agent)));
     }
     if server_uses_env_refs(server) && !supports_env_refs(agent) {
-        return Err("ZCode 配置文件不支持环境变量引用，为防写入明文已禁止下发".into());
+        return Err(format!(
+            "{} 的配置文件不支持环境变量引用，为防写入明文已禁止下发",
+            agent_label(agent)
+        ));
+    }
+    // Pi 的 server 名只认字母、数字、_ 和 -，其余条目会被它跳过（pi-mono docs/mcp.md）
+    if agent == "pi" && !server.name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-')) {
+        return Err("Pi 的 MCP 名称只能包含字母、数字、_ 和 -".into());
     }
     Ok(())
 }
@@ -461,11 +503,91 @@ pub fn format_entry_value(agent: &str, server: &McpServerRecord) -> Result<Value
     match agent {
         "codex" => Ok(format_codex_value(server)),
         "opencode" => Ok(format_opencode_value(server)),
-        "gemini" => Ok(format_gemini_value(server)),
+        // Qwen Code 是 Gemini CLI 的分支，条目形状相同：httpUrl / url(SSE) / excludeTools
+        "gemini" | "qwen" => Ok(format_gemini_value(server)),
         "claude-code" | "zcode" | "workbuddy" => Ok(format_typed_json_value(server, true)),
         "qoder" | "qoder-cn" => Ok(format_typed_json_value(server, false)),
+        "kimi" => Ok(format_kimi_value(server)),
+        "pi" => Ok(format_pi_value(server)),
+        "antigravity" => Ok(format_antigravity_value(server)),
         _ => Err(format!("不支持的 Agent：{agent}")),
     }
+}
+
+fn insert_stdio_fields(obj: &mut Map<String, Value>, server: &McpServerRecord) {
+    obj.insert("command".into(), Value::String(server.command.clone()));
+    obj.insert("args".into(), string_list_value(&server.args));
+    if !server.cwd.is_empty() {
+        obj.insert("cwd".into(), Value::String(server.cwd.clone()));
+    }
+    if !server.env.is_empty() {
+        obj.insert("env".into(), string_map_value(&server.env));
+    }
+}
+
+fn insert_headers(obj: &mut Map<String, Value>, server: &McpServerRecord) {
+    if !server.headers.is_empty() {
+        obj.insert("headers".into(), string_map_value(&server.headers));
+    }
+}
+
+/// Kimi Code（kimi-code docs/en/customization/mcp.md）：有 url 没有 transport 就是 HTTP，
+/// SSE 必须写 `transport: "sse"`；旧版 kimi-cli 读同样的形状。
+fn format_kimi_value(server: &McpServerRecord) -> Value {
+    let mut obj = Map::new();
+    match server.transport {
+        McpTransport::Stdio => insert_stdio_fields(&mut obj, server),
+        McpTransport::Http | McpTransport::Sse => {
+            if server.transport == McpTransport::Sse {
+                obj.insert("transport".into(), Value::String("sse".into()));
+            }
+            obj.insert("url".into(), Value::String(server.url.clone()));
+            insert_headers(&mut obj, server);
+        }
+    }
+    if !server.disabled_tools.is_empty() {
+        obj.insert("disabledTools".into(), string_list_value(&server.disabled_tools));
+    }
+    Value::Object(obj)
+}
+
+/// Pi 自带的 MCP（pi-mono docs/mcp.md）：`type` 可省，command 走 stdio、url 走
+/// Streamable HTTP；屏蔽单个工具用 `toolExposure.<tool> = "hidden"`。
+fn format_pi_value(server: &McpServerRecord) -> Value {
+    let mut obj = Map::new();
+    match server.transport {
+        McpTransport::Stdio => insert_stdio_fields(&mut obj, server),
+        McpTransport::Http | McpTransport::Sse => {
+            obj.insert("url".into(), Value::String(server.url.clone()));
+            insert_headers(&mut obj, server);
+        }
+    }
+    if !server.disabled_tools.is_empty() {
+        let hidden: Map<String, Value> = server
+            .disabled_tools
+            .iter()
+            .map(|tool| (tool.clone(), Value::String("hidden".into())))
+            .collect();
+        obj.insert("toolExposure".into(), Value::Object(hidden));
+    }
+    Value::Object(obj)
+}
+
+/// Antigravity 的 mcp_config.json（antigravity.google/docs/mcp）：远程地址写 `serverUrl`，
+/// 屏蔽单个工具用 `disabledTools`。
+fn format_antigravity_value(server: &McpServerRecord) -> Value {
+    let mut obj = Map::new();
+    match server.transport {
+        McpTransport::Stdio => insert_stdio_fields(&mut obj, server),
+        McpTransport::Http | McpTransport::Sse => {
+            obj.insert("serverUrl".into(), Value::String(server.url.clone()));
+            insert_headers(&mut obj, server);
+        }
+    }
+    if !server.disabled_tools.is_empty() {
+        obj.insert("disabledTools".into(), string_list_value(&server.disabled_tools));
+    }
+    Value::Object(obj)
 }
 
 fn format_typed_json_value(server: &McpServerRecord, include_stdio_type: bool) -> Value {
@@ -620,6 +742,10 @@ fn format_codex_value(server: &McpServerRecord) -> Value {
         );
     }
     Value::Object(obj)
+}
+
+fn string_list_value(items: &[String]) -> Value {
+    Value::Array(items.iter().cloned().map(Value::String).collect())
 }
 
 fn string_map_value(map: &BTreeMap<String, String>) -> Value {

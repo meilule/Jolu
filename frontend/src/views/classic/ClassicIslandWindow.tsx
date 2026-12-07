@@ -9,6 +9,7 @@ import { useIslandWindowModel } from "@/hooks/useIslandWindowModel"
 import { useIslandWindowShell } from "@/hooks/useIslandWindowShell"
 import { useIslandWindowSize } from "@/hooks/useIslandWindowSize"
 import { api, isTauri } from "@/lib/api"
+import { createIslandConnectionControl } from "@/lib/islandConnectionActions"
 import { dockPulseActive } from "@/lib/dockPulse"
 import { LiveCountsContext } from "@/lib/liveCounts"
 import { CLAUDE_QUOTAS } from "@/mock/data"
@@ -179,22 +180,15 @@ export function ClassicIslandWindow() {
                 panelMode={panelMode}
                 onPanelModeChange={setPanelMode}
                 refreshMinutes={settings.refresh_minutes}
-                connectionControl={{
+                connectionControl={createIslandConnectionControl({
                   connections,
                   selectedId: active?.id,
-                  followActive: !cloneId && linkage.follow_active,
+                  cloneId,
+                  linkage,
                   loading: connectionsLoading,
-                  onSelectFollowActive: !cloneId
-                    ? () => (isTauri ? api.setIslandLinkage({ ...linkage, follow_active: true }) : Promise.resolve())
-                    : undefined,
-                  onSelect: async (id) => {
-                    if (!isTauri) return
-                    if (!cloneId && linkage.follow_active) {
-                      await api.setIslandLinkage({ ...linkage, follow_active: false })
-                    }
-                    return api.setIslandConnection(id, cloneId)
-                  },
-                }}
+                  isTauri,
+                  api,
+                })}
                 controlPanel={
                   <IslandControlPanel
                     style="classic"

@@ -34,6 +34,8 @@ const WIDTH = {
 
 export type DialogWidth = keyof typeof WIDTH
 
+export type DialogPlacement = "center" | "top"
+
 export interface DialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -41,8 +43,14 @@ export interface DialogProps {
   /** 一句话说明。放在标题下方 */
   description?: ReactNode
   width?: DialogWidth
+  /** 弹窗定位：默认 `lg` / `xl` 顶边锚定，小弹窗居中；动态表单可显式设为 `"top"` 防止切换高度时上下跳动 */
+  placement?: DialogPlacement
+  /** 固定在标题下方、内容滚动区上方的切换栏（如 Tabs / 步骤条），不随正文滚动 */
+  subheader?: ReactNode
   /** 内容区 */
   children?: ReactNode
+  /** 弹窗外层面板额外类名（如固定高度） */
+  panelClassName?: string
   /** 内容区额外类名（如内部滚动） */
   bodyClassName?: string
   /** 弹窗本体根节点回调 ref（用于内部自定义浮层锚点） */
@@ -65,7 +73,10 @@ export function Dialog({
   title,
   description,
   width = "md",
+  placement,
+  subheader,
   children,
+  panelClassName,
   bodyClassName,
   panelRef,
   bodyRef,
@@ -74,6 +85,7 @@ export function Dialog({
   closable = true,
   preventClose = false,
 }: DialogProps) {
+  const resolvedPlacement = placement ?? (width === "lg" || width === "xl" ? "top" : "center")
   return (
     <DialogPrimitive.Root open={open} onOpenChange={(next) => { if (!next && preventClose) return; onOpenChange(next) }}>
       <Presence>
@@ -82,7 +94,14 @@ export function Dialog({
             <DialogPrimitive.Overlay forceMount asChild>
               <DialogBackdrop className="fixed inset-0 z-[150] bg-black/40 backdrop-blur-[2px]" />
             </DialogPrimitive.Overlay>
-            <div className="pointer-events-none fixed inset-0 z-[150] grid place-items-center p-3 sm:p-6">
+            <div
+              className={cn(
+                "pointer-events-none fixed inset-0 z-[150]",
+                resolvedPlacement === "top"
+                  ? "flex items-start justify-center p-3 pt-[min(8dvh,64px)] sm:p-6 sm:pt-[min(9dvh,72px)]"
+                  : "grid place-items-center p-3 sm:p-6",
+              )}
+            >
               <DialogPrimitive.Content
                 forceMount
                 asChild
@@ -93,9 +112,14 @@ export function Dialog({
                 <DialogPanel
                   ref={panelRef}
                   className={cn(
-                    "pointer-events-auto relative flex max-h-[calc(100dvh-48px)] w-full flex-col gap-[18px] overflow-hidden",
+                    "pointer-events-auto relative flex w-full flex-col gap-[18px] overflow-hidden",
+                    resolvedPlacement === "top"
+                      ? "max-h-[calc(100dvh-min(8dvh,64px)-12px)] sm:max-h-[calc(100dvh-min(9dvh,72px)-24px)]"
+                      : "max-h-[calc(100dvh-48px)]",
+                    "transition-[max-width] duration-[var(--motion-dialog)] ease-[var(--motion-ease-standard)]",
                     "rounded-[28px] border border-jn-line bg-jn-surface px-6 pt-6 pb-5 shadow-jn-surface focus:outline-none",
                     WIDTH[width],
+                    panelClassName,
                   )}
                 >
                   <div className="flex w-full shrink-0 items-start gap-3">
@@ -115,8 +139,13 @@ export function Dialog({
                       </DialogPrimitive.Close>
                     )}
                   </div>
+                  {subheader && (
+                    <div className="flex w-full shrink-0 flex-col gap-2.5">
+                      {subheader}
+                    </div>
+                  )}
                   {children && (
-                    <div ref={bodyRef} className={cn("flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-0.5", bodyClassName)}>
+                    <div ref={bodyRef} className={cn("jn-scroll flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-0.5 [scrollbar-gutter:stable]", bodyClassName)}>
                       {children}
                     </div>
                   )}

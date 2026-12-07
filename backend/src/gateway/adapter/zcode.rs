@@ -689,10 +689,7 @@ async fn coding_plan_forward(deps: Arc<ProxyDeps>, entry: &PoolEntry, body: Byte
     let Some(raw_model) = value["model"].as_str() else {
         return error_response(StatusCode::BAD_REQUEST, "请求缺少模型");
     };
-    let model = raw_model
-        .split_once('/')
-        .map_or(raw_model, |(_, m)| m)
-        .trim();
+    let model = crate::gateway::model_name::strip_source_prefix(raw_model, entry, &deps.db);
     if model.is_empty() {
         return error_response(StatusCode::BAD_REQUEST, "请选择来源和模型");
     }

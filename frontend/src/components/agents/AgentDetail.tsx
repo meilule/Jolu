@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react"
 import type { ProfileDto, WiringPreviewDto } from "@/lib/gatewayApi"
 import type { AgentVersionRow } from "@/lib/settingsApi"
+import { canRunAgentUpdate, formatVersionTag, isAgentUpdateAvailable } from "@/lib/opsSettings"
 import { driftText, type AgentRow } from "@/lib/agentPage"
 import type { TierDraft } from "@/lib/tierModels"
 import { Icon } from "@/icons"
@@ -33,6 +34,10 @@ export interface AgentDetailProps {
   onDraft: (draft: TierDraft) => void
   longContext: string
   onLongContext: (value: string) => void
+  effortLevel: string
+  onEffortLevel: (value: string) => void
+  updatingAgent?: string | null
+  onUpdateAgent?: (agent: string) => void
   profiles: ProfileDto[]
   hidden: boolean
   busy: boolean
@@ -127,10 +132,18 @@ function Header(props: AgentDetailProps & {
   onTab: (next: DetailTab) => void
   tabs: { key: DetailTab; label: string }[]
 }) {
-  const { row, version, busy, hidden, onBack, onWire, onUnwire, onToggleHidden, switchOptions, onSwitchAgent, tab, onTab, tabs } = props
+  const {
+    row, version, busy, hidden, onBack, onWire, onUnwire, onToggleHidden,
+    switchOptions, onSwitchAgent, tab, onTab, tabs, updatingAgent, onUpdateAgent,
+  } = props
   const [menu, setMenu] = useState(false)
   const drift = row.wiring?.drift ?? null
   const wired = row.group === "wired"
+  const hasUpdate = isAgentUpdateAvailable(version)
+  const canAutoUpdate = hasUpdate && canRunAgentUpdate(version) && Boolean(onUpdateAgent)
+  const isUpdating = updatingAgent === row.agent
+  const versionTag = formatVersionTag(version?.version)
+  const latestTag = formatVersionTag(version?.latest_version)
   const statusTone: StatusTone = wired
     ? row.tone === "danger" ? "danger" : row.tone === "warn" ? "warning" : "success"
     : row.group === "available" ? "neutral" : "muted"
@@ -151,9 +164,9 @@ function Header(props: AgentDetailProps & {
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <div className="flex min-w-0 flex-wrap items-center gap-1.5">
             <span className="truncate text-[16.5px] leading-6 font-bold text-jn-text">{row.name}</span>
-            {version?.version && (
+            {versionTag && (
               <span className="shrink-0 rounded-full bg-jn-well px-2 py-[1px] font-mono text-[10.5px] font-semibold text-jn-text-3">
-                {version.version.startsWith("v") ? version.version : `v${version.version}`}
+                {versionTag}
               </span>
             )}
             <StatusPill tone={statusTone} className="max-w-[180px] overflow-hidden">{statusLabel}</StatusPill>
@@ -186,6 +199,34 @@ function Header(props: AgentDetailProps & {
 
         <IconButton icon="close" label="关闭详情" kind="surface" size="sm" onClick={onBack} />
       </div>
+
+      {/* 官方新版本更新提醒条 */}
+      {hasUpdate && latestTag && (
+        <div className="flex flex-wrap items-center gap-2 rounded-[14px] border border-jn-warning/30 bg-jn-warning-soft/75 px-3 py-2">
+          <Icon name="update" size="sm" className="shrink-0 text-jn-warning-ink" />
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span className="text-[12px] font-semibold text-jn-text">
+              检测到官方新版本 {versionTag ? `${versionTag} → ${latestTag}` : latestTag}
+            </span>
+            <span className="truncate text-[11px] text-jn-text-2" title={version?.update_command ?? version?.update_note}>
+              {canAutoUpdate && version?.update_command
+                ? `${version.update_note} · ${version.update_command}`
+                : (version?.update_note || "请按官方文档升级")}
+            </span>
+          </div>
+          {canAutoUpdate && (
+            <Button
+              kind="primary"
+              size="sm"
+              icon={isUpdating ? "loading" : "update"}
+              disabled={busy || Boolean(updatingAgent)}
+              onClick={() => onUpdateAgent?.(row.agent)}
+            >
+              {isUpdating ? "更新中…" : `更新到 ${latestTag}`}
+            </Button>
+          )}
+        </div>
+      )}
 
       {/* 行 2：详情页签 + 工具快切 + 配置方案 */}
       <div className="flex flex-wrap items-center gap-2">

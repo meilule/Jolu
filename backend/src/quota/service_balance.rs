@@ -5,7 +5,10 @@ use serde_json::Value;
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Provider {
     DeepSeek,
-    StepFun,
+    MoonshotCn,
+    MoonshotEn,
+    StepFunCn,
+    StepFunEn,
     SiliconFlowCn,
     SiliconFlowEn,
     OpenRouter,
@@ -26,7 +29,10 @@ fn route(base: &str) -> Result<Option<(Provider, String)>, BalanceState> {
     let host = url.host_str().unwrap_or_default();
     let found = match (host, path) {
         ("api.deepseek.com", "" | "/v1" | "/anthropic") => (Provider::DeepSeek, "https://api.deepseek.com/user/balance".to_string()),
-        ("api.stepfun.com" | "api.stepfun.ai", "" | "/v1" | "/step_plan/v1") => (Provider::StepFun, "https://api.stepfun.com/v1/accounts".to_string()),
+        ("api.moonshot.cn", "" | "/v1" | "/anthropic") => (Provider::MoonshotCn, "https://api.moonshot.cn/v1/users/me/balance".to_string()),
+        ("api.moonshot.ai", "" | "/v1" | "/anthropic") => (Provider::MoonshotEn, "https://api.moonshot.ai/v1/users/me/balance".to_string()),
+        ("api.stepfun.com", "" | "/v1" | "/step_plan/v1" | "/step_plan" | "/anthropic") => (Provider::StepFunCn, "https://api.stepfun.com/v1/accounts".to_string()),
+        ("api.stepfun.ai", "" | "/v1" | "/step_plan/v1" | "/step_plan" | "/anthropic") => (Provider::StepFunEn, "https://api.stepfun.ai/v1/accounts".to_string()),
         ("api.siliconflow.cn", "" | "/v1") => (Provider::SiliconFlowCn, "https://api.siliconflow.cn/v1/user/info".to_string()),
         ("api.siliconflow.com", "" | "/v1") => (Provider::SiliconFlowEn, "https://api.siliconflow.com/v1/user/info".to_string()),
         ("openrouter.ai", "" | "/api/v1") => (Provider::OpenRouter, "https://openrouter.ai/api/v1/credits".to_string()),
@@ -61,9 +67,18 @@ fn parse(provider: Provider, body: &Value) -> BalanceState {
             }
             (parsed[0].0, parsed[0].1, None)
         }
-        Provider::StepFun => {
+        Provider::MoonshotCn | Provider::MoonshotEn => {
+            if body.get("status").and_then(Value::as_bool) == Some(false) {
+                return failed("Kimi（Moonshot）余额接口返回业务错误");
+            }
+            let Some(balance) = number(body.pointer("/data/available_balance")) else { return bad(); };
+            let currency = if provider == Provider::MoonshotCn { "CNY" } else { "USD" };
+            (balance, currency, None)
+        }
+        Provider::StepFunCn | Provider::StepFunEn => {
             let Some(balance) = number(body.get("balance")) else { return bad(); };
-            (balance, "CNY", None)
+            let currency = if provider == Provider::StepFunCn { "CNY" } else { "USD" };
+            (balance, currency, None)
         }
         Provider::SiliconFlowCn | Provider::SiliconFlowEn => {
             if body.get("status").and_then(Value::as_bool) == Some(false)
@@ -197,7 +212,12 @@ mod tests {
     fn official_routes_use_exact_https_origin_and_supported_base_paths() {
         for (base, provider, endpoint) in [
             ("https://api.deepseek.com/v1/", Provider::DeepSeek, "https://api.deepseek.com/user/balance"),
-            ("https://api.stepfun.ai/v1", Provider::StepFun, "https://api.stepfun.com/v1/accounts"),
+            ("https://api.moonshot.cn/v1", Provider::MoonshotCn, "https://api.moonshot.cn/v1/users/me/balance"),
+            ("https://api.moonshot.cn/anthropic", Provider::MoonshotCn, "https://api.moonshot.cn/v1/users/me/balance"),
+            ("https://api.moonshot.ai/v1", Provider::MoonshotEn, "https://api.moonshot.ai/v1/users/me/balance"),
+            ("https://api.stepfun.com/v1", Provider::StepFunCn, "https://api.stepfun.com/v1/accounts"),
+            ("https://api.stepfun.com/step_plan", Provider::StepFunCn, "https://api.stepfun.com/v1/accounts"),
+            ("https://api.stepfun.ai/v1", Provider::StepFunEn, "https://api.stepfun.ai/v1/accounts"),
             ("https://api.siliconflow.cn/v1", Provider::SiliconFlowCn, "https://api.siliconflow.cn/v1/user/info"),
             ("https://api.siliconflow.com/v1", Provider::SiliconFlowEn, "https://api.siliconflow.com/v1/user/info"),
             ("https://openrouter.ai/api/v1", Provider::OpenRouter, "https://openrouter.ai/api/v1/credits"),
@@ -237,8 +257,13 @@ mod tests {
     }
 
     #[test]
-    fn stepfun_novita_mimo_and_zhipu_balances_parse_accurately() {
-        amount(parse(Provider::StepFun, &json!({"balance": 42.5})), 42.5, "CNY", None);
+    fn stepfun_moonshot_novita_mimo_and_zhipu_balances_parse_accurately() {
+        amount(parse(Provider::StepFunCn, &json!({"balance": 42.5})), 42.5, "CNY", None);
+        amount(parse(Provider::StepFunEn, &json!({"balance": "18.25"})), 18.25, "USD", None);
+        amount(parse(Provider::MoonshotCn, &json!({"code":0,"status":true,"data":{"available_balance":49.58}})), 49.58, "CNY", None);
+        amount(parse(Provider::MoonshotEn, &json!({"code":0,"status":true,"data":{"available_balance":"12.40"}})), 12.40, "USD", None);
+        assert!(matches!(parse(Provider::MoonshotCn, &json!({"status":false,"message":"bad key"})), BalanceState::Failed { .. }));
+        assert!(matches!(parse(Provider::MoonshotCn, &json!({"status":true,"data":{}})), BalanceState::Failed { .. }));
         amount(parse(Provider::Novita, &json!({"availableBalance": 125000})), 12.5, "USD", None);
         amount(parse(Provider::Mimo, &json!({"balance_infos":[{"currency":"CNY","total_available":"100.50","frozen_balance":"10.25"}]})), 90.25, "CNY", None);
         amount(parse_zhipu_balance(&json!({"success":true,"data":{"availableBalance":68.4,"balance":70.0}}), true), 68.4, "CNY", None);

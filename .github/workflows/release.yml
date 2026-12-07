@@ -73,7 +73,7 @@ jobs:
             fi
             gh release delete "$TAG" --yes
           fi
-          gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "Jolu $TAG" --generate-notes
+          gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "Jolu $TAG" --notes "正在构建各平台安装包，校验通过后自动写入版本更新说明。"
 
   build:
     needs: prepare
@@ -85,13 +85,9 @@ jobs:
             platform: windows-x86_64
             target: ''
             bundles: nsis
-          - os: macos-latest
-            platform: macos-arm64
-            target: aarch64-apple-darwin
-            bundles: app,dmg
-          - os: macos-latest
-            platform: macos-x86_64
-            target: x86_64-apple-darwin
+          - os: macos-15
+            platform: macos
+            target: aarch64-apple-darwin,x86_64-apple-darwin
             bundles: app,dmg
           - os: ubuntu-22.04
             platform: linux-x86_64
@@ -137,10 +133,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          args=(--bundles "${{ matrix.bundles }}" --config "{\"version\":\"$VERSION\"}")
-          if [[ -n "$TARGET" ]]; then args+=(--target "$TARGET"); fi
-          # 直接调用包装脚本，避免 pnpm 在 Windows 经 cmd 转发时破坏 JSON 引号
-          node scripts/dev/tauri.mjs build "${args[@]}"
+          if [[ "${{ matrix.platform }}" == "macos" ]]; then
+            # 在单台 macos-15 runner 上串行构建双架构，避免同时争抢 2 台 macOS arm64 runner 触发 15 分钟排队超时
+            for arch_target in aarch64-apple-darwin x86_64-apple-darwin; do
+              node scripts/dev/tauri.mjs build --bundles "${{ matrix.bundles }}" --target "$arch_target" --config "{\"version\":\"$VERSION\"}"
+            done
+          else
+            args=(--bundles "${{ matrix.bundles }}" --config "{\"version\":\"$VERSION\"}")
+            if [[ -n "$TARGET" ]]; then args+=(--target "$TARGET"); fi
+            # 直接调用包装脚本，避免 pnpm 在 Windows 经 cmd 转发时破坏 JSON 引号
+            node scripts/dev/tauri.mjs build "${args[@]}"
+          fi
       - name: 构建 Windows 免安装版
         if: runner.os == 'Windows'
         shell: bash
@@ -159,8 +162,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          bundle="backend/target/${TARGET:+$TARGET/}release/bundle"
-          node scripts/release/release-assets.mjs collect "$VERSION" "${{ matrix.platform }}" "$bundle" release-assets
+          if [[ "${{ matrix.platform }}" == "macos" ]]; then
+            node scripts/release/release-assets.mjs collect "$VERSION" macos-arm64 "backend/target/aarch64-apple-darwin/release/bundle" release-assets
+            node scripts/release/release-assets.mjs collect "$VERSION" macos-x86_64 "backend/target/x86_64-apple-darwin/release/bundle" release-assets
+          else
+            bundle="backend/target/${TARGET:+$TARGET/}release/bundle"
+            node scripts/release/release-assets.mjs collect "$VERSION" "${{ matrix.platform }}" "$bundle" release-assets
+          fi
           if [[ "${{ github.event_name != 'workflow_dispatch' || inputs.publish }}" == "true" ]]; then
             gh release upload "$TAG" release-assets/* --clobber
           else
@@ -177,17 +185,26 @@ jobs:
       TAG: ${{ needs.prepare.outputs.tag }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v6
         with:
           node-version: 24
-      - name: 生成并校验 latest.json，通过后公开发行版
+      - name: 生成版本说明、latest.json 并校验公开发行版
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p sigs
-          gh release download "$TAG" --pattern '*.sig' --dir sigs
-          node scripts/release/release-assets.mjs manifest "$VERSION" "$TAG" sigs latest.json "$(git log -1 --format=%s)"
+          git fetch --tags --force
+          mkdir -p release-files
+          gh release download "$TAG" --dir release-files
+          node scripts/release/release-notes.mjs \
+            --version "$VERSION" \
+            --tag "$TAG" \
+            --assets-dir release-files \
+            --out-notes release-notes.md \
+            --out-summary updater-notes.txt
+          node scripts/release/release-assets.mjs manifest "$VERSION" "$TAG" release-files latest.json "$(cat updater-notes.txt)"
           gh release upload "$TAG" latest.json --clobber
           gh release view "$TAG" --json assets > release.json
           node scripts/release/verify-release.mjs "$VERSION" "$TAG" latest.json release.json
-          gh release edit "$TAG" --draft=false --latest
+          gh release edit "$TAG" --draft=false --latest --notes-file release-notes.md

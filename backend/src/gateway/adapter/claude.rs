@@ -305,7 +305,7 @@ pub(super) fn save_profile_refresh(deps: &Arc<ProxyDeps>, entry: &PoolEntry, bou
 }
 
 /// 本机官方客户端的可执行文件（Windows 只认 .exe，npm 安装的取包里的原生程序）。
-pub(super) fn executable() -> String {
+pub(crate) fn executable() -> String {
     crate::session_threads::find_executable("claude")
         .filter(|p| !cfg!(windows) || p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")))
         .or_else(|| crate::cli_browser_auth::npm_prefix("claude").map(|p| p.join("node_modules/@anthropic-ai/claude-code/bin/claude.exe")).filter(|p| p.is_file()))

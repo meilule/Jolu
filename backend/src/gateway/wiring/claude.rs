@@ -46,6 +46,10 @@ pub(crate) struct ClaudeExtras {
     pub capabilities: Option<String>,
     /// 上次接线写下的派生值：这次算不出时，文件里仍等于它的键删掉（不留指错模型的旧值）
     pub previous: std::collections::BTreeMap<String, String>,
+    /// 新会话默认思考强度（`effortLevel`）：None / 空 = 不覆盖（交给工具或用户原设置）
+    pub effort_level: Option<String>,
+    /// 上次接线由 Jolu 写下的 `effortLevel`，用于「改回默认」时清理以及快照排除
+    pub previous_effort: Option<String>,
 }
 
 /// 主模型是不是 Claude 家族（剥掉来源前缀、`[1m]` 与 `:effort`）。
@@ -94,8 +98,32 @@ pub(crate) fn drop_our_extras(mut saved: serde_json::Value, previous: &std::coll
             saved.as_object_mut()?.remove("env");
         }
     }
+    let empty = saved.as_object_mut().is_some_and(|o| o.is_empty());
+    (!empty).then_some(saved)
+}
+
+/// 快照里去掉上次接线由 Jolu 写下的顶层 `effortLevel`，避免重新接线时把它误存成用户原值。
+pub(crate) fn drop_our_effort(mut saved: serde_json::Value, previous_effort: Option<&str>) -> Option<serde_json::Value> {
+    if let Some(prev) = previous_effort.map(str::trim).filter(|v| !v.is_empty()) {
+        if saved.get("effortLevel").and_then(|v| v.as_str()).is_some_and(|cur| cur.eq_ignore_ascii_case(prev)) {
+            saved.as_object_mut()?.remove("effortLevel");
+        }
+    }
     let empty = saved.as_object().is_some_and(|o| o.is_empty());
     (!empty).then_some(saved)
+}
+
+/// 计算本次接线实际应写入的 `effortLevel`（结合主模型支持范围）。
+pub(crate) fn effective_effort(model: Option<&str>, desired: Option<&str>) -> Option<String> {
+    let wanted = desired.map(str::trim).filter(|v| !v.is_empty())?.to_ascii_lowercase();
+    if let Some(model) = model.map(str::trim).filter(|m| !m.is_empty()) {
+        match fit_effort(model, &wanted) {
+            None => Some(wanted),
+            Some(fitted) => fitted,
+        }
+    } else {
+        Some(wanted)
+    }
 }
 
 /// 接线涉及的全部 env 键（快照与还原的清单）。
@@ -242,17 +270,40 @@ pub(crate) fn claude_wire(
                 env.insert(format!("{}{}", claude_tier_env(tier), "_SUPPORTED_CAPABILITIES"), serde_json::Value::String(capabilities));
             }
         }
-        // D2：用户设的 effortLevel 新主模型不收时，换成它收的、不高于原值的最高一档
-        // （Claude Code 对不收的档会静默降级或报错）；原值在快照里，断开还原
-        let fitted = object.get("effortLevel").and_then(|v| v.as_str()).and_then(|effort| fit_effort(model, effort));
-        match fitted {
-            Some(Some(level)) => {
-                object.insert("effortLevel".into(), serde_json::Value::String(level));
+        // D2 与「新会话强度」设置：
+        // - 若用户在 Jolu 指定了新会话强度：按主模型支持范围裁剪后写入顶层 effortLevel；
+        // - 否则若改回默认且当前值等于 Jolu 上次写的：删掉我们写下的键；
+        // - 否则保留用户原设定的 effortLevel，并在新主模型不收该档时按 D2 向下对齐。
+        if let Some(desired) = extras.effort_level.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+            match effective_effort(Some(model), Some(desired)) {
+                Some(level) => {
+                    object.insert("effortLevel".into(), serde_json::Value::String(level));
+                }
+                None => {
+                    object.remove("effortLevel");
+                }
             }
-            Some(None) => {
+        } else {
+            let clear_ours = extras
+                .previous_effort
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .is_some_and(|prev| object.get("effortLevel").and_then(|v| v.as_str()).is_some_and(|cur| cur.eq_ignore_ascii_case(prev)));
+            if clear_ours {
                 object.remove("effortLevel");
+            } else {
+                let fitted = object.get("effortLevel").and_then(|v| v.as_str()).and_then(|effort| fit_effort(model, effort));
+                match fitted {
+                    Some(Some(level)) => {
+                        object.insert("effortLevel".into(), serde_json::Value::String(level));
+                    }
+                    Some(None) => {
+                        object.remove("effortLevel");
+                    }
+                    None => {}
+                }
             }
-            None => {}
         }
         let env = object.get_mut("env").and_then(|e| e.as_object_mut()).ok_or("settings.json 的 env 段不是对象")?;
         env.insert("ANTHROPIC_SMALL_FAST_MODEL".into(), serde_json::Value::String(model.into()));
@@ -299,6 +350,12 @@ pub(crate) fn claude_wire(
                 }
             }
         }
+    } else if let Some(desired) = extras.effort_level.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        object.insert("effortLevel".into(), serde_json::Value::String(desired.to_ascii_lowercase()));
+    } else if let Some(prev) = extras.previous_effort.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        if object.get("effortLevel").and_then(|v| v.as_str()).is_some_and(|cur| cur.eq_ignore_ascii_case(prev)) {
+            object.remove("effortLevel");
+        }
     }
     serde_json::to_string_pretty(&root).map_err(|error| format!("settings.json 序列化失败：{error}"))
 }
@@ -334,6 +391,18 @@ pub(crate) fn claude_restore(
     prior_model: Option<&str>,
     prior_label: Option<&str>,
     prior_values: &[String],
+) -> Result<String, String> {
+    claude_restore_with_effort(text, saved, prior_model, prior_label, prior_values, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn claude_restore_with_effort(
+    text: &str,
+    saved: Option<&serde_json::Value>,
+    prior_model: Option<&str>,
+    prior_label: Option<&str>,
+    prior_values: &[String],
+    prior_effort: Option<&str>,
 ) -> Result<String, String> {
     let mut root: serde_json::Value =
         serde_json::from_str(text).map_err(|error| format!("settings.json 不是有效 JSON：{error}"))?;
@@ -374,9 +443,13 @@ pub(crate) fn claude_restore(
             object.remove("env");
         }
     }
-    // 顶层 effortLevel：快照里有原值就还原（接线可能按主模型调整过它，D2）
+    // 顶层 effortLevel：快照里有原值就还原；快照里没有但等于 Jolu 写下的值就删掉
     if let Some(effort) = structured.and_then(|s| s.get("effortLevel")).and_then(|v| v.as_str()) {
         object.insert("effortLevel".into(), serde_json::Value::String(effort.into()));
+    } else if let Some(written) = prior_effort.map(str::trim).filter(|v| !v.is_empty()) {
+        if object.get("effortLevel").and_then(|v| v.as_str()).is_some_and(|cur| cur.eq_ignore_ascii_case(written)) {
+            object.remove("effortLevel");
+        }
     }
     // 顶层 model：新快照按原值还原/删除；没有快照但等于我们写的主模型时删掉；
     // 旧版快照从没写过顶层 model，保持用户现状不动。

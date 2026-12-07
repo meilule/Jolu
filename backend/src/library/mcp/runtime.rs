@@ -19,6 +19,26 @@ struct ManagedStdio {
     last_used: Mutex<Instant>,
 }
 
+/// 汇聚出去的一个工具：对外名 `<server>__<tool>`，以及按需发现查找时要用的原始信息。
+#[derive(Debug, Clone)]
+pub struct HubTool {
+    pub server: String,
+    pub tool: String,
+    pub exposed: String,
+    pub description: String,
+    pub input_schema: Value,
+}
+
+impl HubTool {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "name": self.exposed,
+            "description": self.description,
+            "inputSchema": self.input_schema,
+        })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct RuntimeStats {
     pub transport: McpTransport,
@@ -131,11 +151,12 @@ impl McpRuntime {
         res
     }
 
-    pub async fn hub_list_tools(
+    /// 汇聚给调用方的全部工具（已去掉屏蔽项；局域网远端看不到本机命令型 server）。
+    pub async fn hub_catalog(
         self: &Arc<Self>,
         servers: &[McpServerRecord],
         remote_caller: bool,
-    ) -> Vec<Value> {
+    ) -> Vec<HubTool> {
         let mut out = Vec::new();
         for server in servers {
             if remote_caller && server.transport == McpTransport::Stdio {
@@ -149,23 +170,38 @@ impl McpRuntime {
                 if server.disabled_tools.iter().any(|d| d == &tool.name) {
                     continue;
                 }
-                let exposed = hub_tool_name(&server.name, &tool.name);
-                let desc = if tool.description.is_empty() {
+                let description = if tool.description.is_empty() {
                     format!("[{}] {}", server.name, tool.name)
                 } else {
                     format!("[{}] {}", server.name, tool.description)
                 };
-                let schema = tool
-                    .input_schema
-                    .unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
-                out.push(json!({
-                    "name": exposed,
-                    "description": desc,
-                    "inputSchema": schema,
-                }));
+                out.push(HubTool {
+                    server: server.name.clone(),
+                    exposed: hub_tool_name(&server.name, &tool.name),
+                    tool: tool.name,
+                    description,
+                    input_schema: tool
+                        .input_schema
+                        .unwrap_or_else(|| json!({ "type": "object", "properties": {} })),
+                });
             }
         }
         out
+    }
+
+    /// 不探测、不拉起进程：按内存里最近一次的工具清单（没有就用库里的缓存）数这个 server
+    /// 汇聚出去的工具，供界面估算每个 Agent 拿到多少工具。
+    pub fn known_tool_count(&self, server: &McpServerRecord) -> usize {
+        let live = self
+            .stats
+            .lock()
+            .ok()
+            .and_then(|m| m.get(&server.name).map(|s| s.tools.clone()))
+            .unwrap_or_default();
+        let list = if live.is_empty() { &server.cached_tools } else { &live };
+        list.iter()
+            .filter(|t| !server.disabled_tools.contains(&t.name))
+            .count()
     }
 
     pub async fn hub_call_tool(

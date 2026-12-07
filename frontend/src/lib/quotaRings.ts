@@ -1,6 +1,6 @@
 import type { QuotaWindow } from "../types.ts"
 import type { RingGeometry } from "./providers/types.ts"
-import { isPlanWindowKey, windowRingGeometry, windowSpec } from "./providers/registry.ts"
+import { isPlanWindowKey, windowKind, windowRingGeometry } from "./providers/registry.ts"
 
 /**
  * 胶囊额度环：**哪些窗口参与环**（本文件前半）与**刻度环怎么摆**（后半）。
@@ -60,10 +60,34 @@ function byTension(a: Candidate, b: Candidate): number {
 const LONG_KIND_ORDER: Readonly<Record<string, number>> = { monthly: 0, "weekly-7d": 1, "rolling-5h": 2 }
 
 function ringRank(window: QuotaWindow): number {
-  const rank = LONG_KIND_ORDER[windowSpec(window.key)?.kind ?? ""]
+  const rank = LONG_KIND_ORDER[windowKind(window.key) ?? ""]
   if (rank !== undefined) return rank
   // 其他订阅窗口排在长窗口之后、日额度 / 积分之前
   return isPlanWindowKey(window.key) ? 3 : 4
+}
+
+/**
+ * 环的选择：**按档位去重，每档只取最紧的一条**。
+ *
+ * 一个环最多两个，纯按水位取会让同一档位（比如两家供应商各一条周额度）
+ * 把别的档位全挤掉——Antigravity 一次给两个分组的周额度 + 5 小时共四条，
+ * 纯水位的结果是两个周额度，5 小时那条永远上不了球。按档位去重后，
+ * 「长窗口 + 短窗口」各得一条。档位未知的窗口按 key 各自算一档，
+ * 仍按水位竞争名额（ZCode 的 bucket、网关的积分桶都靠这条规则进场）。
+ */
+function byCadence(first: Candidate[], limit: number): Candidate[] {
+  const tension = [...first].sort(byTension)
+  const chosen: Candidate[] = []
+  const kinds = new Set<string>()
+  for (const candidate of tension) {
+    // 档位未知的窗口按 key 各自算一档：它们仍按水位竞争名额，只是不会互相去重
+    const kind = windowKind(candidate.window.key) ?? `unknown:${candidate.window.key}`
+    if (kinds.has(kind)) continue
+    kinds.add(kind)
+    chosen.push(candidate)
+    if (chosen.length >= limit) break
+  }
+  return chosen
 }
 
 /**
@@ -76,14 +100,32 @@ function byRingOrder(a: Candidate, b: Candidate): number {
   return byTension(a, b)
 }
 
+/** 卡片行序：短窗口在上（5h → 7d → 月 → 日 → 未知），与环的外内圈相反 */
+const ROW_KIND_ORDER: Readonly<Record<string, number>> = {
+  "rolling-5h": 0,
+  "weekly-7d": 1,
+  monthly: 2,
+  daily: 3,
+}
+
+/** 额度行在卡片里的先后（0 最上）；未知档排最后，不猜 */
+export function quotaRowRank(window: QuotaWindow): number {
+  const kind = windowKind(window.key)
+  return kind === null ? Number.MAX_SAFE_INTEGER : ROW_KIND_ORDER[kind] ?? 4
+}
+
 /**
  * 选出参与环的窗口（最多 `MAX_RING_COUNT` 个，外圈在前）。
  *
  * - 可环化：窗口声明了 `ringGeometry`（未声明的 key 用平台缺省，`null` 则不画环）；
  * - 未知（没有已用百分比）不参与：不画环，也不画成 0%；
- * - 候选超过两个时按「最紧张优先」取（未知排后），再按环序排：订阅窗口在前、日额度在后。
+ * - 候选超过两个时先按档位去重（每档取最紧的一条），再按水位补齐，最后按环序排：
+ *   订阅窗口在外圈、日额度在内圈。
  *
- * 例：同一连接上 5h 40% + 7d 88% + 日额度 95% → 取 7d（弧段环，外圈）+ 日额度（刻度环，内圈）。
+ * 例一（单档多源）：Antigravity 给两个分组的周额度 + 5 小时共四条 → 取最紧的周额度（50.5%）
+ * 与最紧的 5 小时（2.7%），不再出现「两圈都是周额度」。
+ * 例二（多档并存）：5h 40% + 7d 88% + 日额度 95% → 三个档位各取一条，超出两个名额时按水位
+ * 取前两个（7d 88% 外圈 + 日额度 95% 内圈）。
  */
 export function quotaRings(
   platform: string | null | undefined,
@@ -100,7 +142,7 @@ export function quotaRings(
     seen.add(window.key)
     candidates.push({ window, geometry, index })
   }
-  const chosen = [...candidates].sort(byTension).slice(0, MAX_RING_COUNT).sort(byRingOrder)
+  const chosen = byCadence(candidates, MAX_RING_COUNT).sort(byRingOrder)
   return chosen.map(({ window, geometry }) => ({ window, geometry }))
 }
 

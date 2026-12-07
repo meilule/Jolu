@@ -50,7 +50,7 @@ pub(crate) fn connection_models(
         crate::gateway::adapter::qoder::cached_models(conn, id).unwrap_or_default()
     } else if platform == "trae" {
         crate::gateway::adapter::trae_models::cached_models(conn, id).unwrap_or_default()
-    } else if platform == "zcode" || platform == "grok" || platform == "gemini" || platform == "croli" {
+    } else if matches!(platform, "zcode" | "grok" | "gemini" | "croli" | "mimo" | "minimax" | "codearts" | "antigravity") {
         models_json
             .and_then(|text| serde_json::from_str::<Vec<String>>(text).ok())
             .unwrap_or_default()

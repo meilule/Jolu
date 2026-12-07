@@ -6,6 +6,10 @@ WorkBuddy 请求兼容实现位于 `backend/src/gateway/adapter/workbuddy_reques
 
 Croli 路线 A 协议实现位于 `backend/src/quota/vendors/croli.rs` 与 `backend/src/gateway/adapter/croli.rs`，参考 MIT 协议开源插件 [MYCF711/magpie-croli](https://github.com/MYCF711/magpie-croli) 及维护版 [qaz139688/magpie-croli](https://github.com/qaz139688/magpie-croli)（v0.1.8）的网关基址、本机登录态换取 `csk_` 网关 Key、Clerk 公共客户端续期与积分查询约定。
 
+小米 MiMo 订阅账号协议实现位于 `backend/src/auth/browser/mimo.rs`、`backend/src/quota/vendors/mimo.rs` 与 `backend/src/gateway/adapter/mimo.rs`，参考 `packages/mimo/index.mjs` 的小米账号长轮询、区域 Cookie 换票、订阅/用量接口与 Token Plan 回退流程。MiniMax Code 订阅账号与每日签到协议实现位于 `backend/src/auth/browser/minimax.rs`、`backend/src/quota/vendors/minimax.rs`、`backend/src/checkin/vendors/minimax.rs` 与 `backend/src/gateway/adapter/minimax.rs`，参考 `packages/minimax/index.mjs` 的 OAuth2 设备码 + PKCE 登录、签名账号接口、M Plan 与积分账本解析、每日签到与 Anthropic Messages 转发约定。
+
+华为云码道（CodeArts Agent）订阅账号、本机客户端只读导入、每日领取签到、额度查询与网关转发协议实现位于 `backend/src/auth/browser/codearts.rs`、`backend/src/auth/browser/codearts_local.rs`、`backend/src/quota/vendors/codearts.rs`、`backend/src/checkin/vendors/codearts.rs`、`backend/src/gateway/adapter/codearts.rs` 与 `backend/src/gateway/adapter/codearts_body.rs`，参考 `packages/codearts/index.mjs` 的华为云 OAuth2（PKCE + ES256 DPoP）、SDK-HMAC-SHA256 签名、本机 CodeArts Agent IDE / Desktop 只读凭据导入、每日免费权益与积分分桶查询、每日领取签到及流式转发约定。
+
 ```text
 MIT License
 

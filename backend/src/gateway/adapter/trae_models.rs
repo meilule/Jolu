@@ -5,12 +5,16 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{sync::Arc, time::Duration};
 
+// 对齐 trae 0.2.63：SOLO 列表优先，末尾追加 Trae IDE 的 Builder 列表（builder_v3 / builder），
+// 仅在 IDE 侧提供的模型也能被列出，同时不覆盖 SOLO 既有函数路由。
 const FUNCTIONS: &[&str] = &[
     "chat_v3",
     "solo_work_lite",
     "solo_agent",
     "solo_agent_lite",
     "solo_coder",
+    "builder_v3",
+    "builder",
 ];
 const TTL_MS: i64 = 5 * 60_000;
 
@@ -624,7 +628,9 @@ mod tests {
                             "solo_work_lite",
                             "solo_agent",
                             "solo_agent_lite",
-                            "solo_coder"
+                            "solo_coder",
+                            "builder_v3",
+                            "builder"
                         ])
                     );
                     batch().to_string()
@@ -697,7 +703,7 @@ mod tests {
                 assert_eq!(calls.load(Ordering::SeqCst), 0);
             } else {
                 assert_eq!(result.unwrap(), vec!["only-solo"]);
-                assert_eq!(calls.load(Ordering::SeqCst), 5);
+                assert_eq!(calls.load(Ordering::SeqCst), 7);
             }
             task.abort();
         }

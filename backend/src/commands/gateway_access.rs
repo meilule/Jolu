@@ -110,6 +110,20 @@ pub(crate) fn gateway_client_key_revoke(app: tauri::AppHandle, name: String) -> 
 }
 
 #[tauri::command]
+pub(crate) fn gateway_client_key_reveal(app: tauri::AppHandle, name: String) -> Result<String, String> {
+    let db = app.state::<Db>();
+    let conn = db.0.lock().map_err(|_| "无法读取网关状态")?;
+    service::gateway::client_keys::reveal(&conn, &name)
+}
+
+#[tauri::command]
+pub(crate) fn gateway_client_key_copy(app: tauri::AppHandle, name: String) -> Result<(), String> {
+    let db = app.state::<Db>();
+    let conn = db.0.lock().map_err(|_| "无法读取网关状态")?;
+    service::gateway::client_keys::copy(&conn, &name)
+}
+
+#[tauri::command]
 pub(crate) fn gateway_client_key_concurrency_set(
     app: tauri::AppHandle,
     name: String,

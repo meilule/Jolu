@@ -3,6 +3,7 @@ import { PlatformLogo } from "@/components/brand/PlatformLogo"
 import claudeCodeLogo from "@/assets/platforms/claude-code.svg"
 import codexLogo from "@/assets/platforms/codex-agent.svg"
 import geminiCliLogo from "@/assets/platforms/gemini-cli.svg"
+import qoderLogo from "@/assets/platforms/qoder.svg"
 // 多色 / 位图类官方 logo（不适合内嵌单色 path）
 import vscodeLogo from "@/assets/agents/vscode.svg"
 import continueLogo from "@/assets/agents/continue.png"
@@ -43,6 +44,8 @@ const AGENT_IMAGES: Readonly<Record<string, string>> = {
   "claude-code": claudeCodeLogo,
   codex: codexLogo,
   gemini: geminiCliLogo,
+  qoder: qoderLogo,
+  "qoder-cn": qoderLogo,
   vscode: vscodeLogo,
   continue: continueLogo,
   pencil: pencilLogo,

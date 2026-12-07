@@ -796,7 +796,7 @@ export function McpDetailDrawer({
                     </section>
                   )}
 
-                  {/* 分组 2：分发到 Agent（2x4 轻触感卡片） */}
+                  {/* 分组 2：分发到 Agent（两列轻触感卡片） */}
                   <section className="flex flex-col gap-2.5 rounded-[18px] bg-jn-well p-4">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[13px] font-semibold text-jn-text">分发到 Agent</span>
@@ -808,9 +808,17 @@ export function McpDetailDrawer({
                       {agents.map((agent) => {
                         const checked = selectedAgents.has(agent.id)
                         const viaHub = hubEnabled && hubMode === "auto" && hubAgentIds.has(agent.id)
-                        const envBlocked = !viaHub && usesEnvRefs && !agent.supports_env_refs
-                        const sseBlocked = !viaHub && transport === "sse" && !agent.supports_sse
-                        const blocked = envBlocked || sseBlocked
+                        // 没有项目级 MCP 文件的 Agent（WorkBuddy、与 Qoder 共用文件的 Qoder CN）在项目范围不可选
+                        const projectBlocked = scope === "project" && !agent.supports_project
+                        const envBlocked = !projectBlocked && !viaHub && usesEnvRefs && !agent.supports_env_refs
+                        const sseBlocked = !projectBlocked && !viaHub && transport === "sse" && !agent.supports_sse
+                        const blocked = projectBlocked || envBlocked || sseBlocked
+                        const blockedLabel = projectBlocked ? "不支持项目" : envBlocked ? "不支持变量" : "不支持 SSE"
+                        const blockedReason = projectBlocked
+                          ? (agent.project_note ?? "该 Agent 没有项目级 MCP 配置文件")
+                          : envBlocked
+                            ? "不支持环境变量引用，为防写入明文已禁用"
+                            : "不支持 SSE 传输"
                         const liveTarget = targetByAgent.get(agent.id)
                         const hasIssue = !viaHub && (liveTarget?.status === "user_modified" || liveTarget?.status === "foreign_conflict")
                         return (
@@ -819,7 +827,7 @@ export function McpDetailDrawer({
                             type="button"
                             disabled={blocked}
                             onClick={() => toggleAgent(agent.id)}
-                            title={blocked ? (envBlocked ? "不支持环境变量引用，为防写入明文已禁用" : "不支持 SSE 传输") : agent.config_path}
+                            title={blocked ? blockedReason : agent.config_path}
                             className={cn(
                               "flex h-[42px] items-center justify-between gap-2 rounded-[12px] px-3 text-left transition-colors",
                               blocked
@@ -838,7 +846,7 @@ export function McpDetailDrawer({
                             </span>
                             {blocked ? (
                               <span className="shrink-0 text-[10.5px] font-medium text-jn-text-3">
-                                {envBlocked ? "不支持变量" : "不支持 SSE"}
+                                {blockedLabel}
                               </span>
                             ) : hasIssue ? (
                               <span className="shrink-0 text-[10.5px] font-semibold text-jn-warning">待确认</span>

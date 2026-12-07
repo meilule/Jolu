@@ -19,16 +19,44 @@ import type {
 } from "@/lib/mcpApi"
 import { hasEnvRef, looksLikePlaintextSecret, mcpAgentLabel, projectShortName, suggestEnvVarName } from "@/lib/mcpManager"
 
+type DemoAgentInput = Omit<McpAgentMetaDto, "supports_project" | "project_note" | "native_tool_search"> &
+  Partial<Pick<McpAgentMetaDto, "supports_project" | "project_note" | "native_tool_search">>
+
+function demoAgent(input: DemoAgentInput): McpAgentMetaDto {
+  return { supports_project: true, project_note: null, native_tool_search: false, ...input }
+}
+
 const DEMO_AGENTS: McpAgentMetaDto[] = [
-  { id: "claude-code", label: "Claude Code", config_path: "~/.claude.json", config_present: true, supports_env_refs: true, supports_sse: true, supports_direct_tool_disable: false, note: null, project_approval_note: "Claude Code 首次加载项目级 .mcp.json 时需在终端确认批准" },
-  { id: "codex", label: "Codex", config_path: "~/.codex/config.toml", config_present: true, supports_env_refs: true, supports_sse: false, supports_direct_tool_disable: true, note: null, project_approval_note: null },
-  { id: "gemini", label: "Gemini CLI", config_path: "~/.gemini/settings.json", config_present: true, supports_env_refs: true, supports_sse: true, supports_direct_tool_disable: true, note: null, project_approval_note: null },
-  { id: "opencode", label: "OpenCode", config_path: "~/.config/opencode/opencode.json", config_present: true, supports_env_refs: true, supports_sse: true, supports_direct_tool_disable: true, note: null, project_approval_note: null },
-  { id: "zcode", label: "ZCode", config_path: "~/.zcode/cli/config.json", config_present: true, supports_env_refs: false, supports_sse: true, supports_direct_tool_disable: false, note: null, project_approval_note: null },
-  { id: "qoder", label: "Qoder", config_path: "~/.qoder/settings.json", config_present: true, supports_env_refs: true, supports_sse: true, supports_direct_tool_disable: false, note: "写入的是 Qoder CLI 的配置（qodercli / qoderclicn）", project_approval_note: "Qoder 首次加载项目级 MCP 配置时需手动确认信任" },
-  { id: "qoder-cn", label: "Qoder CN", config_path: "~/.qoder-cn/settings.json", config_present: false, supports_env_refs: true, supports_sse: true, supports_direct_tool_disable: false, note: "写入的是 Qoder CLI 的配置（qodercli / qoderclicn）", project_approval_note: "Qoder 首次加载项目级 MCP 配置时需手动确认信任" },
-  { id: "workbuddy", label: "WorkBuddy", config_path: "~/.workbuddy/mcp.json", config_present: true, supports_env_refs: true, supports_sse: true, supports_direct_tool_disable: false, note: "WorkBuddy 只连接批准过的 server：装好后在 WorkBuddy 的 MCP 设置里打开一次", project_approval_note: "WorkBuddy 需在 MCP 设置中手动批准后才连接" },
+  demoAgent({ id: "claude-code", label: "Claude Code", config_path: "~/.claude.json", config_present: true, supports_env_refs: true, supports_sse: true, supports_direct_tool_disable: false, note: null, project_approval_note: "Claude Code 首次加载项目级 .mcp.json 时需在终端确认批准", native_tool_search: true }),
+  demoAgent({ id: "codex", label: "Codex", config_path: "~/.codex/config.toml", config_present: true, supports_env_refs: true, supports_sse: false, supports_direct_tool_disable: true, note: null, project_approval_note: null, native_tool_search: true }),
+  demoAgent({ id: "gemini", label: "Gemini CLI", config_path: "~/.gemini/settings.json", config_present: true, supports_env_refs: true, supports_sse: true, supports_direct_tool_disable: true, note: null, project_approval_note: null }),
+  demoAgent({ id: "opencode", label: "OpenCode", config_path: "~/.config/opencode/opencode.json", config_present: true, supports_env_refs: true, supports_sse: true, supports_direct_tool_disable: true, note: null, project_approval_note: null }),
+  demoAgent({ id: "zcode", label: "ZCode", config_path: "~/.zcode/cli/config.json", config_present: true, supports_env_refs: false, supports_sse: true, supports_direct_tool_disable: false, note: null, project_approval_note: null }),
+  demoAgent({ id: "qoder", label: "Qoder", config_path: "~/.qoder/settings.json", config_present: true, supports_env_refs: true, supports_sse: true, supports_direct_tool_disable: false, note: "写入的是 Qoder CLI 的配置（qodercli / qoderclicn）", project_approval_note: "Qoder 首次加载项目级 MCP 配置时需手动确认信任；Qoder CN 读同一个文件" }),
+  demoAgent({ id: "qoder-cn", label: "Qoder CN", config_path: "~/.qoder-cn/settings.json", config_present: false, supports_env_refs: true, supports_sse: true, supports_direct_tool_disable: false, note: "写入的是 Qoder CLI 的配置（qodercli / qoderclicn）", project_approval_note: null, supports_project: false, project_note: "Qoder CN 读项目里的 .qoder/settings.json，与 Qoder 共用：项目范围请勾选 Qoder" }),
+  demoAgent({ id: "workbuddy", label: "WorkBuddy", config_path: "~/.workbuddy/mcp.json", config_present: true, supports_env_refs: true, supports_sse: true, supports_direct_tool_disable: false, note: "WorkBuddy 只连接批准过的 server：装好后在 WorkBuddy 的 MCP 设置里打开一次", project_approval_note: null, supports_project: false, project_note: "WorkBuddy 没有项目级 MCP 配置文件，只能全局生效" }),
+  demoAgent({ id: "qwen", label: "Qwen Code", config_path: "~/.qwen/settings.json", config_present: true, supports_env_refs: true, supports_sse: true, supports_direct_tool_disable: true, note: "写入 Qwen Code 的 settings.json；在未信任的目录里 Qwen Code 会跳过全部 MCP", project_approval_note: "Qwen Code 首次加载项目级 MCP 时需在会话里批准；未信任的目录会跳过全部 MCP" }),
+  demoAgent({ id: "kimi", label: "Kimi Code", config_path: "~/.kimi-code/mcp.json", config_present: true, supports_env_refs: false, supports_sse: true, supports_direct_tool_disable: true, note: "新版 Kimi Code 读 ~/.kimi-code/mcp.json，旧版 kimi-cli 读 ~/.kimi/mcp.json；新建会话后生效", project_approval_note: "只有新版 Kimi Code 读项目级 .kimi-code/mcp.json，首次启动需选择 Trust and continue" }),
+  demoAgent({ id: "pi", label: "Pi", config_path: "~/.pi/agent/mcp.json", config_present: false, supports_env_refs: true, supports_sse: false, supports_direct_tool_disable: true, note: "需要 Pi 0.99 及以上（自带 MCP）；装了 pi-mcp-adapter 等接管 /mcp 的扩展时，Pi 不再读这个文件", project_approval_note: "Pi 只在授予项目信任后读取 .pi/mcp.json", native_tool_search: true }),
+  demoAgent({ id: "antigravity", label: "Antigravity", config_path: "~/.gemini/config/mcp_config.json", config_present: true, supports_env_refs: false, supports_sse: false, supports_direct_tool_disable: true, note: "写入 ~/.gemini/config/mcp_config.json，Antigravity CLI、App 与 IDE 共用", project_approval_note: null, native_tool_search: true }),
 ]
+
+/** 与后端 `format::project_config_path` 一致的项目级文件（相对项目根目录） */
+const PROJECT_REL: Record<string, string> = {
+  "claude-code": ".mcp.json",
+  codex: ".codex/config.toml",
+  gemini: ".gemini/settings.json",
+  opencode: "opencode.json",
+  zcode: ".zcode/config.json",
+  qoder: ".qoder/settings.json",
+  qwen: ".qwen/settings.json",
+  kimi: ".kimi-code/mcp.json",
+  pi: ".pi/mcp.json",
+  antigravity: ".agents/mcp_config.json",
+}
+
+/** 与后端 `on_demand::ON_DEMAND_OVER` 一致 */
+const ON_DEMAND_THRESHOLD = 10
 
 let hubEnabledState = false
 let gatewayRunningState = true
@@ -55,8 +83,12 @@ function buildTargets(
     const viaHub = hubEnabledState && hubMode === "auto" && hubSet.has(a.id)
     const envBlocked = !viaHub && usesEnvRefs && !a.supports_env_refs
     const sseBlocked = !viaHub && transport === "sse" && !a.supports_sse
-    const shownPath = scope === "project" && projectDirs[0] ? `${projectDirs[0]}/.mcp.json` : a.config_path
+    const projectRel = PROJECT_REL[a.id]
+    const shownPath = scope === "project" && projectDirs[0] && projectRel ? `${projectDirs[0]}/${projectRel}` : a.config_path
     const ov = overrides[a.id]
+    if (scope === "project" && !a.supports_project) {
+      return { agent: a.id, selected: isSel, status: isSel ? "incompatible" : "unselected", detail: isSel ? a.project_note : null, path: shownPath, env_ref_blocked: envBlocked, transport_blocked: sseBlocked, via_hub: viaHub }
+    }
     if (ov && !viaHub) {
       return { agent: a.id, selected: isSel, status: ov.status, detail: ov.detail, path: shownPath, env_ref_blocked: envBlocked, transport_blocked: sseBlocked, via_hub: false }
     }
@@ -73,10 +105,10 @@ function buildTargets(
       return { agent: a.id, selected: true, status: "synced", detail: null, path: shownPath, env_ref_blocked: false, transport_blocked: false, via_hub: true }
     }
     if (envBlocked) {
-      return { agent: a.id, selected: true, status: "incompatible", detail: "ZCode 配置文件不支持环境变量引用，为防写入明文已禁止下发", path: shownPath, env_ref_blocked: true, transport_blocked: sseBlocked, via_hub: false }
+      return { agent: a.id, selected: true, status: "incompatible", detail: `${a.label} 的配置文件不支持环境变量引用，为防写入明文已禁止下发`, path: shownPath, env_ref_blocked: true, transport_blocked: sseBlocked, via_hub: false }
     }
     if (sseBlocked) {
-      return { agent: a.id, selected: true, status: "incompatible", detail: "Codex 不支持 SSE 传输方式", path: shownPath, env_ref_blocked: envBlocked, transport_blocked: true, via_hub: false }
+      return { agent: a.id, selected: true, status: "incompatible", detail: `${a.label} 不支持 SSE 传输方式`, path: shownPath, env_ref_blocked: envBlocked, transport_blocked: true, via_hub: false }
     }
     if (!enabled) {
       return { agent: a.id, selected: true, status: "disabled_preserved", detail: "已停用，重新启用后自动恢复同步", path: shownPath, env_ref_blocked: false, transport_blocked: false, via_hub: false }
@@ -99,6 +131,23 @@ const PG_TOOLS: McpToolInfoDto[] = [
   { name: "explain_query", description: "查看 SQL 执行计划（只读）" },
   { name: "execute_write", description: "执行 INSERT / UPDATE 写入语句" },
   { name: "drop_table", description: "删除数据表（高风险操作）" },
+]
+
+const LINEAR_TOOLS: McpToolInfoDto[] = [
+  { name: "list_issues", description: "按团队、状态或负责人列出 issue" },
+  { name: "get_issue", description: "查看单个 issue 的详情与评论" },
+  { name: "create_issue", description: "新建 issue" },
+  { name: "update_issue", description: "修改 issue 的状态、负责人或优先级" },
+  { name: "list_comments", description: "列出 issue 下的评论" },
+  { name: "create_comment", description: "在 issue 下发表评论" },
+  { name: "list_projects", description: "列出项目" },
+  { name: "get_project", description: "查看项目详情与进度" },
+  { name: "list_teams", description: "列出团队" },
+  { name: "list_users", description: "列出成员" },
+  { name: "list_issue_labels", description: "列出 issue 标签" },
+  { name: "list_cycles", description: "列出迭代周期" },
+  { name: "list_documents", description: "列出文档" },
+  { name: "search_documentation", description: "搜索 Linear 使用文档" },
 ]
 
 function initialServers(): McpServerViewDto[] {
@@ -159,6 +208,32 @@ function initialServers(): McpServerViewDto[] {
       targets: buildTargets(["claude-code", "codex", "gemini", "opencode", "workbuddy"], true, true, "http", "auto", "global", []),
       runtime_running: true,
       runtime_calls_today: 7,
+      runtime_error: null,
+    }),
+    hydrate({
+      name: "linear",
+      transport: "http",
+      command: "",
+      args: [],
+      cwd: "",
+      env: {},
+      url: "https://mcp.linear.app/mcp",
+      headers: {},
+      enabled: true,
+      note: "Linear 官方远程 MCP（OAuth 登录）",
+      source: "jolu",
+      updated_ms: Date.now() - 5_400_000,
+      disabled_tools: [],
+      hub_mode: "auto",
+      cached_tools: LINEAR_TOOLS,
+      tools_probed_ms: Date.now() - 2_400_000,
+      builtin: false,
+      uses_env_refs: false,
+      scope: "global",
+      project_dirs: [],
+      targets: buildTargets(["claude-code", "gemini", "opencode", "qwen", "kimi", "antigravity"], true, false, "http", "auto", "global", []),
+      runtime_running: true,
+      runtime_calls_today: 3,
       runtime_error: null,
     }),
     hydrate({
@@ -255,7 +330,13 @@ function buildHubState(): McpHubStateDto {
         detail = null
       }
     }
-    return { agent: a.id, label: a.label, enabled, state, detail, path: a.config_path }
+    const tool_count = hubToolCount(a.id)
+    const discovery: McpHubAgentStatusDto["discovery"] = a.native_tool_search
+      ? "native"
+      : tool_count > ON_DEMAND_THRESHOLD
+        ? "on_demand"
+        : "all"
+    return { agent: a.id, label: a.label, enabled, state, detail, path: a.config_path, tool_count, discovery }
   })
   const connected_agents = agents.filter((a) => a.state === "connected" || a.state === "needs_approval" || a.state === "gateway_offline").length
   const processes = serversState
@@ -278,9 +359,18 @@ function buildHubState(): McpHubStateDto {
     hub_url_template: "http://127.0.0.1:12731/mcp/jolu/hub/<agent>",
     connected_agents,
     running_processes: processes.filter((p) => p.running).length,
+    on_demand_threshold: ON_DEMAND_THRESHOLD,
     agents,
     processes,
   }
+}
+
+/** 与后端一致：只数全局汇聚给这个 Agent 的条目，按已知工具清单减去屏蔽项 */
+function hubToolCount(agentId: string): number {
+  return serversState
+    .filter((s) => s.enabled && s.hub_mode === "auto" && s.scope === "global")
+    .filter((s) => s.targets.some((t) => t.agent === agentId && t.selected))
+    .reduce((sum, s) => sum + s.cached_tools.filter((t) => !s.disabled_tools.includes(t.name)).length, 0)
 }
 
 function usesEnv(input: Pick<McpServerInputDto, "env" | "headers" | "args" | "url">): boolean {
@@ -313,20 +403,25 @@ export function demoMcpPreviewDiff(input: McpServerInputDto): McpDiffPlanDto {
 
   for (const agent of DEMO_AGENTS) {
     if (!selected.has(agent.id)) continue
+    if (input.scope === "project" && !agent.supports_project) {
+      skipped.push({ agent: agent.id, action: "incompatible", reason: agent.project_note, diff: null })
+      continue
+    }
     const viaHub = hubEnabledState && input.hub_mode === "auto" && hubSet.has(agent.id)
     if (viaHub) {
       skipped.push({ agent: agent.id, action: "unchanged", reason: "已由网关汇聚热更新生效，无需重写配置", diff: null })
       continue
     }
     if (envUsed && !agent.supports_env_refs) {
-      skipped.push({ agent: agent.id, action: "incompatible", reason: "ZCode 配置文件不支持环境变量引用，为防写入明文已禁止下发", diff: null })
+      skipped.push({ agent: agent.id, action: "incompatible", reason: `${agent.label} 的配置文件不支持环境变量引用，为防写入明文已禁止下发`, diff: null })
       continue
     }
     if (input.transport === "sse" && !agent.supports_sse) {
-      skipped.push({ agent: agent.id, action: "incompatible", reason: "Codex 不支持 SSE 传输方式", diff: null })
+      skipped.push({ agent: agent.id, action: "incompatible", reason: `${agent.label} 不支持 SSE 传输方式`, diff: null })
       continue
     }
-    const targetPath = input.scope === "project" && input.project_dirs[0] ? `${input.project_dirs[0]}/.mcp.json` : agent.config_path
+    const projectRel = PROJECT_REL[agent.id]
+    const targetPath = input.scope === "project" && input.project_dirs[0] && projectRel ? `${input.project_dirs[0]}/${projectRel}` : agent.config_path
     const lines = agent.id === "codex"
       ? [
           { op: "+" as const, text: `[mcp_servers.${name}]` },
@@ -507,7 +602,7 @@ export function demoMcpStartGateway(): void {
 export function demoMcpImportScan(): McpImportPreviewDto {
   const names = new Set(serversState.map((s) => s.name))
   return {
-    scanned_agents: 8,
+    scanned_agents: DEMO_AGENTS.length,
     failures: [],
     candidates: [
       {

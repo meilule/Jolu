@@ -48,17 +48,19 @@ pub(crate) const PRICING_CHANGED: &str = "pricing-changed";
 pub(crate) const ACTIVE_ACCOUNT_CHANGED: &str = "active-account-changed";
 /// 受控轻量级 Agent Hooks 写入最新确认/完成状态（4B）。
 pub(crate) const AGENT_HOOK_CHANGED: &str = "agent-hook-changed";
+/// 独立 Bot 圆球离巢/回巢状态变更（I-24）。
+pub(crate) const BOT_ORB_STATE: &str = "bot-orb-state";
 
 /// 全部事件名（测试用来与前端表核对）。
 #[cfg(test)]
-pub(crate) const ALL: [&str; 32] = [
+pub(crate) const ALL: [&str; 33] = [
     SETTINGS_CHANGED, CONNECTIONS_CHANGED, REFRESH_REQUESTED, COLLECTION_STATUS, LIVE_USAGE,
     GATEWAY_ROUTE_START, GATEWAY_ROUTE, GATEWAY_WIRING_CHANGED, GATEWAY_CATALOG_CHANGED,
     AUTOMATION_CHANGED, WARMUP_FINISHED, DAILY_CHECKIN_CHANGED, LIBRARY_CHANGED, PRIVACY_FIRST_MASK,
     HANDOFF_CHAT, DOCK_CHANGED, DOCK_HINT, ISLAND_POINTER, ISLAND_BLUR, ISLAND_REFRESH, MAIN_INTENT,
     APP_NOTICE, UPDATE_DOWNLOAD_PROGRESS, MENU_REOPEN, MENU_STATE_CHANGED, TRAY_SUMMARY_OPEN,
     TRAY_SUMMARY_CLOSE, STARTUP_ERROR, MAIN_CONTEXT, PRICING_CHANGED, ACTIVE_ACCOUNT_CHANGED,
-    AGENT_HOOK_CHANGED,
+    AGENT_HOOK_CHANGED, BOT_ORB_STATE,
 ];
 
 /// 发 `settings-changed`：载荷是发送这一刻的设置快照（含修订号），不是调用方手里的副本。

@@ -61,6 +61,7 @@ export { Card, CardTitle, type CardProps, type CardTone } from "./containers/Car
 export {
   ConfirmDialog,
   Dialog,
+  type DialogPlacement,
   type DialogProps,
   type DialogWidth,
 } from "./containers/Dialog"

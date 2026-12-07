@@ -107,10 +107,11 @@ pub fn attribute_connection(input: &AttributionInput<'_>, connections: &[Connect
     // 1) 调用方已经知道是哪条连接：网关/本地代理为 Exact，入库时刻本机配置指纹匹配为 ActiveConfig。
     //    连接被删掉之后 id 还在，这只是「曾经归到过」，不能拿来显示一个已不存在的连接，落回平台。
     if let Some(id) = input.connection_id.map(str::trim).filter(|id| !id.is_empty()) {
-        let confidence = if input.attribution_source == Some("active_config") {
-            Confidence::ActiveConfig
-        } else {
-            Confidence::Exact
+        let confidence = match input.attribution_source {
+            Some("active_config") => Confidence::ActiveConfig,
+            // Croli 桌面端的会话记录对上了时间窗：是推出来的结论，不是网关确证
+            Some(crate::usage::croli_client::SOURCE) => Confidence::Mapped,
+            _ => Confidence::Exact,
         };
         return match connections.iter().find(|c| c.id == id) {
             Some(connection) => view(connection, confidence),

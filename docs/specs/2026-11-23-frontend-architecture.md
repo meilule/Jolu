@@ -195,8 +195,37 @@ export const SPRING = {
 - **`className` 只用于布局**（宽度、外边距、网格位置），不用于改颜色或圆角。要改就加变体。
 - **数据状态统一走 `DataValue`。** 七种状态：有值、真实的零、估算、已过期、未知、采集失败、不支持（产品定位文档 §3）。额度环、进度条、指标卡内部都用它，页面不自己判断「显示 0 还是 —」。
 - **来源说明统一走 `SourceNote`**，能力状态统一走 `CapabilityTag`。
-- **弹窗统一走 `Dialog`**：标题、说明、内容、底部按钮四个槽，危险确认用 `ConfirmDialog`。新弹窗不再自写外壳（R1-27～47 全部是这一个组件的实例）。
+- **弹窗统一走 `Dialog`**：标题、说明、`subheader` 固定切换栏、内容区、底部按钮四个基础槽（加 `footerStart`），危险确认用 `ConfirmDialog`。新弹窗不再自写外壳（R1-27～47 全部是这一个组件的实例）；动态表单与多页签弹窗的防跳动及页签规矩见 §4.1。
 - 每个 `ui/` 组件在 `ui/<分类>/<组件>.stories.tsx` 或一张预览页里列出所有变体，对照 R1-C 截图检查。不引入 Storybook 的话，用一个只在 dev 打开的 `/__ui` 预览路由即可。
+
+### 4.1 弹窗防跳动与多级页签规范（2026-12-07）
+
+- **定位与尺寸锚定**：
+  - `Dialog`（`frontend/src/ui/containers/Dialog.tsx`）的 `placement` 规则：`lg` / `xl` 默认 `"top"`（顶边锚定，内容高度变化只向下延伸，不顶标题栏）；`sm` / `md` 默认 `"center"`。只要中小弹窗内含会改变高度的动态切换（页签、模式切换、条件表单、展开提示或结果区），必须显式传 `placement="top"`。
+  - 高差明显的多页签 / 浏览型大弹窗通过 `panelClassName` 设视口约束固定高度（例如 `h-[min(660px,calc(100dvh-100px))]`、`h-[min(680px,calc(100dvh-100px))]`、`h-[min(620px,calc(100dvh-100px))]`），避免切页签或异步加载后整窗伸缩；定宽日历栅格（如 `DateRangeDialog.tsx` 的 42 格固定 6 行）与列表主从分栏（如 `PrivacyRecordsDialog.tsx`）同样固定容器高度。
+  - 若同一弹窗在状态间切换 `width`，依赖 `Dialog` 内置的 `transition-[max-width]` 平滑过渡。
+- **固定切换栏与稳定滚动条槽**：
+  - 弹窗顶部切换区（页签、版本分段、平台/工具头、搜索筛选栏、向导步骤条）放入 `Dialog` 的 `subheader` 槽，固定在标题下方、正文滚动区之外，不随正文滚动、不在切页签时重建。
+  - `Dialog` 正文容器默认带 `jn-scroll [scrollbar-gutter:stable]`，在「有滚动条 / 无滚动条」切换时预留滚动条槽，防止表单和按钮横向抖动；自定义抽屉或次级滚动区沿用相同做法。
+- **条件区块平滑展开**：
+  - 随选项出现/消失的提示条、二次确认条、展开表单、结果预览块使用 `@/motion` 的 `<Collapse open={...}>` 包裹，避免裸条件渲染造成整窗瞬时跳变。
+- **多级页签层级与模式保留**：
+  - 主/副两组分段页签并排时，**主维度固定在左、副维度固定在右**（例如 `[国内版 | 国际版]` 在左、`[订阅 | API Key]` 在右）。
+  - 点击副页签时**禁止隐藏、销毁、替换或挪动主维度页签**（例如不得在 `API Key` 模式下隐藏 `[国内版 | 国际版]` 或用 `<Tag>` 顶替，导致副页签左跳）。
+  - 在同一平台族内切换主维度版本（如 `国内版 ↔ 国际版`）时，若目标版本同样支持当前副页签模式，必须**保留当前模式**（统一走 `providerCatalog.ts` 的 `modeAfterPlatformSwitch`），不得强行弹回 `订阅`；仅跨平台切换或目标版本不支持该模式时才回落默认模式。有未保存草稿时通过 `<Collapse>` 提示确认，绝不携带旧凭据跨版本。
+- **参考实现对照**：
+  - 固定高度 + `subheader`：`ConnectDialog.tsx`、`PricingDialog.tsx`、`providers/ImportDialog.tsx`、`skillDialogs.tsx`（经 `skillParts.tsx` 的 `DialogShell` 透传）
+  - `placement="top"` + `<Collapse>` 动态表单：`AccessPanel.tsx`（签发 Key）、`CustomAgentPanel.tsx`、`GroupEditorPanel.tsx`、`GroupsPanel.tsx`、`MiddlewarePanel.tsx`、`McpImportDialog.tsx`、`TaskDialog.tsx`、`CompressDialog.tsx`、`DateRangeDialog.tsx`、`PrivacyRecordsDialog.tsx`
+
+### 4.2 多版本供应商（edition）前后端一致性规范（2026-12-07）
+
+前端切换控件异常（如某模式下隐藏地区版本）往往暴露底层端点或数据模型未分版本；**禁止只靠隐藏 UI 控件敷衍，必须前后端全链路打通**：
+
+1. **目录与真实端点**（`frontend/src/lib/providerCatalog.ts`、`frontend/src/lib/providers/registry.ts`、`frontend/src/components/brand/PlatformLogo.tsx`）：每个版本独立登记 `edition`、经官方文档核实的 `baseUrl` / `baseUrlChoices`（不得把国内端点直接复制给国际版，也不得虚构未核实的 `/plan` 路径）、`hostPatterns` / `legacyHosts` 与图标别名。
+2. **前端提交透传 `edition`**（`ConnectDialog.tsx` → `hooks/useConnections.ts` → `lib/api.ts`）：新建 API Key 连接时显式传入 `edition: entry.edition ?? null`；订阅授权与本机检测继续按 `entry.edition` 区分站点。
+3. **后端落库与权威推断**（`backend/src/db/schema.rs`、`backend/src/auth/connections/mod.rs`）：`connections.edition` 列持久化；`prepare_new` 与 `row_to_dto` 先调用 `infer_api_edition` 按官方域名推断权威版本，自建代理/未知地址回退使用经白名单校验的 `stored_edition`，非法版本直接拒绝，避免代理连接变成「区域未知」。
+4. **归属解析与厂商池**（`frontend/src/lib/providerCatalog.ts`、`backend/src/gateway/identity.rs`）：`connectionProviderId` 对每个多版本平台（如 `zcode` / `minimax` / `codearts`）显式按 `edition` → 官方域名区分，禁止放任掉进 `PROVIDERS.find` 命中第一条（如曾导致 ZCode 国际版误归国内版）；保留签到与本机来源的历史版本映射（如 `zcode` 的 `"main"` 与本机无 `edition` 回退）；`pool_slug_for` 同步覆盖国际站区域域名（如 `api-*.modelarts-maas.com`）。
+5. **双端回归测试**：前端覆盖 `providerCatalog.test.mjs`、`connectionIdentity.test.mjs`、`accountDisplay.test.mjs`；后端覆盖 `auth::connections::tests` 与 `gateway::identity::tests`（保存与列表回显、官方域优先校正、代理连接版本保留、非法版本拒绝与账号筛选）。
 
 ## 5. 页面（feature）怎么写
 

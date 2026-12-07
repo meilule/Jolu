@@ -1305,6 +1305,7 @@ html.reduce-motion .ctx-bar[data-wave] > .ctx-seg { animation: none; }
   transition: background-color 180ms ease, border-color 180ms ease;
 }
 
+/* 经典灵动岛窗口只有 p-3.5（14px）透明留白，外阴影必须在此内收零，避免被窗口边缘切出矩形灰框 */
 .island-morph {
   --island-shell-width: 100%;
   position: relative;
@@ -1314,8 +1315,8 @@ html.reduce-motion .ctx-bar[data-wave] > .ctx-seg { animation: none; }
   background: #121715;
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.1),
-    0 4px 12px rgba(0, 0, 0, 0.44),
-    0 14px 32px rgba(0, 0, 0, 0.34);
+    0 1px 2px rgba(0, 0, 0, 0.22),
+    0 2px 6px rgba(0, 0, 0, 0.18);
 }
 .island-morph::after {
   content: "";
@@ -1467,17 +1468,48 @@ html:not(.island-window), html:not(.island-window) * {
   html:not(.island-window) .jn-scroll::-webkit-scrollbar-thumb:active { background-color: var(--jn-primary); }
 }
 
-/* 灵动岛独立窗口全部隐藏原生滚动条（保留滚轮流畅滚动），避免深色卡片侧边出现亮白系统滚动槽。 */
+/* 灵动岛独立窗口默认隐藏原生滚动条（保留滚轮流畅滚动），避免深色卡片侧边出现亮白系统滚动槽；
+   托盘 / 右键菜单的小屏列表区（.menu-scroll）除外，溢出时显式展示细滚动条。 */
 html.island-window,
-html.island-window * {
+html.island-window *:not(.menu-scroll) {
   scrollbar-width: none;
   -ms-overflow-style: none;
 }
 html.island-window::-webkit-scrollbar,
-html.island-window *::-webkit-scrollbar {
+html.island-window *:not(.menu-scroll)::-webkit-scrollbar {
   display: none;
   width: 0;
   height: 0;
+}
+
+html.island-window .menu-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--jn-text-3) 50%, transparent) transparent;
+}
+@supports selector(::-webkit-scrollbar) {
+  html.island-window .menu-scroll {
+    scrollbar-width: auto;
+    scrollbar-color: auto;
+  }
+  html.island-window .menu-scroll::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  html.island-window .menu-scroll::-webkit-scrollbar-track {
+    background: transparent;
+    margin-block: 4px;
+  }
+  html.island-window .menu-scroll::-webkit-scrollbar-thumb {
+    min-height: 24px;
+    border: 1px solid transparent;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--jn-text-3) 55%, transparent);
+    background-clip: padding-box;
+  }
+  html.island-window .menu-scroll::-webkit-scrollbar-thumb:hover {
+    background: color-mix(in srgb, var(--jn-text-2) 75%, transparent);
+    background-clip: padding-box;
+  }
 }
 
 

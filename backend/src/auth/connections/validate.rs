@@ -20,10 +20,14 @@ const NON_CHAT_ENDPOINT_TYPES: &[&str] = &[
 
 /// 常见的 Anthropic / 编程套餐兼容子路径；主地址 `/v1/models` 返回 404/405 时按长度降序剥离重试。
 const KNOWN_COMPAT_SUFFIXES: &[&str] = &[
+    "/anthropic/tokenplan/personal",
+    "/anthropic/tokenplan/team",
     "/api/claudecode",
     "/api/anthropic",
     "/apps/anthropic",
+    "/plan/anthropic",
     "/api/coding",
+    "/api/plan",
     "/claudecode",
     "/anthropic",
     "/step_plan",
@@ -113,6 +117,176 @@ pub fn models_url_candidates(base_url: &str, protocol: &str) -> Result<Vec<Strin
     Ok(out)
 }
 
+/// 火山方舟 Coding Plan / Agent Plan 内置模型列表（对照 Magpie `presets.go` 2026-12-06）。
+/// Coding 的 `/models` 会返回方舟通用大盘而非套餐模型，Agent 的 `/models` 直接 404；按量 `/api/v3` 仍走实时拉取。
+const VOLCENGINE_PLAN_MODELS: &[&str] = &[
+    "ark-code-latest",
+    "doubao-seed-evolving",
+    "doubao-seed-2.1-pro",
+    "doubao-seed-2.1-lite",
+    "doubao-seed-2.0-mini",
+    "glm-5.4",
+    "glm-5.3-flash",
+    "glm-5.3",
+    "deepseek-v4.1-flash",
+    "deepseek-v4.1-flash-economy",
+    "deepseek-v4-flash",
+    "deepseek-v4-pro",
+    "kimi-k3.1-pro",
+    "kimi-k3",
+    "kimi-k2.8-preview",
+];
+
+/// 阿里百炼 / 千问平台 / Qwen Cloud Token Plan 兜底文本模型列表（对照 Magpie `presets.go` 2026-12-06）。
+const ALIBABA_PLAN_MODELS: &[&str] = &[
+    "auto",
+    "qwen4-max",
+    "qwen4-max-preview",
+    "qwen3.8-max",
+    "qwen3.8-flash",
+    "qwen3.7-max",
+    "qwen3.7-plus",
+    "qwen3.6-flash",
+    "deepseek-v4.1-flash",
+    "deepseek-v4.1-flash-1017",
+    "deepseek-v4-pro",
+    "deepseek-v4-pro-0813",
+    "deepseek-v4-flash-0731",
+    "glm-5.4",
+    "glm-5.3",
+    "glm-5.2",
+];
+
+/// 百度千帆个人 / 企业 Token Plan 内置模型列表（`/models` 返 404，按量 `/v2` 仍实时拉取）。
+const QIANFAN_PLAN_MODELS: &[&str] = &[
+    "qianfan-code-latest",
+    "deepseek-v4.1-flash",
+    "deepseek-v4-pro",
+    "deepseek-v4-pro-0813",
+    "deepseek-v4-flash",
+    "deepseek-v4-flash-0731",
+    "deepseek-v3.2",
+    "glm-5.3",
+    "glm-5.3-flash",
+    "glm-5.2",
+    "glm-5.1",
+    "glm-5",
+];
+
+/// 腾讯云 Token Plan 国内站（个人与企业已统一迁至 `tokenhub.tencentmaas.com/plan*`，对照 Magpie `presets.go` 2026-12-06）。
+const TENCENT_CHINA_PLAN_MODELS: &[&str] = &[
+    "tc-code-latest",
+    "auto",
+    "hy4",
+    "hy4-flash",
+    "hy3",
+    "glm-5.4",
+    "glm-5.3",
+    "glm-5.3-flash",
+    "glm-5.3-flashx",
+    "glm-5.2",
+    "kimi-k3.1-pro",
+    "kimi-k3.1-pro-highspeed",
+    "kimi-k3",
+    "kimi-k2.7-code",
+    "kimi-k2.7-code-highspeed",
+    "kimi-k2.6",
+    "deepseek-v4.1-flash-1017",
+    "deepseek-v4.1-flash",
+    "deepseek-v4-pro",
+    "deepseek-v4-pro-0813",
+    "deepseek-v4-pro-202606",
+    "minimax-m3.1-flash",
+    "minimax-m3",
+    "mimo-v2.6-pro",
+    "mimo-v2.6-flash",
+];
+
+/// 腾讯云企业 Token Plan（国际站 `tokenhub-intl.tencentmaas.com/plan*`）兜底模型列表（对照 Magpie `presets.go` 2026-12-06）。
+const TENCENT_ENTERPRISE_INTL_PLAN_MODELS: &[&str] = &[
+    "auto",
+    "hy4",
+    "hy4-flash",
+    "glm-5.3",
+    "glm-5.3-flash",
+    "glm-5.3-flashx",
+    "glm-5.2",
+    "kimi-k3.1-pro",
+    "kimi-k3.1-pro-highspeed",
+    "kimi-k3",
+    "kimi-k2.7-code",
+    "kimi-k2.7-code-highspeed",
+    "deepseek-v4.1-flash-1017",
+    "deepseek-v4.1-flash",
+    "deepseek-v4-pro",
+    "deepseek-v4-pro-0813",
+    "deepseek-v4-pro-202606",
+    "minimax-m3.1-flash",
+    "minimax-m3",
+    "mimo-v2.6-pro",
+    "mimo-v2.6-flash",
+];
+
+/// 华为云 MaaS Token Plan 兜底模型列表。
+const HUAWEICLOUD_PLAN_MODELS: &[&str] = &[
+    "glm-5.3",
+    "glm-5.1",
+    "kimi-k2.6",
+    "deepseek-v4.1-flash",
+    "deepseek-v4-flash",
+];
+
+fn under_path(path: &str, prefix: &str) -> bool {
+    path == prefix || path.strip_prefix(prefix).is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// 明确无 `/models` 枚举接口（或返回非套餐大盘）的官方套餐端点，直接提供对应内置模型清单。
+fn fixed_plan_models(base_url: &str) -> Option<&'static [&'static str]> {
+    let parsed = reqwest::Url::parse(base_url.trim()).ok()?;
+    if parsed.scheme() != "https" {
+        return None;
+    }
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    let path = parsed.path().trim_end_matches('/');
+    if host.starts_with("ark.") && host.ends_with(".volces.com")
+        && (under_path(path, "/api/coding") || under_path(path, "/api/plan"))
+    {
+        return Some(VOLCENGINE_PLAN_MODELS);
+    }
+    match host.as_str() {
+        "qianfan.baidubce.com"
+            if under_path(path, "/v2/tokenplan/personal")
+                || under_path(path, "/v2/tokenplan/team")
+                || under_path(path, "/anthropic/tokenplan/personal")
+                || under_path(path, "/anthropic/tokenplan/team") =>
+        {
+            Some(QIANFAN_PLAN_MODELS)
+        }
+        "api.lkeap.cloud.tencent.com" if under_path(path, "/plan") => Some(TENCENT_CHINA_PLAN_MODELS),
+        _ => None,
+    }
+}
+
+/// 优先尝试远端 `/models`、在 404/405 或空列表时回退内置清单的官方套餐端点。
+pub(super) fn fallback_plan_models(base_url: &str) -> Option<&'static [&'static str]> {
+    let parsed = reqwest::Url::parse(base_url.trim()).ok()?;
+    if parsed.scheme() != "https" {
+        return None;
+    }
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    let path = parsed.path().trim_end_matches('/');
+    match host.as_str() {
+        "token-plan.cn-beijing.maas.aliyuncs.com"
+        | "token-plan.ap-southeast-1.maas.aliyuncs.com"
+        | "token-plan.maas.qianwenaiapi.com"
+        | "token-plan.maas.qwencloudapi.com" => Some(ALIBABA_PLAN_MODELS),
+        "tokenhub.tencentmaas.com" if under_path(path, "/plan") => Some(TENCENT_CHINA_PLAN_MODELS),
+        "tokenhub-intl.tencentmaas.com" if under_path(path, "/plan") => Some(TENCENT_ENTERPRISE_INTL_PLAN_MODELS),
+        "api.modelarts-maas.com" if under_path(path, "/plan") => Some(HUAWEICLOUD_PLAN_MODELS),
+        _ => None,
+    }
+}
+
 /// 「获取模型」（画布 18）：从网关拉取可用模型列表。
 /// Claude 与 Anthropic 兼容的自定义供应商走 x-api-key + anthropic-version，OpenAI 兼容网关走 Bearer；
 /// 主地址返回 404/405 时按兼容候选列表顺序回退。
@@ -120,8 +294,15 @@ pub fn fetch_models(platform: &str, protocol: Option<&str>, base_url: &str, secr
     if platform == "croli" || crate::croli_quota::is_croli_gateway_base(base_url) {
         return crate::croli_quota::fetch_models_blocking(secret);
     }
+    if let Some(models) = fixed_plan_models(base_url) {
+        if secret.trim().is_empty() {
+            return Err("获取模型失败：请先填写 API Key".into());
+        }
+        return Ok(models.iter().map(|m| (*m).to_string()).collect());
+    }
     let protocol = auth_protocol(platform, protocol);
     let candidates = models_url_candidates(base_url, protocol)?;
+    let fallback = fallback_plan_models(base_url);
     let client = keyed_client(10)?;
     let mut last_err: Option<String> = None;
 
@@ -143,6 +324,11 @@ pub fn fetch_models(platform: &str, protocol: Option<&str>, base_url: &str, secr
                 last_err = Some(err);
                 continue;
             }
+            if matches!(status.as_u16(), 404 | 405) {
+                if let Some(models) = fallback {
+                    return Ok(models.iter().map(|m| (*m).to_string()).collect());
+                }
+            }
             return Err(err);
         }
         let Ok(body) = resp.json::<serde_json::Value>() else {
@@ -160,9 +346,15 @@ pub fn fetch_models(platform: &str, protocol: Option<&str>, base_url: &str, secr
             last_err = Some("网关返回了空模型列表".into());
             continue;
         }
+        if let Some(models) = fallback {
+            return Ok(models.iter().map(|m| (*m).to_string()).collect());
+        }
         return Err("网关返回了空模型列表".into());
     }
 
+    if let Some(models) = fallback {
+        return Ok(models.iter().map(|m| (*m).to_string()).collect());
+    }
     Err(last_err.unwrap_or_else(|| "网关返回了空模型列表".into()))
 }
 
@@ -182,20 +374,47 @@ pub fn models_endpoint(base_url: &str, protocol: &str, model: Option<&str>) -> R
     api_endpoint(base_url, protocol, &tail)
 }
 
-/// {base} → {base}/v1{tail}；已带 /v1（或 Gemini 的 /openai）时直接拼接。仅接受 HTTP(S)。
-/// OpenAI 兼容地址以 /v<数字> 结尾（智谱 /paas/v4、火山 /api/v3 等）视为已带版本，不再补 /v1；
-/// Anthropic 兼容保持只认 /v1 的规则。
+/// 判断已去尾斜杠的 `base_url` 是否已携带版本或协议根路径，无需再补 `/v1`。
+///
+/// - OpenAI 兼容：以 `/v<数字>`（`/v1`、火山 `/api/v3`、智谱 `/paas/v4`、千帆 `/v2`、华为 `/plan/v2` 等）、
+///   `/openai`（Gemini）、`/openrouter`（Kilo）或百度千帆 `/tokenplan/personal` / `/tokenplan/team` 结尾均视为已带前缀；
+/// - Anthropic 兼容：仅 `/v1` 与 `/openai` 不再补 `/v1`（`/api/coding`、`/anthropic` 等仍拼 `/v1/messages`）。
+pub fn base_has_version_prefix(trimmed_base: &str, protocol: &str) -> bool {
+    let lower = trimmed_base.to_ascii_lowercase();
+    if lower.ends_with("/v1") || lower.ends_with("/openai") {
+        return true;
+    }
+    if protocol == "anthropic" {
+        return false;
+    }
+    let versioned = lower.rsplit('/').next().is_some_and(|last| {
+        last.len() > 1 && last.starts_with('v') && last[1..].bytes().all(|b| b.is_ascii_digit())
+    });
+    versioned
+        || lower.ends_with("/tokenplan/personal")
+        || lower.ends_with("/tokenplan/team")
+        || lower.ends_with("/openrouter")
+}
+
+/// 将网关入站路径（如 `/v1/chat/completions`、`/v1/responses`、`/v1/messages?beta=true`）
+/// 归一到上游 `base_url` 下，返回去除多余 `/v1` 后的有效相对路径。
+pub fn strip_redundant_v1<'a>(base_url: &str, protocol: &str, path_and_query: &'a str) -> &'a str {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    if base_has_version_prefix(trimmed, protocol) && path_and_query.starts_with("/v1/") {
+        &path_and_query[3..]
+    } else {
+        path_and_query
+    }
+}
+
+/// {base} → {base}/v1{tail}；已带版本前缀（如 /v1、/api/v3、/paas/v4、/openai、/tokenplan/personal）时直接拼接。仅接受 HTTP(S)。
 pub fn api_endpoint(base_url: &str, protocol: &str, tail: &str) -> Result<String, String> {
     let trimmed = base_url.trim().trim_end_matches('/');
     let parsed = reqwest::Url::parse(trimmed).map_err(|_| "网关地址格式无效".to_string())?;
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err("网关地址必须使用 HTTP 或 HTTPS".into());
     }
-    let versioned = protocol != "anthropic" && trimmed.rsplit('/').next().is_some_and(|last| {
-        last.len() > 1 && last.starts_with('v') && last[1..].bytes().all(|b| b.is_ascii_digit())
-    });
-    // Gemini 的 OpenAI 兼容地址以 /openai 结尾，模型列表直接挂在其下（/v1beta/openai/models）
-    if versioned || trimmed.ends_with("/v1") || trimmed.ends_with("/openai") {
+    if base_has_version_prefix(trimmed, protocol) {
         Ok(format!("{trimmed}{tail}"))
     } else {
         Ok(format!("{trimmed}/v1{tail}"))

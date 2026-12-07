@@ -9,6 +9,7 @@ import { projectName, sessionTitle } from "@/lib/sessionThreads"
 import { HandoffShell, HandoffNotice, handoffInput } from "./handoffParts"
 import { CompressChat } from "./CompressChat"
 import { EVENTS, type HandoffChatEvent } from "@/lib/events"
+import { Collapse } from "@/motion"
 import { Button, OptionTile } from "@/ui"
 
 type Envelope = HandoffChatEvent
@@ -327,13 +328,13 @@ export function CompressDialog({ session, onClose, onResult }: {
                   onClick={() => setChannel("fork")}
                 />
               </div>
-              {channel === "fork" && (
+              <Collapse open={channel === "fork"}>
                 <p className={forkBlocked ? "text-xs text-jn-danger" : "text-xs text-jn-text-3"}>
                   {forkBlocked
                     ? `在原工具里分叉只能用 ${platformToolName} 的账号，请在上面换一个账号。`
                     : "续接原会话的分叉副本，不改原会话、也不留下新会话；会读完整原会话，消耗原工具的额度。"}
                 </p>
-              )}
+              </Collapse>
             </div>
           )}
 

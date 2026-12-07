@@ -27,6 +27,8 @@ export function IslandControlPanel({
   onBack,
   onCollapse,
   onFeedback,
+  orbDetached = false,
+  onToggleOrb,
 }: {
   style: IslandStyle
   settings: AppSettings
@@ -34,6 +36,8 @@ export function IslandControlPanel({
   onBack: () => void
   onCollapse?: () => void
   onFeedback?: (text: string) => void
+  orbDetached?: boolean
+  onToggleOrb?: () => void
 }) {
   const cfg = useSettings()
   const [busy, setBusy] = useState(false)
@@ -229,6 +233,24 @@ export function IslandControlPanel({
           <span>设置</span>
         </button>
       </div>
+
+      {/* I-24 独立 Bot 圆球快捷入口（鼠标党与无障碍兜底） */}
+      {style === "capsule" && onToggleOrb && (
+        <div className="flex items-center gap-1.5 border-t border-white/10 pt-2">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              onToggleOrb()
+              onCollapse?.()
+            }}
+            className="cap-ctrl-action flex-1 text-[var(--pn-capsule-green)]"
+          >
+            <Icon name={orbDetached ? "dock" : "bot"} size="xs" />
+            <span>{orbDetached ? "召回独立圆球" : "放出独立 Bot 圆球"}</span>
+          </button>
+        </div>
+      )}
 
       {/* 多岛专属行（≥2 个岛才出现，单岛零灰显占位） */}
       {total > 1 && (

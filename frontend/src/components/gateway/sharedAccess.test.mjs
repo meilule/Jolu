@@ -48,9 +48,9 @@ test("开了共享但没有 Key 属于危险态", () => {
   assert.equal(sharingWithoutKeys(false, 0), false, "没开共享就不是危险态")
 })
 
-test("Key 原文只显示一次与 Token 上限的预扣口径都要如实标注", () => {
-  assert.match(KEY_ONCE_NOTICE, /只显示这一次/)
-  assert.match(KEY_ONCE_NOTICE, /无法再查看/)
+test("Key 持久化提示与 Token 上限的预扣口径都要如实标注", () => {
+  assert.match(KEY_ONCE_NOTICE, /加密保存/)
+  assert.match(KEY_ONCE_NOTICE, /查看或一键复制/)
   assert.match(TOKENS_LIMIT_NOTICE, /预扣/)
   assert.match(TOKENS_LIMIT_NOTICE, /回冲/)
 })

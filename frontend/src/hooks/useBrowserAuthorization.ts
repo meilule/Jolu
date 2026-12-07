@@ -12,7 +12,7 @@ export function useBrowserAuthorization(platform: string, edition: string, enabl
   const [message, setMessage] = useState<string | null>(null)
   /** 等待期间的官方授权链接：浏览器没弹出时给用户复制。授权结束即清空。 */
   const [loginUrl, setLoginUrl] = useState<string | null>(null)
-  const supported = ["workbuddy", "qoder", "trae", "claude", "codex", "gemini", "grok", "opencode", "zcode", "croli"].includes(platform)
+  const supported = ["workbuddy", "qoder", "trae", "claude", "codex", "gemini", "grok", "opencode", "zcode", "croli", "mimo", "minimax", "codearts"].includes(platform)
 
   const release = useCallback(() => {
     ++revision.current

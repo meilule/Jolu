@@ -23,6 +23,8 @@ pub(crate) enum QuotaRoute {
     /// 保存凭据的官方订阅接口
     ClaudeOauth,
     CodexOauth,
+    /// 仅支持浏览器独立授权保存的订阅连接（小米 MiMo / MiniMax Code）
+    BrowserOnly,
     /// API Key 且配了服务地址：套餐域名走 Coding Plan，否则只向该地址查 sub2api
     ApiBaseUrl,
     /// 官方 API Key：没有订阅额度（界面改看组织用量或本机统计）
@@ -52,6 +54,7 @@ pub(crate) fn route(platform: &str, kind: &str, connection_id: &str, has_base_ur
     match (platform, kind) {
         ("claude", "auth") => QuotaRoute::ClaudeOauth,
         ("codex", "auth") => QuotaRoute::CodexOauth,
+        ("mimo" | "minimax" | "codearts", "auth") => QuotaRoute::BrowserOnly,
         ("claude" | "codex", "api") => QuotaRoute::ApiKeyNoPlan,
         _ => QuotaRoute::Unsupported,
     }
@@ -68,6 +71,7 @@ pub(crate) fn local_login(platform: &str) -> Option<fn() -> QuotaState> {
         "opencode" => Some(crate::opencode::local_openai_quota),
         "ollama" => Some(crate::ollama_quota::local_quota),
         "croli" => Some(crate::croli_quota::local_quota),
+        "antigravity" => Some(crate::antigravity_quota::local_quota),
         _ => None,
     }
 }

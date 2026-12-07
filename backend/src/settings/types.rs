@@ -232,6 +232,8 @@ pub struct Settings {
     pub gateway_wiring: BTreeMap<String, String>,
     #[serde(default)]
     pub claude_long_context: String,
+    #[serde(default)]
+    pub claude_effort_level: String,
     #[serde(default = "default_default_page")]
     pub default_page: String,
     #[serde(default)]
@@ -365,6 +367,18 @@ pub struct IslandLinkage {
     pub follow_active: bool,
     #[serde(default)]
     pub agent_hooks: bool,
+    /// 允许从主胶囊拖出独立 Bot 圆球（总开关；关闭时自动召回）
+    #[serde(default = "yes")]
+    pub bot_orb_enabled: bool,
+    /// 独立 Bot 圆球交互音效（拔出、回巢、摸头与番茄钟提示音）
+    #[serde(default = "yes")]
+    pub bot_orb_sound: bool,
+    /// 独立 Bot 圆球桌宠触摸彩蛋（摸头杀、摇晕、连戳翻滚）
+    #[serde(default = "yes")]
+    pub bot_orb_touch_play: bool,
+    /// 独立 Bot 圆球靠边半隐与全屏防打扰避让
+    #[serde(default = "yes")]
+    pub bot_orb_auto_hide: bool,
 }
 
 impl Default for IslandLinkage {
@@ -388,6 +402,10 @@ impl Default for IslandLinkage {
             daily_recap: true,
             follow_active: true,
             agent_hooks: false,
+            bot_orb_enabled: true,
+            bot_orb_sound: true,
+            bot_orb_touch_play: true,
+            bot_orb_auto_hide: true,
         }
     }
 }
@@ -447,6 +465,7 @@ impl Default for Settings {
             instance_id: String::new(),
             gateway_wiring: BTreeMap::new(),
             claude_long_context: String::new(),
+            claude_effort_level: String::new(),
             default_page: default_default_page(),
             last_page: None,
             main_zoom: default_main_zoom(),

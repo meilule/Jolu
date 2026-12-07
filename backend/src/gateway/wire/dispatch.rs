@@ -25,9 +25,12 @@ fn is_retryable_status(status: StatusCode) -> bool {
     status.is_server_error() || matches!(status.as_u16(), 401 | 402 | 403 | 408 | 429)
 }
 
-/// 把请求体 model 字段改写为候选成员的模型（分组成员各有各的模型）。
+/// 把请求体 model 字段改写为候选成员的模型；已是同一字符串时零拷贝复用原字节。
 fn rewrite_body_model(body: &[u8], model: &str) -> Result<Bytes, String> {
     let mut value: Value = serde_json::from_slice(body).map_err(|error| format!("请求体不是有效 JSON：{error}"))?;
+    if value.get("model").and_then(Value::as_str) == Some(model) {
+        return Ok(Bytes::copy_from_slice(body));
+    }
     value["model"] = Value::String(model.to_string());
     Ok(Bytes::from(value.to_string()))
 }
@@ -243,6 +246,7 @@ pub(super) async fn execute_with_failover(
     for (index, (entry, upstream_model)) in plan.candidates.into_iter().enumerate() {
         let last = index + 1 == total;
         let (upstream_model, member_effort) = crate::gateway::member_effort::split(&upstream_model);
+        let upstream_model = crate::gateway::model_name::align_for_entry(&deps.db, &entry, &upstream_model);
         if let Ok(mut cell) = prepared.routed.lock() {
             let priced_model = if upstream_model.is_empty() {
                 route::split_model_id(&prepared.model)
@@ -289,14 +293,15 @@ pub(super) async fn execute_with_failover(
             continue;
         }
         let meta = linked(&plan.meta, &entry);
-        let try_body = if upstream_model.is_empty() || upstream_model == prepared.model {
+        let try_body = if upstream_model.is_empty() {
             prepared.body.clone()
         } else {
             rewrite_body_model(&prepared.body, &upstream_model).unwrap_or_else(|_| prepared.body.clone())
         };
-        let try_body = match member_effort.as_deref() {
-            Some(effort) => crate::gateway::member_effort::apply(prepared.protocol, &try_body, effort),
-            None => try_body,
+        let try_body = match (member_effort.as_deref(), prepared.inline_effort.as_deref()) {
+            (Some(effort), _) => crate::gateway::member_effort::apply(prepared.protocol, &try_body, effort),
+            (None, Some(effort)) => crate::gateway::model_name::apply_inline_effort(prepared.protocol, &try_body, effort),
+            (None, None) => try_body,
         };
         let target_model = if upstream_model.is_empty() {
             prepared.model.as_str()

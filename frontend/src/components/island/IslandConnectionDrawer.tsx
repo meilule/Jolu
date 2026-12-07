@@ -169,7 +169,7 @@ export function IslandConnectionDrawer({
                   !opt.connected && "opacity-45",
                 )}
               >
-                <PlatformLogo platform={opt.platformId} size={14} />
+                <PlatformLogo platform={opt.logoId} size={14} />
                 <span className="min-w-0 flex-1 truncate text-left text-xs font-medium text-[var(--pn-capsule-text)]">
                   {opt.title}
                 </span>

@@ -57,6 +57,9 @@ pub struct Applied {
     /// auto review 开关）。重新接线时据此判断「文件里这个值是我们写的」，不收进原值快照。
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub extra_env: std::collections::BTreeMap<String, String>,
+    /// 只对 Claude Code：写进顶层 `effortLevel` 的新会话默认思考强度；None = 未由 Jolu 写入。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort_level: Option<String>,
 }
 
 /// Claude Code 的档位自选集合。字段与 `ANTHROPIC_DEFAULT_<TIER>_MODEL` 一一对应，
@@ -391,7 +394,7 @@ mod tests {
     #[test]
     fn pending_then_wired_then_idle_round_trip() {
         let conn = db();
-        let applied = Applied { base: "http://127.0.0.1:12731".into(), token: Some("jolu-codex.abcd1234".into()), provider: None, mode: Some("provider".into()), model: None, label: None, subagent_model: None, tiers: None, extra_env: Default::default() };
+        let applied = Applied { base: "http://127.0.0.1:12731".into(), token: Some("jolu-codex.abcd1234".into()), provider: None, mode: Some("provider".into()), model: None, label: None, subagent_model: None, tiers: None, extra_env: Default::default(), effort_level: None };
         mark_pending(&conn, "codex", "instance-1", "relay", Some(r#"{"model_provider":"openai"}"#), &applied, Some("jolu-codex.abcd1234")).unwrap();
         let record = load(&conn, "codex").unwrap();
         assert_eq!(record.state, "pending");

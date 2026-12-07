@@ -371,7 +371,7 @@ export function TaskDialog({ request, onClose, onSaved, onBackToSession }: {
         </div>
       </Field>
 
-      {form.launch === "schedule" && (
+      <Collapse open={form.launch === "schedule"}>
         <div className="flex flex-col gap-3 rounded-[16px] border border-jn-line bg-jn-surface p-3.5">
           <div className={cn("grid gap-3", form.freq === "daily" ? "grid-cols-2" : "grid-cols-3")}>
             <Field label="执行频率">
@@ -396,19 +396,19 @@ export function TaskDialog({ request, onClose, onSaved, onBackToSession }: {
           </Field>
           {next && <span className="text-xs font-medium text-jn-primary-ink">下次运行：{dayTime(next, now)}（{zoneName(form.timezone)}时间）</span>}
         </div>
-      )}
+      </Collapse>
 
-      {form.launch === "quota" && (
-        form.connectionId ? (
+      <Collapse open={form.launch === "quota"}>
+        {form.connectionId ? (
           quotaLoading && !quota ? (
             <Banner tone="info">正在读取额度…</Banner>
-          ) : tip && (
+          ) : tip ? (
             <Banner tone={tip.disabled ? "danger" : "info"}>
               <span className="font-semibold">{tip.title}</span> — {tip.body}
             </Banner>
-          )
-        ) : <Banner tone="info">选择账号后读取额度：仅已适配且可读取额度的账号可选择此启动方式。</Banner>
-      )}
+          ) : null
+        ) : <Banner tone="info">选择账号后读取额度：仅已适配且可读取额度的账号可选择此启动方式。</Banner>}
+      </Collapse>
 
       {fromSession && (
         <Banner tone="info">

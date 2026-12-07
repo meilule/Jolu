@@ -2,6 +2,7 @@ import { useState, type ChangeEvent } from "react"
 import type { CustomAgentDto, CustomAgentInputDto, WiringPreviewDto } from "@/lib/gatewayApi"
 import { CUSTOM_AGENT_PRESETS, CUSTOM_EXAMPLES, type CustomAgentPreset } from "@/lib/agentPage"
 import { Icon } from "@/icons"
+import { Collapse } from "@/motion"
 import { Button, Dialog, FormField, IconButton, Input, Select, StatusPill, Switch, Tabs } from "@/ui"
 import { SelectField } from "@/components/ui/SelectField"
 import { AgentBadge } from "./AgentBadge"
@@ -182,6 +183,7 @@ export function CustomAgentDialog({ busy, onClose, onSave }: { busy: boolean; on
       onOpenChange={(open) => { if (!open && !busy) onClose() }}
       title="添加自定义工具"
       width="md"
+      placement="top"
       actions={
         <>
           <Button kind="ghost" disabled={busy} onClick={onClose}>取消</Button>
@@ -199,12 +201,14 @@ export function CustomAgentDialog({ busy, onClose, onSave }: { busy: boolean; on
           placeholder="自己填（不套用预设）"
           options={[{ value: "", label: "自己填（不套用预设）" }, ...CUSTOM_AGENT_PRESETS.map((item) => ({ value: item.id, label: item.name + (item.verified ? "" : " · 键名待核对"), hint: item.configPath }))]} />
       </FormField>
-      {preset && !preset.verified && (
-        <span className="flex items-start gap-1.5 text-[11px] text-jn-warning">
-          <Icon name="warning" size="xs" className="mt-px shrink-0" />
-          这个工具的键名是按常见格式推测的，接入前请对照它的官方文档核对；键名不对会写坏配置（Jolu 会先备份）。
-        </span>
-      )}
+      <Collapse open={Boolean(preset && !preset.verified)}>
+        {preset && !preset.verified && (
+          <span className="flex items-start gap-1.5 text-[11px] text-jn-warning">
+            <Icon name="warning" size="xs" className="mt-px shrink-0" />
+            这个工具的键名是按常见格式推测的，接入前请对照它的官方文档核对；键名不对会写坏配置（Jolu 会先备份）。
+          </span>
+        )}
+      </Collapse>
       {field("name", "名称", "例如 Crush")}
       <FormField label="配置文件格式" required>
         <Tabs style="segment" value={format} onChange={setFormat}

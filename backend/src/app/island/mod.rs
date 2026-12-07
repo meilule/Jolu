@@ -8,6 +8,7 @@ use tauri::{Emitter, Manager, PhysicalPosition, WebviewUrl, WebviewWindow, Webvi
 use crate::app::state::{Cfg, FIRST_INSTALL, FIRST_INSTALL_INTRO, ISLAND};
 use crate::{platforms, settings};
 
+pub(crate) mod bot_orb;
 pub(crate) mod clones;
 pub(crate) mod dock;
 pub(crate) mod pointer;
@@ -64,16 +65,6 @@ pub(crate) fn emit_dock_changed(app: &tauri::AppHandle, id: Option<&str>, dock: 
             dock: dock.clone(),
         },
     );
-}
-
-pub(crate) fn store_island_dock(
-    app: &tauri::AppHandle,
-    id: Option<&str>,
-    dock: dock::DockState,
-) -> settings::Settings {
-    app.state::<Cfg>().0.update(|settings| {
-        clones::set_dock(settings, id, dock);
-    })
 }
 
 /// 分身的自由态位置只在拖动结束、创建与重置时记录，不在每次移动回调里落盘。
@@ -154,6 +145,7 @@ pub(crate) fn apply_island_topmost(
     for w in &windows {
         w.set_always_on_top(on).map_err(|e| e.to_string())?;
     }
+    bot_orb::sync_topmost(app, on);
     let next = match app.state::<Cfg>().0.try_update(|s| s.always_on_top = on) {
         Ok(next) => next,
         Err(error) => {
@@ -185,7 +177,11 @@ pub(crate) fn apply_island_position(
             dock::apply_dock(&w, edge, offset);
         }
         let monitor = w.current_monitor().ok().flatten().and_then(|m| m.name().cloned());
-        store_island_dock(app, island, dock::DockState { edge: Some(edge), offset, monitor });
+        app.state::<Cfg>().0.update(|settings| {
+            // 用户主动在菜单/控制面选择贴边停靠时，同步启用贴边停靠开关
+            settings.dock_enabled = true;
+            clones::set_dock(settings, island, dock::DockState { edge: Some(edge), offset, monitor });
+        });
     } else {
         dock_undock_for(app, &w, island);
     }
@@ -434,6 +430,7 @@ pub(crate) fn set_island_visible(app: &tauri::AppHandle, visible: bool) -> Resul
             let _ = w.set_focus();
         }
     } else {
+        bot_orb::on_islands_hidden(app);
         for w in island_windows(app) {
             w.hide().map_err(|e| e.to_string())?;
         }

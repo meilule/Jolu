@@ -132,6 +132,7 @@ pub fn pool_slug_for(platform: &str, base_url: Option<&str>, fallback: Option<&s
                 ("api.deepseek.com" | "deepseek.com", _) => Some("deepseek"),
                 ("api.moonshot.cn" | "api.moonshot.ai" | "moonshot.cn", _) => Some("kimi"),
                 ("api.minimax.chat" | "api.minimaxi.com", _) => Some("minimax"),
+                (h, _) if h == "api.modelarts-maas.com" || (h.starts_with("api-") && h.ends_with(".modelarts-maas.com")) => Some("codearts"),
                 ("api.stepfun.com", _) => Some("stepfun"),
                 ("dashscope.aliyuncs.com" | "dashscope-intl.aliyuncs.com", _) => Some("qwen"),
                 ("openrouter.ai", _) => Some("openrouter"),
@@ -637,5 +638,17 @@ mod tests {
         assert_ne!(a, account_fingerprint("custom", "api", Some("sk-other")).unwrap());
         assert_eq!(account_fingerprint("custom", "api", Some("  ")), None);
         assert_eq!(account_fingerprint("custom", "api", None), None);
+    }
+
+    #[test]
+    fn pool_slug_recognizes_codearts_international_regional_endpoints() {
+        assert_eq!(
+            pool_slug_for("custom", Some("https://api-ap-southeast-1.modelarts-maas.com/v2"), None),
+            "codearts"
+        );
+        assert_eq!(
+            pool_slug_for("custom", Some("https://api.modelarts-maas.com/plan/v2"), None),
+            "codearts"
+        );
     }
 }

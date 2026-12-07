@@ -60,7 +60,23 @@ impl Account {
 
     fn daily_campaign(&self) -> Result<(String, i64), Outcome> {
         let (status, value, observed) = self.request(CAMPAIGNS, false, || Ok(()))?;
-        campaign_response(status, &value, self.edition, observed)
+        match campaign_response(status, &value, self.edition, observed) {
+            Ok(ok) => Ok(ok),
+            Err(mut outcome) => {
+                // 对齐 qoder 0.2.88–0.2.90 (#1926)：2026-11-19 起官方不再向个人免费版（personal_standard）
+                // 发放每日 100 Credits；仅在未拿到可领活动时检查套餐并给出准确说明，绝不阻断实际可领活动。
+                if outcome.state == State::Inactive
+                    && crate::qoder_desktop::is_free_plan(self.edition, &self.session.token)
+                {
+                    outcome.message = if self.edition == "cn" {
+                        "当前为 Qoder CN 免费版账号，官方自 2026-11-19 起仅向试用、付费个人套餐及会员卡发放每日 100 Credits".into()
+                    } else {
+                        "当前为 Qoder 免费版账号，官方自 2026-11-19 起仅向 Pro 试用与付费个人套餐发放每日 100 Credits".into()
+                    };
+                }
+                Err(outcome)
+            }
+        }
     }
 
     fn ensure_current(&self) -> Result<(), Outcome> {

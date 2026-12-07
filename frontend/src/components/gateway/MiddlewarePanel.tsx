@@ -206,6 +206,8 @@ export function MiddlewarePanel({ busy, addSignal = 0, run, onOpenPrivacy }: {
         onOpenChange={(open) => { if (!open && !busy) setEditing(null) }}
         preventClose={busy}
         width="md"
+        placement="top"
+        bodyClassName="min-h-[260px]"
         title={editing?.original ? `编辑规则 · ${editing.original}` : "添加规则"}
         description="保存前自动用样例请求校验；运行时出错跳过该项，命中拦截规则则拒绝请求。"
         actions={

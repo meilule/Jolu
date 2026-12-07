@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react"
 import * as Menu from "@radix-ui/react-dropdown-menu"
 import { api, isTauri, resolveIslandLinkage, type AppSettings, type DockEdgeDto } from "@/lib/api"
-import { PLATFORMS } from "@/lib/platforms"
+import { buildIslandConnectionOptions } from "@/lib/islandConnections"
 import { cn } from "@/lib/utils"
 import { useConnections } from "@/hooks/useConnections"
 import { useSettings } from "@/hooks/useSettings"
@@ -203,9 +203,9 @@ export function IslandClonesTable({ settings, ready }: { settings: AppSettings; 
 
   const connectionOptions = useMemo<SelectOption[]>(
     () =>
-      conn.connections.map((c) => ({
-        value: c.id,
-        label: `${PLATFORMS.find((p) => p.id === c.platformId)?.name ?? c.platformId} · ${c.name}`,
+      buildIslandConnectionOptions(conn.connections).map((option) => ({
+        value: option.id,
+        label: option.title,
       })),
     [conn.connections],
   )

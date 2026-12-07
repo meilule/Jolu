@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react"
 import { cn } from "@/lib/utils"
 import { mcpApi, type McpHubAgentStatusDto, type McpHubStateDto } from "@/lib/mcpApi"
-import { mcpAgentDotClass } from "@/lib/mcpManager"
+import { mcpAgentDotClass, mcpDiscoveryHint } from "@/lib/mcpManager"
 import { useToast } from "@/components/ui/Toast"
 import { Icon } from "@/icons"
 import { Button, Dialog, StatusPill } from "@/ui"
@@ -37,7 +37,8 @@ function agentStateMeta(item: McpHubAgentStatusDto, checked: boolean, hubEnabled
 /**
  * 网关汇聚接入与进程状态弹窗（M-07）：
  * - 网关未运行时提供琥珀色降级提示与一键「启动网关」；
- * - 展示全部 8 家 Agent 的汇聚开关与状态（ZCode 也可经本地回环接入）；
+ * - 展示全部已适配 Agent 的汇聚开关与状态（ZCode 也可经本地回环接入）；
+ * - 每个接入的 Agent 标出工具怎么出现：完整列表、按需发现（第三期，待确认：无画板）或自带工具搜索；
  * - 展示后台共享进程状态与探测失败重试入口；
  * - 提供「关闭并切回直连」一键回滚恢复直连配置。
  */
@@ -138,6 +139,7 @@ export function McpHubModal({
   }
 
   const offlineDegraded = hub.enabled && !hub.gateway_running
+  const nativeLabels = hub.agents.filter((a) => a.discovery === "native").map((a) => a.label)
 
   return (
     <Dialog
@@ -193,20 +195,25 @@ export function McpHubModal({
           </div>
         )}
 
-        {/* 8 Agent 汇聚接入开关矩阵 */}
+        {/* Agent 汇聚接入开关矩阵 */}
         <section className="flex flex-col gap-2.5 rounded-[18px] bg-jn-well p-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-[12.5px] font-semibold text-jn-text">
               Agent 汇聚接入（{selectedAgents.size} / {hub.agents.length}）
             </span>
             <span className="text-[11px] text-jn-text-3">
-              8 家均支持本地回环汇聚；取消勾选或存在同名 jolu-hub 时自动留在直连
+              均支持本地回环汇聚；取消勾选或存在同名 jolu-hub 时自动留在直连
             </span>
           </div>
+          <p className="text-[11px] leading-4 text-jn-text-3">
+            工具超过 {hub.on_demand_threshold} 个时，不会自己搜索工具的 Agent 只拿到 find_tools / call_tool 两个入口，按需查找后再调用
+            {nativeLabels.length > 0 ? `；${nativeLabels.join("、")} 自带工具搜索，照常拿完整列表` : ""}。
+          </p>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             {hub.agents.map((item) => {
               const checked = selectedAgents.has(item.agent)
               const meta = agentStateMeta(item, checked, hub.enabled)
+              const hint = checked ? mcpDiscoveryHint(item) : null
               return (
                 <button
                   key={item.agent}
@@ -220,8 +227,15 @@ export function McpHubModal({
                 >
                   <span className="flex min-w-0 items-center gap-2">
                     <span aria-hidden className={cn("size-2 shrink-0 rounded-full", checked ? mcpAgentDotClass(item.agent) : "bg-jn-track")} />
-                    <span className={cn("truncate text-xs", checked ? "font-semibold text-jn-text" : "font-medium text-jn-text-3")}>
-                      {item.label}
+                    <span className="flex min-w-0 flex-col">
+                      <span className={cn("truncate text-xs", checked ? "font-semibold text-jn-text" : "font-medium text-jn-text-3")}>
+                        {item.label}
+                      </span>
+                      {hint && (
+                        <span className="truncate text-[10.5px] leading-[13px] text-jn-text-3" data-mcp-discovery={item.discovery}>
+                          {hint}
+                        </span>
+                      )}
                     </span>
                   </span>
                   <span className={cn("shrink-0 text-[11px] font-medium", meta.toneClass)}>

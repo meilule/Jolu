@@ -494,8 +494,41 @@ export function PricingDialog({ open, onOpenChange, connections, fx, initialTab,
       open={open}
       onOpenChange={onOpenChange}
       width="xl"
+      panelClassName="h-[min(680px,calc(100dvh-100px))]"
       title="模型价目、预算与汇率"
       description="自定义单价、预算提醒与汇率来源实时生效；历史费用与统计口径立即同步重算。"
+      subheader={
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Tabs
+            style="segment"
+            value={tab}
+            onChange={setTab}
+            items={[
+              { key: "catalog", label: unpricedCount > 0 ? `模型价目（${unpricedCount} 待补）` : "模型价目" },
+              { key: "aliases", label: `同价映射（${catalog?.aliases.length ?? 0}）` },
+              { key: "budgets", label: "预算限额" },
+              { key: "rules", label: "规则与汇率" },
+            ]}
+          />
+          <div className="flex items-center gap-2">
+            {tab === "budgets" ? (
+              <span className="text-note text-jn-text-3">
+                当前换算：1 USD = ¥{(fxMode === "fixed" && Number(fxFixedInput) > 0 ? Number(fxFixedInput) : (fx.rate > 1 ? fx.rate : 7.2)).toFixed(2)}
+                {fxMode === "fixed" ? "（固定）" : ""}
+              </span>
+            ) : (
+              <Button kind="soft" size="sm" icon="refresh" loading={syncing} onClick={() => void syncModelsDev()}>
+                同步 models.dev
+              </Button>
+            )}
+            {tab === "catalog" && (
+              <Button kind="primary" size="sm" icon="add" onClick={() => setDraft({ ...EMPTY_DRAFT })}>
+                新增价目
+              </Button>
+            )}
+          </div>
+        </div>
+      }
       bodyClassName="gap-3.5"
       footerStart={
         <span className="text-note text-jn-text-3">
@@ -520,37 +553,6 @@ export function PricingDialog({ open, onOpenChange, connections, fx, initialTab,
         </>
       }
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <Tabs
-          style="segment"
-          value={tab}
-          onChange={setTab}
-          items={[
-            { key: "catalog", label: unpricedCount > 0 ? `模型价目（${unpricedCount} 待补）` : "模型价目" },
-            { key: "aliases", label: `同价映射（${catalog?.aliases.length ?? 0}）` },
-            { key: "budgets", label: "预算限额" },
-            { key: "rules", label: "规则与汇率" },
-          ]}
-        />
-        <div className="flex items-center gap-2">
-          {tab === "budgets" ? (
-            <span className="text-note text-jn-text-3">
-              当前换算：1 USD = ¥{(fxMode === "fixed" && Number(fxFixedInput) > 0 ? Number(fxFixedInput) : (fx.rate > 1 ? fx.rate : 7.2)).toFixed(2)}
-              {fxMode === "fixed" ? "（固定）" : ""}
-            </span>
-          ) : (
-            <Button kind="soft" size="sm" icon="refresh" loading={syncing} onClick={() => void syncModelsDev()}>
-              同步 models.dev
-            </Button>
-          )}
-          {tab === "catalog" && (
-            <Button kind="primary" size="sm" icon="add" onClick={() => setDraft({ ...EMPTY_DRAFT })}>
-              新增价目
-            </Button>
-          )}
-        </div>
-      </div>
-
       {tab === "catalog" && (
         <>
           {draft && (

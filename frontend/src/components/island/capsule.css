@@ -43,37 +43,16 @@
   inset: 0;
   overflow: visible;
   pointer-events: none;
-  /* 自由收缩态两层硬件阴影：紧贴短影定形 + 大半径柔影定高度 */
-  filter:
-    drop-shadow(0 2px 5px rgba(0, 0, 0, 0.45))
-    drop-shadow(0 10px 26px rgba(0, 0, 0, 0.32));
-  transition: filter 260ms ease;
+  /* 收缩态（自由与贴边）均保持干净无外围暗影，避免浅色壁纸上发灰与窗边阴影裁切 */
+  filter: none;
+  transition: filter 220ms ease;
 }
 .cap-stage-root[data-open="true"] .cap-contour-svg {
-  filter:
-    drop-shadow(0 4px 10px rgba(0, 0, 0, 0.5))
-    drop-shadow(0 18px 42px rgba(0, 0, 0, 0.38));
+  filter: drop-shadow(0 6px 18px rgba(0, 0, 0, 0.22));
 }
-/* 贴边长出来：投影指向离开屏幕边的方向，贴边侧不溢出阴影 */
-.cap-stage-root[data-dock-edge="top"] .cap-contour-svg {
-  filter:
-    drop-shadow(0 3px 6px rgba(0, 0, 0, 0.42))
-    drop-shadow(0 12px 26px rgba(0, 0, 0, 0.28));
-}
-.cap-stage-root[data-dock-edge="bottom"] .cap-contour-svg {
-  filter:
-    drop-shadow(0 -3px 6px rgba(0, 0, 0, 0.42))
-    drop-shadow(0 -12px 26px rgba(0, 0, 0, 0.28));
-}
-.cap-stage-root[data-dock-edge="left"] .cap-contour-svg {
-  filter:
-    drop-shadow(3px 0 6px rgba(0, 0, 0, 0.42))
-    drop-shadow(12px 0 26px rgba(0, 0, 0, 0.28));
-}
-.cap-stage-root[data-dock-edge="right"] .cap-contour-svg {
-  filter:
-    drop-shadow(-3px 0 6px rgba(0, 0, 0, 0.42))
-    drop-shadow(-12px 0 26px rgba(0, 0, 0, 0.28));
+/* 贴边收起与展开：贴边态不投影，紧贴屏幕边缘长出来 */
+.cap-stage-root[data-docked="true"]:not([data-open="true"]) .cap-contour-svg {
+  filter: none;
 }
 
 .cap-content-box {
@@ -126,7 +105,11 @@
   white-space: nowrap;
   opacity: 1;
   filter: blur(0);
-  transition: opacity 150ms ease 50ms, filter 180ms ease 50ms;
+  transition: opacity 150ms ease 50ms, filter 180ms ease 50ms, padding 220ms var(--cap-spring);
+}
+/* 独立 Bot 脱离且未靠近时，收起左侧空槽并切为对称 14px 内边距，胶囊动态缩窄不留空洞 */
+.cap-cl[data-orb-compact="true"] {
+  padding: 0 14px;
 }
 .cap-stage-root[data-open="true"] .cap-cl {
   opacity: 0;
@@ -1276,7 +1259,7 @@ button.cap-bento-card.pin {
   color: var(--pn-capsule-text-3);
 }
 
-/* 图二风经典灵动岛深色硬件卡片（UsageIsland） */
+/* 图二风经典灵动岛深色硬件卡片（UsageIsland；外阴影收进 14px 窗口留白内，避免贴边探出时被裁切） */
 .cls-shell {
   background: #121715;
   color: var(--pn-capsule-text);
@@ -1284,8 +1267,8 @@ button.cap-bento-card.pin {
   border-radius: 22px;
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.1),
-    0 4px 12px rgba(0, 0, 0, 0.44),
-    0 14px 32px rgba(0, 0, 0, 0.34);
+    0 1px 2px rgba(0, 0, 0, 0.22),
+    0 2px 6px rgba(0, 0, 0, 0.18);
 }
 .cls-shell .text-text-primary { color: var(--pn-capsule-text); }
 .cls-shell .text-text-secondary { color: var(--pn-capsule-text-2); }
@@ -1325,5 +1308,11 @@ html.reduce-motion .cap-ctrl-panel { animation: none; }
 @media (prefers-reduced-motion: reduce) {
   .cap-drawer,
   .cap-ctrl-panel { animation: none; }
+}
+
+/* 演示舞台胶囊内多工具叠放圆形徽章（避免在主窗口 TSX 中写硬编码色值） */
+.demo-tool-badge {
+  background: #242b27;
+  box-shadow: 0 0 0 2px #151917, inset 0 1px 0 rgba(255, 255, 255, 0.12);
 }
 

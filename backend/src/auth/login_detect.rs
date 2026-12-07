@@ -26,12 +26,24 @@ pub fn detect(platform: &str) -> LoginDetection {
         "codex" => detect_codex(),
         "ollama" => crate::ollama_quota::detect(),
         "croli" => crate::croli_quota::detect(),
+        "mimo" => LoginDetection {
+            message: Some("小米 MiMo 订阅账号请直接点击「浏览器授权」，使用小米账号扫码或密码登录。".into()),
+            ..Default::default()
+        },
+        "minimax" => LoginDetection {
+            message: Some("MiniMax Code 订阅账号请直接点击「浏览器授权」，在浏览器确认设备码登录（含每日签到）。".into()),
+            ..Default::default()
+        },
+        "codearts" => crate::auth::browser::codearts_local::detect(None),
         other if crate::platforms::native(other) => detect_native(other),
         _ => LoginDetection { message: Some("该平台暂不支持订阅连接".into()), ..Default::default() },
     }
 }
 
 pub(crate) fn detect_for_edition(platform: &str, edition: Option<&str>) -> LoginDetection {
+    if platform == "codearts" {
+        return crate::auth::browser::codearts_local::detect(edition);
+    }
     if !matches!(platform,"qoder"|"workbuddy"|"trae") { return detect(platform); }
     match native_accounts_for(platform,edition) {
         Ok(accounts) => LoginDetection {found:true, account:if accounts.len()==1 {accounts[0].account.clone()} else {None}, sources:accounts.into_iter().map(|a|a.name.to_string()).collect(),..Default::default()},

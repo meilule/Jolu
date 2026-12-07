@@ -89,6 +89,9 @@ test-results/
 # 第三方源码参考副本，不参与构建
 /docs/reference/cc-switch/
 
+# 宣传片工程仅在本地保留，不纳入仓库跟踪
+/scripts/promo-video/
+
 # Python 验收脚本生成的字节码与工具缓存
 __pycache__/
 *.pyc

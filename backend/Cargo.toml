@@ -1,6 +1,7 @@
 [package]
 name = "jolu"
 version = "0.1.0"
+license = "MIT"
 description = "Jolu — Windows 桌面 AI 编程工具管理器"
 authors = ["ning"]
 edition = "2021"

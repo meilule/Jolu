@@ -48,7 +48,7 @@ pub(crate) fn dropped_tools_note(
             }
             _ => false,
         },
-        _ => matches!(entry.platform.as_str(), "gemini" | "workbuddy" | "qoder" | "trae" | "croli")
+        _ => matches!(entry.platform.as_str(), "gemini" | "workbuddy" | "qoder" | "trae" | "croli" | "mimo")
             && protocol != CallerProtocol::Chat,
     };
     if !converts_to_chat {
@@ -66,7 +66,11 @@ pub(crate) fn dropped_tools_note(
 /// 将任意调用方协议请求体转换为 OpenAI Chat Completions 请求体（API 直连与 Chat-only 订阅共用）。
 pub(crate) fn to_chat_body(protocol: CallerProtocol, body: &Bytes, prefix_err: bool) -> Result<Bytes, Response> {
     match protocol {
-        CallerProtocol::Chat => Ok(body.clone()),
+        CallerProtocol::Chat => Ok(
+            crate::gateway::chat_compat::sanitize_bytes(None, body)
+                .map(Bytes::from)
+                .unwrap_or_else(|| body.clone()),
+        ),
         CallerProtocol::Anthropic => crate::gateway::translate::anthropic_request(body).map_err(|reason| {
             let msg = if prefix_err {
                 format!("Anthropic 请求转 Chat 失败：{reason}")

@@ -167,6 +167,7 @@ fn enroll_native_local_oauth(
         "gemini" => ("monitor:native:gemini:cli", "Gemini CLI", "Google 登录", None),
         "opencode" => ("monitor:native:opencode:openai", "OpenCode · OpenAI", "OpenAI 订阅", Some("openai")),
         "grok" => ("monitor:native:grok:cli", "Grok CLI", "本机登录", None),
+        "antigravity" => ("monitor:native:antigravity:cli", "Antigravity", "Google 登录", None),
         other => return Err(format!("{other} 的本地登录请前往供应商页添加")),
     };
     let display = local
@@ -267,6 +268,7 @@ pub(crate) fn enroll_from_locals(
                 context_1m: None,
                 protocol: None,
                 slug_base: None,
+                edition: None,
             }],
             None,
         )?;
@@ -343,6 +345,7 @@ pub(crate) fn enroll_from_locals(
         context_1m: None,
         protocol: plan.protocol,
         slug_base: Some(plan.slug_base),
+        edition: None,
     };
 
     let tx = conn.transaction().map_err(|e| e.to_string())?;

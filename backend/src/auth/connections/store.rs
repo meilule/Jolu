@@ -59,11 +59,12 @@ pub struct Creds {
     pub secret: Option<String>,
     pub base_url: Option<String>,
     pub model: Option<String>,
+    pub quota_extras: Option<String>,
 }
 
 pub fn creds_of(conn: &Sql, id: &str) -> rusqlite::Result<Option<Creds>> {
     conn.query_row(
-        "SELECT name, platform, kind, secret, base_url, status, model FROM connections WHERE id = ?1",
+        "SELECT name, platform, kind, secret, base_url, status, model, quota_extras FROM connections WHERE id = ?1",
         params![id],
         |r| {
             let platform: String = r.get(1)?;
@@ -77,6 +78,7 @@ pub fn creds_of(conn: &Sql, id: &str) -> rusqlite::Result<Option<Creds>> {
                 secret: r.get(3)?,
                 base_url,
                 model: r.get(6)?,
+                quota_extras: r.get(7)?,
             })
         },
     )

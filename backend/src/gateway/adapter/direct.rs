@@ -74,14 +74,17 @@ pub(crate) async fn forward(
 ) -> Response {
     let base = entry.base_url.as_deref().unwrap_or_default().trim_end_matches('/');
     let secret = entry.secret.as_deref().unwrap_or_default();
-    let effective_path = if base.ends_with("/v1") && path_and_query.starts_with("/v1/") {
-        &path_and_query[3..]
-    } else {
-        path_and_query
-    };
+    let effective_path = crate::connections::strip_redundant_v1(base, &entry.protocol, path_and_query);
     let url = format!("{base}{effective_path}");
 
     let mut rewritten = rewrite_model(&body, &upstream_model).unwrap_or_else(|| body.to_vec());
+    if entry.protocol == "openai"
+        && crate::gateway::chat_compat::is_chat_completions_path(effective_path)
+    {
+        if let Some(cleaned) = crate::gateway::chat_compat::sanitize_bytes(Some(base), &rewritten) {
+            rewritten = cleaned;
+        }
+    }
     let mut headers = build_upstream_headers(caller_headers, &entry.protocol, secret);
     if entry.platform == "croli" || crate::croli_quota::is_croli_gateway_base(base) {
         rewritten = super::croli::ensure_stream_usage(&rewritten).to_vec();
@@ -346,5 +349,80 @@ mod tests {
         assert!(!request.contains("jolu-claude-code"), "调用方令牌不能漏给上游：{request}");
         assert!(request.contains("\"model\":\"kimi-k2\""), "模型名必须已改写：{request}");
         assert!(request.contains("anthropic-beta"), "{request}");
+    }
+
+    /// 端到端：豆包 / 火山方舟（/api/coding/v3）等非 /v1 版本化 OpenAI 端点转发时不得多拼 /v1。
+    #[tokio::test]
+    async fn direct_forward_strips_redundant_v1_for_versioned_openai_bases() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let upstream = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut raw = Vec::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                let n = socket.read(&mut chunk).await.unwrap();
+                if n == 0 { break; }
+                raw.extend_from_slice(&chunk[..n]);
+                let text = String::from_utf8_lossy(&raw);
+                let Some(split) = text.find("\r\n\r\n") else { continue };
+                let head = &text[..split];
+                let length = head
+                    .lines()
+                    .find_map(|l| l.split_once(':'))
+                    .filter(|(k, _)| k.trim().eq_ignore_ascii_case("content-length"))
+                    .and_then(|(_, v)| v.trim().parse::<usize>().ok())
+                    .unwrap_or(0);
+                if raw.len() >= split + 4 + length { break; }
+            }
+            let request = String::from_utf8_lossy(&raw).to_lowercase();
+            let response = r#"{"id":"chatcmpl_ark","choices":[{"message":{"role":"assistant","content":"ok"}}]}"#;
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                response.len()
+            );
+            socket.write_all(head.as_bytes()).await.unwrap();
+            socket.write_all(response.as_bytes()).await.unwrap();
+            socket.flush().await.unwrap();
+            request
+        });
+
+        let deps = crate::proxy::test_support::bare_deps();
+        let entry = PoolEntry {
+            connection_id: "c-ark".into(),
+            slug: "volcengine".into(),
+            name: "豆包（火山方舟）".into(),
+            platform: "custom".into(),
+            kind: "api".into(),
+            protocol: "openai".into(),
+            base_url: Some(format!("http://{addr}/api/coding/v3")),
+            secret: Some("ark-key-123".into()),
+            account_fp: Some("fp-ark".into()),
+            model: None,
+            status: "connected".into(),
+            unredacted: false,
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert("content-type", "application/json".parse().unwrap());
+        let body = axum::body::Bytes::from(
+            r#"{"model":"volcengine/doubao-seed-2.1-pro","messages":[{"role":"user","content":"hi"}]}"#,
+        );
+
+        let response = forward(
+            deps,
+            &entry,
+            "doubao-seed-2.1-pro".into(),
+            axum::http::Method::POST,
+            "/v1/chat/completions",
+            &headers,
+            body,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let request = upstream.await.unwrap();
+        assert!(request.starts_with("post /api/coding/v3/chat/completions "), "非 /v1 版本化路径不得拼出 /v3/v1：{request}");
+        assert!(request.contains("authorization: bearer ark-key-123"), "{request}");
+        assert!(request.contains("\"model\":\"doubao-seed-2.1-pro\""), "{request}");
     }
 }

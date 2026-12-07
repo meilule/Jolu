@@ -321,7 +321,9 @@ fn parse_external_entry(
 
     let http_url = obj.get("httpUrl").and_then(Value::as_str).map(normalize_opencode_refs);
     let plain_url = obj.get("url").and_then(Value::as_str).map(normalize_opencode_refs);
-    let url = http_url.clone().or(plain_url).unwrap_or_default();
+    // Antigravity 写 serverUrl（url 它也认）
+    let server_url = obj.get("serverUrl").and_then(Value::as_str).map(normalize_opencode_refs);
+    let url = http_url.clone().or(server_url).or(plain_url).unwrap_or_default();
 
     let raw_type = obj
         .get("type")
@@ -333,7 +335,9 @@ fn parse_external_entry(
     let transport = if !command.is_empty() {
         McpTransport::Stdio
     } else if !url.is_empty() {
-        if raw_type == "sse" || (agent == "gemini" && http_url.is_none()) {
+        // Gemini CLI 与 Qwen Code：httpUrl 是 Streamable HTTP，只写 url 的是 SSE（除非标了 type: http）
+        let gemini_style = matches!(agent, "gemini" | "qwen");
+        if raw_type == "sse" || (gemini_style && http_url.is_none() && raw_type != "http") {
             McpTransport::Sse
         } else {
             McpTransport::Http
@@ -370,7 +374,12 @@ fn parse_external_entry(
 
     let mut header_refs = BTreeMap::new();
     let mut plaintext_header_keys = Vec::new();
-    if let Some(var) = obj.get("bearer_token_env_var").and_then(Value::as_str) {
+    // Codex 的 bearer_token_env_var 与 Kimi Code 的 bearerTokenEnvVar 都是「从这个变量取 Bearer 令牌」
+    let bearer_var = obj
+        .get("bearer_token_env_var")
+        .or_else(|| obj.get("bearerTokenEnvVar"))
+        .and_then(Value::as_str);
+    if let Some(var) = bearer_var {
         header_refs.insert("Authorization".into(), format!("Bearer ${{{var}}}"));
     }
     if let Some(map) = obj.get("env_http_headers").and_then(Value::as_object) {

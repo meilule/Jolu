@@ -13,6 +13,10 @@ pub const MCP_AGENTS: &[&str] = &[
     "qoder",
     "qoder-cn",
     "workbuddy",
+    "qwen",
+    "kimi",
+    "pi",
+    "antigravity",
 ];
 
 pub const MCP_HUB_ENTRY_NAME: &str = "jolu-hub";
@@ -134,6 +138,11 @@ pub struct McpAgentMeta {
     pub supports_direct_tool_disable: bool,
     pub note: Option<String>,
     pub project_approval_note: Option<String>,
+    /// 有没有项目级 MCP 文件；没有时 `project_note` 说明原因
+    pub supports_project: bool,
+    pub project_note: Option<String>,
+    /// Agent 自己会按需搜索 MCP 工具：汇聚时始终给完整列表，不走 find_tools / call_tool
+    pub native_tool_search: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -181,6 +190,10 @@ pub struct McpHubAgentStatus {
     pub state: String,
     pub detail: Option<String>,
     pub path: String,
+    /// 全局汇聚给这个 Agent 的工具数（按已知工具清单估算，已去掉屏蔽项）
+    pub tool_count: usize,
+    /// all = 完整列表；on_demand = 只给 find_tools / call_tool；native = Agent 自己搜索
+    pub discovery: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -204,6 +217,8 @@ pub struct McpHubState {
     pub hub_url_template: String,
     pub connected_agents: usize,
     pub running_processes: usize,
+    /// 工具数超过这个值时，不会自己搜索工具的 Agent 改用按需发现
+    pub on_demand_threshold: usize,
     pub agents: Vec<McpHubAgentStatus>,
     pub processes: Vec<McpProcessStatus>,
 }

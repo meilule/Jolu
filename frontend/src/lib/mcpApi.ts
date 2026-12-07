@@ -49,7 +49,15 @@ export interface McpAgentMetaDto {
   supports_direct_tool_disable: boolean
   note: string | null
   project_approval_note: string | null
+  /** 有没有项目级 MCP 文件；没有时 project_note 说明原因 */
+  supports_project: boolean
+  project_note: string | null
+  /** Agent 自己会按需搜索 MCP 工具，汇聚时始终拿完整列表 */
+  native_tool_search: boolean
 }
+
+/** 汇聚给 Agent 的工具怎么出现：完整列表 / 只给 find_tools + call_tool / Agent 自己搜索 */
+export type McpDiscoveryMode = "all" | "on_demand" | "native"
 
 export interface McpTargetViewDto {
   agent: string
@@ -116,6 +124,9 @@ export interface McpHubAgentStatusDto {
   state: "connected" | "gateway_offline" | "foreign_conflict" | "direct_only" | "needs_approval" | "pending" | "disabled" | "error"
   detail: string | null
   path: string
+  /** 全局汇聚给它的工具数（按已知工具清单估算，已去掉屏蔽项） */
+  tool_count: number
+  discovery: McpDiscoveryMode
 }
 
 export interface McpProcessStatusDto {
@@ -137,6 +148,8 @@ export interface McpHubStateDto {
   hub_url_template: string
   connected_agents: number
   running_processes: number
+  /** 工具数超过它时，不会自己搜索工具的 Agent 改用按需发现 */
+  on_demand_threshold: number
   agents: McpHubAgentStatusDto[]
   processes: McpProcessStatusDto[]
 }

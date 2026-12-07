@@ -21,9 +21,9 @@ use crate::gateway::route::PoolEntry;
 use crate::gateway::wire::CallerProtocol;
 use crate::proxy::ProxyDeps;
 
-const OAUTH_TOKEN_URL: &str = "https://auth.openai.com/oauth/token";
+pub(crate) const OAUTH_TOKEN_URL: &str = "https://auth.openai.com/oauth/token";
 /// Codex CLI（codex-rs）公开源码中的固定 client_id；设备流与刷新共用。
-const CODEX_CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
+pub(crate) const CODEX_CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
 const BACKEND_RESPONSES_URL: &str = "https://chatgpt.com/backend-api/codex/responses";
 const BACKEND_MODELS_URL: &str = "https://chatgpt.com/backend-api/codex/models";
 /// 上游按 `client_version` 决定是否下发新模型；未检测到本机更高版本时用此兜底。

@@ -40,8 +40,8 @@ pub use requests::{
     RequestRecord, ScanCheckpoint, ScanStamp, LOCAL_SESSION_SOURCE,
 };
 pub(crate) use requests::{
-    insert_gateway_record_with_timing, insert_scanned_records, set_cache_write_1h,
-    set_request_duration_if_missing, stamp_active_config_attribution,
+    insert_gateway_record_with_timing, insert_gateway_usage, insert_scanned_records, set_cache_write_1h,
+    set_request_duration_if_missing, stamp_active_config_attribution, supersede_gateway_row, GatewayUsageExtra,
 };
 #[cfg(test)]
 pub use requests::{

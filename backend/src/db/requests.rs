@@ -463,6 +463,74 @@ pub(crate) fn insert_gateway_record_with_timing(
     tx.commit()
 }
 
+/// 网关订阅用量行的附加事实：账号、计时、输入口径与实际模型。
+pub(crate) struct GatewayUsageExtra<'a> {
+    pub connection_id: &'a str,
+    pub duration_ms: i64,
+    pub first_token_ms: Option<i64>,
+    /// `includes_cache` / `excludes_cache`；网关计量的输入已含缓存读写
+    pub input_semantics: &'a str,
+    pub upstream_model: Option<&'a str>,
+    pub served_model: Option<&'a str>,
+}
+
+/// 网关订阅调用的用量行（计量器读出的数字 + 输入口径 + 实际模型），绑定所选账号。
+pub(crate) fn insert_gateway_usage(
+    conn: &mut Connection,
+    record: &RequestRecord,
+    extra: &GatewayUsageExtra<'_>,
+) -> rusqlite::Result<()> {
+    let tx = conn.transaction()?;
+    insert_records_into(&tx, std::slice::from_ref(record))?;
+    tx.execute(
+        "UPDATE requests SET connection_id=?3, duration_ms=?4, first_token_ms=COALESCE(?5, first_token_ms), status_code=200,
+                input_semantics=?6, upstream_model=COALESCE(?7, upstream_model), served_model=COALESCE(?8, served_model)
+          WHERE source=?1 AND dedup_key=?2",
+        params![
+            record.source,
+            record.dedup_key,
+            extra.connection_id,
+            extra.duration_ms,
+            extra.first_token_ms,
+            extra.input_semantics,
+            extra.upstream_model,
+            extra.served_model,
+        ],
+    )?;
+    tx.commit()
+}
+
+/// 本机日志已记下同一调用（按调用方消息 ID）时，删掉网关先记的临时行。
+/// 返回 true 表示已处理完（替换成功或网关行已不在），false 表示本机行还没入库。
+pub(crate) fn supersede_gateway_row(
+    conn: &Connection,
+    gateway_source: &str,
+    caller_key: &str,
+    gateway_key: &str,
+) -> rusqlite::Result<bool> {
+    let local: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM requests WHERE dedup_key = ?1 AND source <> ?2)",
+        params![caller_key, gateway_source],
+        |r| r.get(0),
+    )?;
+    if !local {
+        return Ok(false);
+    }
+    let id: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM requests WHERE source = ?1 AND dedup_key = ?2",
+            params![gateway_source, gateway_key],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(id) = id {
+        conn.execute("DELETE FROM usage_events WHERE request_id = ?1", [id])?;
+        conn.execute("DELETE FROM request_metrics WHERE request_id = ?1", [id])?;
+        conn.execute("DELETE FROM requests WHERE id = ?1", [id])?;
+    }
+    Ok(true)
+}
+
 /// 单个日志文件的一次扫描提交。请求、标题、生命周期与字节偏移必须同事务成功，
 /// 否则回滚全部内容，下次从原偏移重读，避免“偏移已前进但记录未入库”。
 #[cfg(test)]

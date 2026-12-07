@@ -242,6 +242,7 @@ mod tests {
             crate::coding_plan::PlanProvider::ZhipuCn => "zhipu_cn",
             crate::coding_plan::PlanProvider::ZhipuEn => "zhipu_en",
             crate::coding_plan::PlanProvider::Kimi => "kimi",
+            crate::coding_plan::PlanProvider::KimiEn => "kimi_en",
             crate::coding_plan::PlanProvider::MiniMaxCn => "minimax_cn",
             crate::coding_plan::PlanProvider::MiniMaxEn => "minimax_en",
             crate::coding_plan::PlanProvider::ZenMux => "zenmux",
@@ -249,6 +250,11 @@ mod tests {
             crate::coding_plan::PlanProvider::OllamaCloud => "ollama_cloud",
             crate::coding_plan::PlanProvider::MimoTokenPlan => "mimo_token_plan",
             crate::coding_plan::PlanProvider::Volcengine => "volcengine",
+            crate::coding_plan::PlanProvider::TencentPlan => "tencent_plan",
+            crate::coding_plan::PlanProvider::QianfanPlan => "qianfan_plan",
+            crate::coding_plan::PlanProvider::HuaweiPlan => "huawei_plan",
+            crate::coding_plan::PlanProvider::AlibabaPlan => "alibaba_plan",
+            crate::coding_plan::PlanProvider::StepFunPlan => "stepfun_plan",
         };
         println!("Claude coding plan: provider_class={provider}");
         let state = crate::coding_plan::coding_plan_quota(&base, &key);

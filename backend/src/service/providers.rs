@@ -52,6 +52,7 @@ pub fn prepare(input: ApiKeyInput) -> Result<crate::connections::NewConnection, 
         context_1m: None,
         protocol: input.protocol,
         slug_base: None,
+        edition: None,
     })
 }
 

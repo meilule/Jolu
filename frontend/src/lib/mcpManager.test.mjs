@@ -6,6 +6,8 @@ import {
   formatArgsInput,
   hasEnvRef,
   looksLikePlaintextSecret,
+  mcpAgentLabel,
+  mcpDiscoveryHint,
   mcpRowStatus,
   mcpScopeSummary,
   mcpStats,
@@ -159,6 +161,15 @@ test("明文密钥与环境变量引用校验一致", () => {
   assert.equal(looksLikePlaintextSecret("NODE_ENV", "production"), false)
   assert.equal(suggestEnvVarName("Authorization"), "MCP_API_KEY")
   assert.equal(suggestEnvVarName("github-token"), "GITHUB_TOKEN")
+})
+
+test("汇聚弹窗标出每个 Agent 的工具出现方式", () => {
+  assert.equal(mcpDiscoveryHint({ discovery: "native", tool_count: 18 }), "自带工具搜索")
+  assert.equal(mcpDiscoveryHint({ discovery: "on_demand", tool_count: 18 }), "18 个工具 · 按需发现")
+  assert.equal(mcpDiscoveryHint({ discovery: "all", tool_count: 4 }), "4 个工具")
+  assert.equal(mcpDiscoveryHint({ discovery: "all", tool_count: 0 }), null)
+  assert.equal(mcpAgentLabel("antigravity"), "Antigravity")
+  assert.equal(mcpAgentLabel("kimi"), "Kimi Code")
 })
 
 test("命令行参数解析与格式化支持含空格引号", () => {

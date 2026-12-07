@@ -187,7 +187,7 @@ async function capturePanel(name) {
   }
 }
 
-async function captureIsland(name, style, expanded, dark) {
+async function captureIsland(name, style, expanded, dark, extra = null) {
   if (!want(name)) return
   await setTheme(dark)
   const styleLabel = style === "classic" ? "经典" : "胶囊"
@@ -205,6 +205,16 @@ async function captureIsland(name, style, expanded, dark) {
     })()`)
     if (!toggled) throw new Error(`展开灵动岛失败：${name}`)
     await sleep(1000)
+  }
+
+  if (extra === "controls") {
+    const ok = await clickNode(`() => document.querySelector('${targetSel} [aria-label="窗口控制"]')`)
+    if (!ok) throw new Error(`打开内置窗口控制面失败：${name}`)
+    await sleep(600)
+  } else if (extra === "connections") {
+    const ok = await clickNode(`() => document.querySelector('${targetSel} [aria-label="切换显示连接"]')`)
+    if (!ok) throw new Error(`打开内嵌连接抽屉失败：${name}`)
+    await sleep(600)
   }
 
   await evalJs(`document.documentElement.setAttribute("data-capture-transparent", "1")`)
@@ -241,6 +251,13 @@ async function captureIsland(name, style, expanded, dark) {
     await captureClip(name, rect, { transparent: true })
   } finally {
     await evalJs(`document.documentElement.removeAttribute("data-capture-transparent")`)
+    if (extra === "controls") {
+      await clickText("返回看板", targetSel)
+      await sleep(400)
+    } else if (extra === "connections") {
+      await clickNode(`() => document.querySelector('${targetSel} [aria-label="切换显示连接"]')`)
+      await sleep(400)
+    }
     if (expanded) {
       await evalJs(`(() => {
         const target = document.querySelector(${JSON.stringify(targetSel)});
@@ -283,6 +300,14 @@ try {
 
   await navPanel("灵动岛")
   await capturePanel("panel-island")
+  if (want("panel-island-studio")) {
+    const ok = await clickText("进入胶囊设置", "[data-panel-opening]")
+    if (!ok) throw new Error("找不到「进入胶囊设置」入口")
+    await sleep(900)
+    await capturePanel("panel-island-studio")
+    await clickNode(`() => [...document.querySelectorAll('[data-panel-opening] button')].find((b) => b.textContent.includes("返回灵动岛") || b.textContent.trim() === "返回") ?? null`)
+    await sleep(500)
+  }
 
   await navPanel("供应商")
   await capturePanel("panel-providers")
@@ -383,14 +408,17 @@ try {
     }
   }
 
-  // ── 3. 灵动岛（经典 / 胶囊 × 收缩 / 展开 × 浅色 / 深色） ──
+  // ── 3. 灵动岛（经典 / 胶囊 × 收缩 / 展开 × 浅色 / 深色 + 内置窗口控制面与内嵌连接抽屉） ──
   if ([
     "island-collapsed", "island-collapsed-dark", "island-expanded", "island-expanded-dark",
+    "island-control-panel", "island-connection-drawer",
     "island-capsule", "island-capsule-dark", "island-capsule-expanded", "island-capsule-expanded-dark",
   ].some(want)) {
     await setMode("灵动岛")
     await captureIsland("island-collapsed", "classic", false, false)
     await captureIsland("island-expanded", "classic", true, false)
+    await captureIsland("island-control-panel", "classic", true, false, "controls")
+    await captureIsland("island-connection-drawer", "classic", true, false, "connections")
     await captureIsland("island-collapsed-dark", "classic", false, true)
     await captureIsland("island-expanded-dark", "classic", true, true)
 

@@ -229,17 +229,27 @@ async fn forward_inner(
             "Trae 使用 Chat 协议；Messages 由网关转换，暂不支持 Responses",
         );
     }
-    let value: Value = match serde_json::from_slice(&body) {
+    let mut value: Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
         Err(_) => return error_response(StatusCode::BAD_REQUEST, "Trae 请求不是有效 JSON"),
     };
-    let prefix = format!("{}/", entry.slug);
-    let Some(model) = value["model"]
-        .as_str()
-        .and_then(|s| s.strip_prefix(&prefix))
-        .map(str::to_owned)
-    else {
-        return error_response(StatusCode::BAD_REQUEST, "Trae 模型来源无效");
+    let mut body = body;
+    let model = match value["model"].as_str() {
+        Some(raw) => match super::trae_chat::extract_trae_model(raw, &entry.slug) {
+            Some(m) => m.to_owned(),
+            None => {
+                let stripped = crate::gateway::model_name::strip_source_prefix(raw, entry, &deps.db);
+                if stripped != raw.trim() && !stripped.is_empty() && !stripped.contains('/') {
+                    let m = stripped.to_owned();
+                    value["model"] = json!(m);
+                    body = Bytes::from(value.to_string());
+                    m
+                } else {
+                    return error_response(StatusCode::BAD_REQUEST, "Trae 模型来源无效");
+                }
+            }
+        },
+        None => return error_response(StatusCode::BAD_REQUEST, "Trae 模型来源无效"),
     };
     let streaming = value["stream"].as_bool().unwrap_or(false);
     if let Err(e) = super::trae_models::prepare_route(&deps, entry, &model, test_base).await {

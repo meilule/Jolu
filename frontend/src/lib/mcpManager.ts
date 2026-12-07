@@ -1,4 +1,4 @@
-import type { McpServerViewDto, McpTransport } from "./mcpApi"
+import type { McpHubAgentStatusDto, McpServerViewDto, McpTransport } from "./mcpApi"
 
 export interface McpFilters {
   scope: string
@@ -31,6 +31,10 @@ const AGENT_LABELS: Record<string, string> = {
   qoder: "Qoder",
   "qoder-cn": "Qoder CN",
   workbuddy: "WorkBuddy",
+  qwen: "Qwen Code",
+  kimi: "Kimi Code",
+  pi: "Pi",
+  antigravity: "Antigravity",
 }
 
 const AGENT_SHORT_LABELS: Record<string, string> = {
@@ -42,6 +46,10 @@ const AGENT_SHORT_LABELS: Record<string, string> = {
   qoder: "Qoder",
   "qoder-cn": "Qoder CN",
   workbuddy: "WorkBuddy",
+  qwen: "Qwen",
+  kimi: "Kimi",
+  pi: "Pi",
+  antigravity: "Antigravity",
 }
 
 const AGENT_DOT_TONE: Record<string, string> = {
@@ -53,6 +61,10 @@ const AGENT_DOT_TONE: Record<string, string> = {
   qoder: "bg-jn-viz-2",
   "qoder-cn": "bg-jn-viz-3",
   workbuddy: "bg-jn-viz-4",
+  qwen: "bg-jn-logo-qwen",
+  kimi: "bg-jn-inverse",
+  pi: "bg-jn-text-2",
+  antigravity: "bg-jn-viz-1",
 }
 
 export function mcpAgentLabel(id: string): string {
@@ -65,6 +77,18 @@ export function mcpAgentShortLabel(id: string): string {
 
 export function mcpAgentDotClass(id: string): string {
   return AGENT_DOT_TONE[id] ?? "bg-jn-text-3"
+}
+
+/**
+ * 汇聚弹窗里每个 Agent 的工具出现方式（第三期按需发现）。
+ * 只在已接入汇聚时给出；工具数是按已知工具清单的估算。
+ */
+export function mcpDiscoveryHint(
+  item: Pick<McpHubAgentStatusDto, "discovery" | "tool_count">,
+): string | null {
+  if (item.discovery === "native") return "自带工具搜索"
+  if (item.discovery === "on_demand") return `${item.tool_count} 个工具 · 按需发现`
+  return item.tool_count > 0 ? `${item.tool_count} 个工具` : null
 }
 
 export function projectShortName(dir: string): string {

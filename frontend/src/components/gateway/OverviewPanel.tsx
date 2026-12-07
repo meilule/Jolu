@@ -19,11 +19,12 @@ import { effectivePrivacyConfig, isPrivacyActive } from "@/components/settings/p
 import { isMemberPaused, strategyText, type RoutingGroupDto } from "@/components/gateway/routingGroups"
 import { AgentBadge } from "@/components/agents/AgentBadge"
 import { PlatformLogo } from "@/components/brand/PlatformLogo"
+import { useToast } from "@/components/ui/Toast"
 import { Icon } from "@/icons"
 import { AnimatedNumber, TactileButton } from "@/motion"
 import { cn } from "@/lib/utils"
 import {
-  DataValue, IconButton, Input, QuotaRing, Select, StatusPill, Switch, Tag, type StatusTone,
+  DataValue, IconButton, Input, QuotaRing, Select, StatusPill, Switch, Tag, Tooltip, type StatusTone,
 } from "@/ui"
 import type { Connection } from "@/types"
 
@@ -279,10 +280,22 @@ function RouterCard({ status, running, wired, sharedLan, day, busy, handling, gr
   onInlinePortCommit: (raw: string) => void | Promise<void>
   onOpenPortDialog: () => void
 }) {
+  const toast = useToast()
   const [editingPort, setEditingPort] = useState(false)
   const [portDraft, setPortDraft] = useState("")
+  const [copied, setCopied] = useState(false)
   const inputRef = useRef<HTMLInputElement | null>(null)
   const committedRef = useRef(false)
+  const copyTimerRef = useRef<number | null>(null)
+  const localUrl = status?.port != null ? `http://127.0.0.1:${status.port}` : null
+
+  useEffect(() => {
+    setCopied(false)
+  }, [status?.port])
+
+  useEffect(() => () => {
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
+  }, [])
 
   useEffect(() => {
     if (!editingPort) return
@@ -291,6 +304,24 @@ function RouterCard({ status, running, wired, sharedLan, day, busy, handling, gr
     input.focus()
     input.select()
   }, [editingPort])
+
+  const copyAddress = () => {
+    if (!localUrl) return
+    void navigator.clipboard
+      .writeText(localUrl)
+      .then(() => {
+        setCopied(true)
+        if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
+        copyTimerRef.current = window.setTimeout(() => {
+          copyTimerRef.current = null
+          setCopied(false)
+        }, 1800)
+        toast.success("已复制", localUrl)
+      })
+      .catch(() => {
+        toast.danger("复制失败", "请手动复制地址")
+      })
+  }
 
   const beginPortEdit = () => {
     if (busy || status?.port == null) return
@@ -314,7 +345,7 @@ function RouterCard({ status, running, wired, sharedLan, day, busy, handling, gr
   }
 
   return (
-    <section className="relative flex min-h-[212px] gap-4 overflow-hidden rounded-jn-card border border-jn-line bg-jn-surface px-[22px] py-5 shadow-jn-surface">
+    <section className="@container relative flex min-h-[212px] gap-4 overflow-hidden rounded-jn-card border border-jn-line bg-jn-surface px-[22px] py-5 shadow-jn-surface">
       {/* R1-01 标志性同心装饰环（薄荷底 340 + 双环 300 / 250），居中落在右侧花瓣按钮背后 */}
       <div aria-hidden className="pointer-events-none absolute top-1/2 right-[-74px] size-[340px] -translate-y-1/2">
         <span className="absolute inset-0 rounded-full bg-jn-primary-wash" />
@@ -329,41 +360,57 @@ function RouterCard({ status, running, wired, sharedLan, day, busy, handling, gr
           <StatusPill tone={running ? "active" : "neutral"}>{running ? "正在中转" : "已停止"}</StatusPill>
         </div>
         <div className="flex flex-col gap-2.5">
-          <div className="flex items-end gap-0.5">
-            <span className="tnum text-[30px] leading-none font-bold tracking-[-0.02em] text-jn-text">127.0.0.1</span>
-            <span className="tnum pb-0.5 text-[20px] leading-none font-semibold text-jn-text-3">:</span>
-            {editingPort ? (
-              <input
-                ref={inputRef}
-                type="text"
-                inputMode="numeric"
-                aria-label="本机路由监听端口"
-                value={portDraft}
-                onChange={(event) => setPortDraft(sanitizePortInput(event.target.value))}
-                onBlur={finishPortEdit}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    event.preventDefault()
-                    finishPortEdit()
-                  } else if (event.key === "Escape") {
-                    event.preventDefault()
-                    committedRef.current = true
-                    setEditingPort(false)
-                  }
-                }}
-                className="tnum w-[6ch] rounded-[6px] border border-jn-primary bg-jn-well px-1.5 py-0.5 font-mono text-[20px] leading-none font-semibold text-jn-text outline-none"
-              />
-            ) : (
-              <button
-                type="button"
-                disabled={busy || status?.port == null}
-                title={wired > 0 ? "点击修改监听端口（需先停止中转并还原已接入工具）" : "点击修改监听端口"}
-                aria-label={`监听端口 ${status?.port ?? "未知"}，点击修改`}
-                onClick={beginPortEdit}
-                className="tnum -mx-0.5 cursor-pointer rounded-[6px] px-1 pb-0.5 text-[20px] leading-none font-semibold text-jn-text-3 transition-colors hover:bg-jn-well hover:text-jn-text hover:underline hover:decoration-dashed hover:decoration-jn-text-3/60 hover:underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-jn-focus disabled:cursor-default disabled:hover:bg-transparent disabled:hover:no-underline"
-              >
-                {status?.port ?? "—"}
-              </button>
+          <div className="flex items-end gap-2">
+            <div className="flex items-end gap-0.5 whitespace-nowrap">
+              <span className="tnum text-[24px] leading-none font-bold tracking-[-0.02em] text-jn-text @[440px]:text-[30px]">127.0.0.1</span>
+              <span className="tnum pb-0.5 text-[17px] leading-none font-semibold text-jn-text-3 @[440px]:text-[20px]">:</span>
+              {editingPort ? (
+                <input
+                  ref={inputRef}
+                  type="text"
+                  inputMode="numeric"
+                  aria-label="本机路由监听端口"
+                  value={portDraft}
+                  onChange={(event) => setPortDraft(sanitizePortInput(event.target.value))}
+                  onBlur={finishPortEdit}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault()
+                      finishPortEdit()
+                    } else if (event.key === "Escape") {
+                      event.preventDefault()
+                      committedRef.current = true
+                      setEditingPort(false)
+                    }
+                  }}
+                  className="tnum w-[6ch] rounded-[6px] border border-jn-primary bg-jn-well px-1.5 py-0.5 font-mono text-[17px] leading-none font-semibold text-jn-text outline-none @[440px]:text-[20px]"
+                />
+              ) : (
+                <button
+                  type="button"
+                  disabled={busy || status?.port == null}
+                  title={wired > 0 ? "点击修改监听端口（需先停止中转并还原已接入工具）" : "点击修改监听端口"}
+                  aria-label={`监听端口 ${status?.port ?? "未知"}，点击修改`}
+                  onClick={beginPortEdit}
+                  className="tnum -mx-0.5 cursor-pointer rounded-[6px] px-1 pb-0.5 text-[17px] leading-none font-semibold text-jn-text-3 transition-colors hover:bg-jn-well hover:text-jn-text hover:underline hover:decoration-dashed hover:decoration-jn-text-3/60 hover:underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-jn-focus disabled:cursor-default disabled:hover:bg-transparent disabled:hover:no-underline @[440px]:text-[20px]"
+                >
+                  {status?.port ?? "—"}
+                </button>
+              )}
+            </div>
+            {!editingPort && localUrl && (
+              <Tooltip content={copied ? "已复制" : `复制 ${localUrl}`}>
+                <IconButton
+                  icon={copied ? "check" : "copy"}
+                  label={copied ? `已复制 ${localUrl}` : `复制本机路由地址 ${localUrl}`}
+                  title={undefined}
+                  kind="surface"
+                  size="sm"
+                  disabled={busy}
+                  onClick={copyAddress}
+                  className={cn(copied && "bg-jn-primary-soft text-jn-primary-ink")}
+                />
+              </Tooltip>
             )}
           </div>
           <div className="flex flex-wrap items-center gap-1.5">

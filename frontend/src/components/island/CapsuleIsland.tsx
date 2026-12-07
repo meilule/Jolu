@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react"
+import { m, SPRING, type useMotionValue } from "@/motion"
 import { EVENTS } from "@/lib/events"
 import { PlatformLogo } from "@/components/brand/PlatformLogo"
 import { ZcodeBucketQuota } from "@/components/providers/ZcodeBucketQuota"
@@ -26,10 +27,11 @@ import {
   type BotShot,
 } from "@/lib/botExpression"
 import { carriedDeltaSegment, type CarriedDeltaSource } from "@/lib/carriedDelta"
+import { computeCapsuleWidth, measureUnzoomedWidth } from "@/lib/capsuleMeasure"
 import { quotaRowsFor } from "@/lib/authQuotaRows"
 import { capsuleQuotaChips, CHIP_NAME_MAX_WIDTH, compactQuotaNumber, type CapsuleChipWindow } from "@/lib/capsuleQuotaChips"
 import { islandBucketQuotaView } from "@/lib/islandQuotaBuckets"
-import { quotaRings } from "@/lib/quotaRings"
+import { quotaRings, quotaRowRank } from "@/lib/quotaRings"
 import { edgeCornerRadii } from "@/lib/squircle"
 import type { TheaterAction, TheaterCue } from "@/lib/islandTheater"
 import {
@@ -175,6 +177,11 @@ export function CapsuleIsland({
   onPanelModeChange,
   onConnectionMenuOpenChange,
   controlPanel,
+  orbDetached = false,
+  orbApproaching = false,
+  onRecallOrb,
+  pullingOrb = false,
+  pullMotion,
 }: {
   data: IslandData
   gateway?: GatewayActivity | null
@@ -187,6 +194,17 @@ export function CapsuleIsland({
   onBotActivity?: (state: { shot: BotShot | null; inactiveMs: number }) => void
   canViewRecap?: boolean
   onOpenRecap?: () => void
+  orbDetached?: boolean
+  /** 独立 Bot 圆球正被拖回本胶囊附近：提前预扩展胶囊并显出迎接槽位 */
+  orbApproaching?: boolean
+  onRecallOrb?: () => void
+  pullingOrb?: boolean
+  pullMotion?: {
+    x: ReturnType<typeof useMotionValue<number>>
+    y: ReturnType<typeof useMotionValue<number>>
+    scale: ReturnType<typeof useMotionValue<number>>
+    tetherRef: RefObject<SVGLineElement | null>
+  }
   mini?: boolean
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -218,7 +236,6 @@ export function CapsuleIsland({
     approvalAlert && (approvalAlert.kind === "waiting_approval" || approvalAlert.kind === "waiting_input"),
   )
   const showQuotas = data.kind === "auth" && !data.unavailable && !suppressQuotas
-  const quotaRows = useMemo(() => quotaRowsFor(data.platform, data.quotas).slice(0, 2), [data.platform, data.quotas])
   const follow = data.relayQuota ?? null
   const ringPlatform = follow?.platform ?? data.platform
   const ringWindows = useMemo(
@@ -227,6 +244,15 @@ export function CapsuleIsland({
       : data.kind === "auth" && !data.unavailable ? quotaRings(data.platform, data.quotas) : []),
     [suppressQuotas, follow, data.kind, data.unavailable, data.platform, data.quotas],
   )
+  // 卡片行跟环走：环选中的两条窗口就是卡片的两行，短窗口在前（5h 在上、7d 在下）。
+  // 没有环可画时（额度未知 / 占位）回落到原来的占位行逻辑。
+  const quotaRows = useMemo(() => {
+    if (ringWindows.length > 0) {
+      const rows = ringWindows.map((ring) => ring.window)
+      return rows.sort((a, b) => quotaRowRank(a) - quotaRowRank(b))
+    }
+    return quotaRowsFor(data.platform, data.quotas).slice(0, 2)
+  }, [ringWindows, data.platform, data.quotas])
   const ringsFor = (aria: boolean): BotRing[] => ringWindows.map((ring) => {
     const q = ring.window
     const reset = resetText(q)
@@ -341,7 +367,14 @@ export function CapsuleIsland({
     const main = mainRef.current, ex = exRef.current
     if (!main || !ex) return
     const measure = () => {
-      setMainW(Math.ceil(main.getBoundingClientRect().width))
+      setMainW(
+        measureUnzoomedWidth({
+          offsetWidth: main.offsetWidth,
+          scrollWidth: main.scrollWidth,
+          rectWidth: main.getBoundingClientRect().width,
+          zoom,
+        }),
+      )
       setExH(Math.ceil(ex.offsetHeight))
     }
     measure()
@@ -349,14 +382,16 @@ export function CapsuleIsland({
     observer.observe(main)
     observer.observe(ex)
     return () => observer.disconnect()
-  }, [])
+  }, [zoom])
 
   const stageMaxH = Math.max(CAP_H, ((isTauri ? window.innerHeight : 660) - 72) / (zoom || 1))
   const fullCardH = exH + 2
   const cardH = Math.max(CAP_H, Math.min(fullCardH, stageMaxH))
   const scroll = view === "card" && fullCardH > stageMaxH
 
-  const capsuleW = Math.max(48, mainW + 60)
+  // Bot 脱离且未靠近时收起左侧空槽让胶囊动态缩窄；拖回靠近时预扩展至原宽度迎接归巢
+  const showBotSlot = !orbDetached || orbApproaching
+  const capsuleW = computeCapsuleWidth(mainW, showBotSlot)
   const edgeTabW = writing ? 52 : 40
   const shellW = view === "card" ? EXPANDED_W : view === "edgeTab" ? edgeTabW : capsuleW
   const shellH = view === "card" ? cardH : view === "edgeTab" ? EDGE_TAB_H : CAP_H
@@ -526,6 +561,7 @@ export function CapsuleIsland({
     return { visible: false, width: 40, side, children: null }
   }, [view, dockEdge, approvalUrgent, approvalAlert, data.platform, data.automationWaiting, linkage.automation_bubble, writing, running, drifted, previewBubble])
 
+  const activeLogo = data.logoId
   const attributed = data.activeConnection ?? null
   const plat = (
     <span
@@ -539,7 +575,7 @@ export function CapsuleIsland({
           : undefined
       }
     >
-      <PlatformLogo platform={data.platform} size={13} />
+      <PlatformLogo platform={activeLogo} size={13} />
       {attributed ? attributed.name : data.platformName}
       {attributed?.confidence === "active_config" && (
         <span className="cap-chip-local" title="按采集入库时刻本机生效凭证匹配，非网关中转确证">本机</span>
@@ -585,13 +621,13 @@ export function CapsuleIsland({
     </button>
   ) : dynamicCue && !open ? (
     <span className="cap-switch-cue" data-switch-cue={dynamicCue.kind}>
-      <PlatformLogo platform={data.platform} size={13} />
+      <PlatformLogo platform={activeLogo} size={13} />
       <span className={cn(dynamicCue.kind === "unregistered" ? "cap-o" : "cap-c")}>{dynamicCue.label}</span>
     </span>
   ) : unregisteredLocal ? (
     <>
       <span className="cap-plat">
-        <PlatformLogo platform={data.platform} size={13} />
+        <PlatformLogo platform={activeLogo} size={13} />
         {unregisteredLocal.sourceAgent ?? data.platformName}
       </span>
       <span className="cap-chip-unreg" title="当前生效凭证尚未收录到 Jolu，双击展开可一键收录或选择暂不收录">
@@ -614,7 +650,7 @@ export function CapsuleIsland({
     <RelayRoute relay={relay} />
   ) : data.unavailable ? (
     <>
-      <span className="cap-plat cap-dim"><PlatformLogo platform={data.platform} size={13} />{data.platformName}</span>
+      <span className="cap-plat cap-dim"><PlatformLogo platform={activeLogo} size={13} />{data.platformName}</span>
       <span className="cap-wdot" /><span className="cap-t2">{data.unavailable.title} · 双击查看</span>
     </>
   ) : localOnlyMode ? (
@@ -838,6 +874,8 @@ export function CapsuleIsland({
       edgeTab={view === "edgeTab"}
       dragging={dragging}
       scroll={scroll}
+      overflowVisible={pullingOrb}
+      zoom={zoom}
       glow={glow}
       reduced={isReduced}
       ariaLabel={`${data.platformName} 灵动岛`}
@@ -855,6 +893,7 @@ export function CapsuleIsland({
     >
       <div
         className="cap-layer cap-cl cap-toggle"
+        data-orb-compact={view === "capsule" && !showBotSlot ? "true" : undefined}
         role="button"
         tabIndex={open ? -1 : 0}
         aria-expanded={false}
@@ -862,24 +901,89 @@ export function CapsuleIsland({
         inert={open}
         onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onOpenChange(true) } }}
       >
-        <Bot
-          certainty={data.writingLevel}
-          size={view === "edgeTab" ? 28 : 32}
-          ringWidth={2}
-          ringGap={view === "edgeTab" ? 1.2 : 1.5}
-          inset={view === "edgeTab" ? 2 : 3}
-          rings={ringsFor(false)}
-          expr={expr}
-          prop={view === "edgeTab" ? "none" : activeProp}
-          shot={shot}
-          reduced={isReduced}
-          pokeable={pokeable}
-          lookAtPhysical={lookAtPhysical}
-          onFacePointerDown={onBotFacePointerDown}
-          suppressPokeClickRef={suppressPokeClickRef}
-          dockEdge={dockEdge}
-          ticker={open || view === "edgeTab" || relay || showTheaterPill ? null : ticker}
-        />
+        {orbDetached ? (
+          (orbApproaching || view === "edgeTab") ? (
+            <m.button
+              key="orb-recall-socket"
+              type="button"
+              data-orb-socket="true"
+              initial={isReduced ? false : { scale: 0.55, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              transition={SPRING.island}
+              title={orbApproaching ? "松手即可让小 Bot 回归原位" : "独立小 Bot 外出中 · 点击一键召回回巢"}
+              aria-label="召回独立 Bot 圆球"
+              onPointerDown={(e) => e.stopPropagation()}
+              onDoubleClick={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation()
+                onRecallOrb?.()
+              }}
+              className="relative grid shrink-0 cursor-pointer place-items-center rounded-full border border-dashed border-[var(--pn-capsule-green)]/85 bg-[var(--pn-capsule-green)]/[0.10] text-[10px] font-semibold text-[var(--pn-capsule-green)] shadow-[0_0_12px_rgba(61,214,140,0.28)] transition-transform hover:scale-105 active:scale-95"
+              style={{ width: view === "edgeTab" ? 28 : 32, height: view === "edgeTab" ? 28 : 32 }}
+            >
+              <span className="size-2 rounded-full bg-[var(--pn-capsule-green)] animate-pulse" />
+            </m.button>
+          ) : null
+        ) : (
+          <m.span
+            key="capsule-bot-home"
+            initial={isReduced ? false : { scale: 0.65, opacity: 0.4 }}
+            animate={{ scale: 1, opacity: 1 }}
+            transition={SPRING.orbRecall}
+            className="relative inline-flex shrink-0"
+            style={
+              pullMotion
+                ? {
+                    x: pullMotion.x,
+                    y: pullMotion.y,
+                    scale: pullMotion.scale,
+                    zIndex: pullingOrb ? 4 : undefined,
+                    willChange: pullingOrb ? "transform" : undefined,
+                  }
+                : undefined
+            }
+          >
+            {pullingOrb && pullMotion && (
+              <svg
+                aria-hidden
+                width={64}
+                height={64}
+                viewBox="-32 -32 64 64"
+                className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 overflow-visible"
+              >
+                <line
+                  ref={pullMotion.tetherRef}
+                  x1={0}
+                  y1={0}
+                  x2={0}
+                  y2={0}
+                  stroke="var(--pn-capsule-green)"
+                  strokeOpacity={0.45}
+                  strokeWidth={6}
+                  strokeLinecap="round"
+                />
+              </svg>
+            )}
+            <Bot
+              certainty={data.writingLevel}
+              size={view === "edgeTab" ? 28 : 32}
+              ringWidth={2}
+              ringGap={view === "edgeTab" ? 1.2 : 1.5}
+              inset={view === "edgeTab" ? 2 : 3}
+              rings={ringsFor(false)}
+              expr={pullingOrb ? "surprise" : expr}
+              prop={view === "edgeTab" ? "none" : activeProp}
+              shot={shot}
+              reduced={isReduced}
+              pokeable={pokeable}
+              lookAtPhysical={lookAtPhysical}
+              onFacePointerDown={onBotFacePointerDown}
+              suppressPokeClickRef={suppressPokeClickRef}
+              dockEdge={dockEdge}
+              ticker={open || view === "edgeTab" || relay || showTheaterPill || pullingOrb ? null : ticker}
+            />
+          </m.span>
+        )}
         {view === "edgeTab" && writing && <span className="cap-pulse" />}
         <span ref={mainRef} className="cap-main">
           {collapsedMain}
@@ -915,7 +1019,7 @@ export function CapsuleIsland({
             <div className="cap-sec cap-hd">
               <div className="cap-id">
                 <div className="cap-nm">
-                  <PlatformLogo platform={data.platform} size={15} />
+                  <PlatformLogo platform={activeLogo} size={15} />
                   {data.platformName}
                   <span className={cn("cap-chip", data.localMetrics ? "" : data.kind === "auth" ? "cap-g" : "cap-b")}>
                     {data.localMetrics ? "本机" : data.kind === "auth" ? "Auth" : "API"}

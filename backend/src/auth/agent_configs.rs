@@ -109,6 +109,9 @@ pub(crate) fn read_extended_local(home: &Path, custom_agents: &[CustomAgent]) ->
     if let Some(item) = gemini_active(home) {
         out.push(item);
     }
+    if let Some(item) = antigravity_active(home) {
+        out.push(item);
+    }
     if let Some(item) = opencode_active(home) {
         out.push(item);
     }
@@ -204,6 +207,28 @@ pub(crate) fn gemini_active(home: &Path) -> Option<LocalConnection> {
         });
     }
     None
+}
+
+/// Antigravity CLI（agy）：额度由 agy 自己向 Google 查询，Jolu 不读也不保存它的令牌。
+/// 这里只按 agy 首次运行留下的 `installation_id` 判断本机有登录态；登录是否仍然有效，
+/// 由额度查询的返回回答（失效时会提示打开一次 agy）。
+pub(crate) fn antigravity_active(home: &Path) -> Option<LocalConnection> {
+    let cli = home.join(".gemini").join("antigravity-cli");
+    let installation = crate::steady::read_to_string(cli.join("installation_id")).ok()?;
+    let installation = installation.trim();
+    if installation.is_empty() {
+        return None;
+    }
+    Some(LocalConnection {
+        platform: "antigravity".into(),
+        kind: "auth".into(),
+        secret: oauth_fingerprint_token("antigravity", installation),
+        base_url: None,
+        protocol: None,
+        source_agent: Some("Antigravity CLI".into()),
+        masked_override: None,
+        detected_email: None,
+    })
 }
 
 /// OpenCode：结合 `opencode.json` 与 `auth.json` 识别网关接线、直连 API Key 或本地 OpenAI OAuth 订阅。

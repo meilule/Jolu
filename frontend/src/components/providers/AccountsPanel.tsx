@@ -7,8 +7,8 @@ import { cn } from "@/lib/utils"
 import { CardFlip, SlideIndicator, useGlidePill } from "@/motion"
 import {
   PROVIDERS, canStartVerify, connectionLogoId, connectionProviderEntry, connectionProviderId, editSaveState,
-  fallsBackToManualModel, modelBusyAfter, modelFetchErrorText, protocolLabel, providerEntry, requestGate,
-  validateConnectionName, type ModelBusy, type ProviderId,
+  fallsBackToManualModel, modelBusyAfter, modelFetchErrorText, protocolLabel, providerEntry, quotaExtrasKindForUrl,
+  requestGate, validateConnectionName, type ModelBusy, type ProviderId,
 } from "@/lib/providerCatalog"
 import {
   accountQueries, filterAccounts, formatMoney, formatResetAt, formatSyncedAt, quotaTitle, quotaValue,
@@ -36,6 +36,7 @@ import { Button as UiButton, Checkbox as UiCheckbox, Dialog as UiDialog, StatusP
 import type { Connection, ConnectionKind, PlatformId } from "@/types"
 import { RoutingCardRow, RoutingEditSection, ZcodeChannelRow, useRoutingIndex, type RoutingIndex } from "./RoutingBlock"
 import { BillingEditSection, parseBillingMultiplier, type BillingMode } from "./BillingEditSection"
+import { QuotaExtrasSection } from "./QuotaExtrasSection"
 
 const PrivacyContext = createContext(false)
 const PRIVACY_KEY = "jolu.accounts.hide-sensitive"
@@ -720,11 +721,21 @@ function AccountFlipCard({
     refresh: async () => { await Promise.all([queries.quota && quota.refresh(), queries.balance && balance.refresh()]) },
   }
 
-  const emptyReason = isApi && balance.state && balance.state.state !== "ok"
-    ? balance.state.reason
-    : quota.state && quota.state.state !== "ok"
-      ? quota.state.reason
-      : "供应商未返回可展示的额度或余额"
+  const extrasKind = isApi ? quotaExtrasKindForUrl(account.baseUrl) : null
+  const needsExtrasSetup = Boolean(extrasKind && !account.hasQuotaExtras)
+  const showBalanceSection =
+    isApi &&
+    !policy.showQuota &&
+    (policy.showBalance || (balance.loading && !quota.loading && quota.state?.state === "unsupported"))
+
+  const emptyReason =
+    isApi && balance.state && balance.state.state !== "ok" && balance.state.state !== "unsupported"
+      ? balance.state.reason
+      : quota.state && quota.state.state !== "ok"
+        ? quota.state.reason
+        : balance.state && balance.state.state !== "ok"
+          ? balance.state.reason
+          : "供应商未返回可展示的额度或余额"
 
   const name = displayName(account, hidden)
   const logoId = connectionLogoId(account)
@@ -901,6 +912,11 @@ function AccountFlipCard({
               {policy.expiresAt && <span className="shrink-0">续期 {subscription.expires}</span>}
             </div>
           </div>
+        ) : needsExtrasSetup && !quota.loading && !balance.loading ? (
+          <div className="flex items-center justify-between gap-2 text-[11px]">
+            <span className="truncate text-jn-text-2">可绑只读密钥/会话查套餐额度</span>
+            <span className="shrink-0 font-semibold text-jn-primary-ink">翻面配置 →</span>
+          </div>
         ) : (
           <p className="line-clamp-2 text-[11px] leading-relaxed text-jn-text-3">
             {quota.loading || balance.loading ? "正在同步最新额度…" : (hidden ? redactAccountMessage(emptyReason) : emptyReason)}
@@ -977,7 +993,7 @@ function AccountFlipCard({
             <ZcodeBucketQuota windows={policy.windows} plan={policy.plan} />
             <ZcodeChannelRow account={account} compact onChanged={onRoutingChanged} />
           </div>
-        ) : isApi && (policy.showBalance || queries.balance) ? (
+        ) : showBalanceSection ? (
           <div className="flex flex-1 flex-col justify-between gap-1.5">
             <div className="flex flex-col gap-0.5">
               <div className="flex items-center justify-between text-[10px]">
@@ -1027,13 +1043,28 @@ function AccountFlipCard({
                 {breakdown.parts.length > 0 && <QuotaPartList parts={breakdown.parts} />}
               </div>
             ) : (
-              <p className="line-clamp-3 text-[11px] leading-relaxed text-jn-text-3">
-                {quota.loading ? "正在读取额度…" : (hidden ? redactAccountMessage(emptyReason) : emptyReason)}
-              </p>
+              <div className="flex flex-1 flex-col items-start justify-center gap-2">
+                <p className="line-clamp-3 text-[11px] leading-relaxed text-jn-text-3">
+                  {quota.loading ? "正在读取额度…" : (hidden ? redactAccountMessage(emptyReason) : emptyReason)}
+                </p>
+                {needsExtrasSetup && !quota.loading && (
+                  <UiButton size="sm" kind="soft" disabled={disabled} onClick={onEdit}>
+                    配置套餐额度凭据
+                  </UiButton>
+                )}
+              </div>
             )}
             <div className="flex items-center justify-between gap-2 border-t border-jn-line pt-1.5 text-[9.5px]">
               <span className="truncate font-medium text-jn-text-2">
-                {policy.expiresAt ? `续期 ${subscription.expires}` : "订阅状态正常"}
+                {policy.expiresAt
+                  ? `续期 ${subscription.expires}`
+                  : policy.showQuota
+                    ? (isApi ? "套餐额度已同步" : "订阅状态正常")
+                    : needsExtrasSetup
+                      ? "支持绑定套餐额度凭据"
+                      : isApi
+                        ? "推理连接可用"
+                        : "订阅状态正常"}
                 {policy.plan ? ` · ${policy.plan}` : ""}
               </span>
               {(policy.windows.length > 2 || Boolean(policy.resetCredits)) && (
@@ -1562,6 +1593,11 @@ function EditDialog({ account, others, onClose, onSave, routing, onBillingOverri
         onBillingModeChange={setBillingMode}
         onMultDraftChange={setMultDraft}
         onChanged={onBillingOverridesChanged}
+      />
+      <QuotaExtrasSection
+        account={account}
+        onChanged={onBillingOverridesChanged}
+        defaultExpanded={!account.hasQuotaExtras}
       />
       {routing}
       {coreDirty && save.reason && <p className="text-[12px] text-jn-text-3">{save.reason}</p>}

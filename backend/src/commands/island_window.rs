@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 use tauri::{Emitter, Manager, State, WebviewWindow};
 
 use crate::app::island::{
-    apply_island_platform, apply_island_position, apply_island_topmost, dock_release_for,
+    apply_island_platform, apply_island_position, apply_island_topmost, bot_orb, dock_release_for,
     dock_undock_for, island_dock, island_id_of, island_windows, remember_clone_position,
     set_island_visible, DockHintEvent,
 };
@@ -57,9 +57,56 @@ pub(crate) fn set_island_hit_region(
     rects: Vec<island_pointer::HitRect>,
     interactive: bool,
 ) -> Result<(), String> {
-    let _ = island_id_of(&window)?;
+    if !bot_orb::is_bot_orb_label(window.label()) {
+        let _ = island_id_of(&window)?;
+    }
     island_pointer::set_hit_region(window.label(), rects, interactive);
     Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn bot_orb_detach(
+    app: tauri::AppHandle,
+    window: WebviewWindow,
+    center_x: Option<f64>,
+    center_y: Option<f64>,
+) -> Result<bot_orb::BotOrbState, String> {
+    if !app.state::<Cfg>().0.get().island_linkage.bot_orb_enabled {
+        return Err("已在灵动岛设置中关闭独立 Bot 圆球".into());
+    }
+    let owner = island_id_of(&window).ok().flatten();
+    bot_orb::detach(&app, owner, center_x, center_y)
+}
+
+#[tauri::command]
+pub(crate) async fn bot_orb_recall(app: tauri::AppHandle) -> Result<bot_orb::BotOrbState, String> {
+    bot_orb::recall(&app)
+}
+
+#[tauri::command]
+pub(crate) fn bot_orb_state() -> bot_orb::BotOrbState {
+    bot_orb::current_state()
+}
+
+#[tauri::command]
+pub(crate) fn bot_orb_set_approaching(
+    app: tauri::AppHandle,
+    approaching: bool,
+) -> bot_orb::BotOrbState {
+    bot_orb::set_approaching(&app, approaching)
+}
+
+#[tauri::command]
+pub(crate) fn bot_orb_move(window: WebviewWindow, x: f64, y: f64) -> Result<(), String> {
+    bot_orb::move_stage(&window, x, y)
+}
+
+#[tauri::command]
+pub(crate) fn bot_orb_stage_info(
+    app: tauri::AppHandle,
+    window: WebviewWindow,
+) -> Result<bot_orb::BotOrbStageInfo, String> {
+    bot_orb::stage_info(&app, &window)
 }
 
 #[tauri::command]
@@ -126,6 +173,9 @@ pub(crate) fn set_island_style(
         .0
         .try_update(|settings| settings.island_style = style.clone())?;
     let is_capsule = style == "capsule";
+    if !is_capsule {
+        bot_orb::on_islands_hidden(&app);
+    }
     for w in island_windows(&app) {
         let id = island_clones::id_from_label(w.label()).flatten();
         let dock_state = island_dock(&next, id.as_deref());
@@ -212,10 +262,14 @@ pub(crate) fn set_island_linkage(
     let normalized = settings::normalize_island_linkage(linkage);
     let hooks_changed = previous_hooks != normalized.agent_hooks;
     let hooks_enabled = normalized.agent_hooks;
+    let orb_enabled = normalized.bot_orb_enabled;
     let next = app
         .state::<Cfg>()
         .0
         .try_update(|settings| settings.island_linkage = normalized)?;
+    if !orb_enabled {
+        bot_orb::on_islands_hidden(&app);
+    }
     if hooks_changed {
         let data_dir = app.state::<Cfg>().0.dir().to_path_buf();
         if let Ok(exe) = std::env::current_exe() {

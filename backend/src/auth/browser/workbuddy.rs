@@ -37,6 +37,14 @@ impl Edition {
     }
 }
 
+pub(crate) fn default_domain(edition: &str) -> Result<&'static str, String> {
+    Ok(Edition::parse(edition)?.domain())
+}
+
+pub(crate) fn domain_allowed(edition: &str, host: &str) -> bool {
+    Edition::parse(edition).is_ok_and(|value| value.allows_domain(&host.to_ascii_lowercase()))
+}
+
 /// 仅在后端持有；state 和 token 都不得写入日志或普通前端事件。
 pub(crate) struct PendingLogin {
     pub(crate) state: String,

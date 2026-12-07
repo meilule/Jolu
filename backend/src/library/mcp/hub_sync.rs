@@ -6,6 +6,7 @@ use rusqlite::Connection;
 use super::format::{
     agent_label, build_hub_record, entry_hash_for_server, project_config_path,
 };
+use super::on_demand;
 use super::runtime::McpRuntime;
 use super::store;
 use super::sync::{
@@ -65,6 +66,7 @@ pub fn inspect_hub_state(
             ("error".into(), Some("无法定位配置路径".into()))
         };
 
+        let tool_count = global_tool_count(conn, agent, runtime);
         agents.push(McpHubAgentStatus {
             agent: (*agent).to_string(),
             label: agent_label(agent).to_string(),
@@ -72,6 +74,8 @@ pub fn inspect_hub_state(
             state,
             detail,
             path: shown_path,
+            tool_count,
+            discovery: on_demand::discovery_mode(agent, tool_count).to_string(),
         });
     }
 
@@ -89,9 +93,26 @@ pub fn inspect_hub_state(
         ),
         connected_agents,
         running_processes,
+        on_demand_threshold: on_demand::ON_DEMAND_OVER,
         agents,
         processes,
     }
+}
+
+/// 全局汇聚给这个 Agent 的工具数：只按已知的工具清单数，不为了界面去探测或拉起进程。
+fn global_tool_count(conn: &Connection, agent: &str, runtime: Option<&McpRuntime>) -> usize {
+    store::list_hub_servers_for(conn, agent, None)
+        .unwrap_or_default()
+        .iter()
+        .map(|server| match runtime {
+            Some(rt) => rt.known_tool_count(server),
+            None => server
+                .cached_tools
+                .iter()
+                .filter(|t| !server.disabled_tools.contains(&t.name))
+                .count(),
+        })
+        .sum()
 }
 
 pub(crate) fn plan_hub_reconcile(

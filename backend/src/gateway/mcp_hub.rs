@@ -4,6 +4,9 @@
 //! - `/mcp/jolu/hub/<agent>`：全局作用域
 //! - `/mcp/jolu/hub/<agent>~<project_key>`：叠加指定项目作用域
 //!
+//! 按需发现（第三期）：工具超过 10 个、且 Agent 自己不会搜索工具时，`tools/list` 只给
+//! `find_tools` / `call_tool` 两个入口，见 [`crate::library::mcp::on_demand`]。
+//!
 //! 安全边界：
 //! - 单次请求体上限 4 MiB；
 //! - 由 `gateway::server::local_only` 统一拦截 Origin/Referer 与局域网白名单；
@@ -17,8 +20,9 @@ use axum::response::{IntoResponse, Response};
 use serde_json::{json, Value};
 
 use crate::library::mcp::format::is_supported_agent;
-use crate::library::mcp::runtime::{global_runtime, McpRuntime};
-use crate::library::mcp::store;
+use crate::library::mcp::on_demand;
+use crate::library::mcp::runtime::{global_runtime, HubTool, McpRuntime};
+use crate::library::mcp::{store, McpServerRecord};
 use crate::proxy::ProxyDeps;
 
 pub const HUB_BODY_LIMIT: usize = 4 * 1024 * 1024;
@@ -101,7 +105,13 @@ pub(crate) async fn handle_post_with_runtime(
                 Ok(list) => list,
                 Err(msg) => return rpc_http_error(StatusCode::INTERNAL_SERVER_ERROR, Some(id), -32603, &msg),
             };
-            let tools = runtime.hub_list_tools(&servers, remote_caller).await;
+            let catalog = runtime.hub_catalog(&servers, remote_caller).await;
+            // 工具多、Agent 又不会自己搜索时只给 find_tools / call_tool（第三期按需发现）
+            let tools: Vec<Value> = if on_demand::applies(agent, catalog.len()) {
+                on_demand::entry_tools(&catalog)
+            } else {
+                catalog.iter().map(HubTool::to_json).collect()
+            };
             Ok(json!({ "tools": tools }))
         }
         "tools/call" => {
@@ -109,22 +119,7 @@ pub(crate) async fn handle_post_with_runtime(
                 Ok(list) => list,
                 Err(msg) => return rpc_http_error(StatusCode::INTERNAL_SERVER_ERROR, Some(id), -32603, &msg),
             };
-            let tool_name = params.get("name").and_then(Value::as_str).unwrap_or("");
-            let arguments = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-            if tool_name.is_empty() {
-                Err((-32602, "tools/call 缺少工具名称 name".into()))
-            } else {
-                match runtime
-                    .hub_call_tool(&servers, remote_caller, tool_name, arguments)
-                    .await
-                {
-                    Ok(value) => Ok(value),
-                    Err(reason) => Ok(json!({
-                        "content": [{ "type": "text", "text": reason }],
-                        "isError": true,
-                    })),
-                }
-            }
+            call_tool(&runtime, &servers, remote_caller, &params).await
         }
         other => Err((-32601, format!("Jolu MCP 汇聚暂不支持方法：{other}"))),
     };
@@ -136,6 +131,42 @@ pub(crate) async fn handle_post_with_runtime(
         ),
         Err((code, msg)) => rpc_http_error(StatusCode::OK, Some(id), code, &msg),
     }
+}
+
+/// `tools/call`：按需发现的两个入口在这里展开，其余按对外名转给对应 server。
+/// 工具自身的失败按 MCP 约定放进 `isError` 结果，而不是 JSON-RPC 错误。
+async fn call_tool(
+    runtime: &Arc<McpRuntime>,
+    servers: &[McpServerRecord],
+    remote_caller: bool,
+    params: &Value,
+) -> Result<Value, (i64, String)> {
+    let tool_name = params.get("name").and_then(Value::as_str).unwrap_or("");
+    let arguments = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+    if tool_name.is_empty() {
+        return Err((-32602, "tools/call 缺少工具名称 name".into()));
+    }
+    if tool_name == on_demand::FIND_TOOLS {
+        let catalog = runtime.hub_catalog(servers, remote_caller).await;
+        let query = arguments.get("query").and_then(Value::as_str).unwrap_or("");
+        let server = arguments.get("server").and_then(Value::as_str);
+        return Ok(on_demand::find(&catalog, query, server));
+    }
+    let target = if tool_name == on_demand::CALL_TOOL {
+        on_demand::unwrap_call(&arguments)
+    } else {
+        Ok((tool_name.to_string(), arguments))
+    };
+    let outcome = match target {
+        Ok((name, args)) => runtime.hub_call_tool(servers, remote_caller, &name, args).await,
+        Err(reason) => Err(reason),
+    };
+    Ok(outcome.unwrap_or_else(|reason| {
+        json!({
+            "content": [{ "type": "text", "text": reason }],
+            "isError": true,
+        })
+    }))
 }
 
 pub async fn handle_get() -> Response {
@@ -150,7 +181,7 @@ fn load_servers(
     deps: &ProxyDeps,
     agent: &str,
     project_key: Option<&str>,
-) -> Result<Vec<crate::library::mcp::McpServerRecord>, String> {
+) -> Result<Vec<McpServerRecord>, String> {
     let conn = deps.db.lock().map_err(|_| "数据库锁不可用".to_string())?;
     store::list_hub_servers_for(&conn, agent, project_key)
 }

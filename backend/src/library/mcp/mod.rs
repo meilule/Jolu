@@ -2,6 +2,7 @@ pub mod client;
 pub mod format;
 pub mod hub_sync;
 pub mod import;
+pub mod on_demand;
 pub mod runtime;
 pub mod store;
 pub mod sync;

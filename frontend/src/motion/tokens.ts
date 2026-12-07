@@ -67,6 +67,10 @@ export const SPRING = {
    * 有超出 1 的回弹段，弹簧是最接近的表达。
    */
   island: { type: "spring", stiffness: 380, damping: 26 },
+  /** 独立 Bot 圆球橡皮筋断离弹出（I-25 动效契约） */
+  orbPop: { type: "spring", stiffness: 420, damping: 24, mass: 0.8 },
+  /** 独立 Bot 圆球磁吸回巢落槽（I-25 动效契约） */
+  orbRecall: { type: "spring", stiffness: 380, damping: 22 },
 } as const
 
 /**

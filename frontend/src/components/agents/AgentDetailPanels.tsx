@@ -1,8 +1,8 @@
 import { useState } from "react"
 import { Icon } from "@/icons"
 import { longContextMode, parseTokens, sessionRecordNote, wireExplanation, type AgentRow } from "@/lib/agentPage"
-import type { AutoChoice } from "@/lib/tierModels"
-import { Button, IconButton, Input, SettingGroup, SettingRow, Select, Tabs, Tag } from "@/ui"
+import { EFFORT_LABELS, tierEfforts, type AutoChoice } from "@/lib/tierModels"
+import { Button, IconButton, Input, SettingGroup, SettingRow, Select, Tabs } from "@/ui"
 import { DiffView } from "./DiffView"
 import type { AgentDetailProps } from "./AgentDetail"
 
@@ -60,7 +60,7 @@ export function ProfileMenu({ profiles, busy, onProfileApply, onProfileSave, onP
 /* ─────────────────────────── 高级（R1-32） ─────────────────────────── */
 
 export function AdvancedBody(props: AgentDetailProps) {
-  const { models, sourceNotes, mainModel, subagent, draft, busy, longContext, onApplyTiers, onLongContext } = props
+  const { models, sourceNotes, mainModel, subagent, draft, busy, longContext, effortLevel, onApplyTiers, onLongContext, onEffortLevel } = props
   const mode = longContextMode(longContext)
   const [custom, setCustom] = useState(mode === "custom" ? longContext : "")
   /** 自定义值没有对应分段：视觉上落在「272K 时压缩」一侧，输入框里的值才是真实状态 */
@@ -71,6 +71,11 @@ export function AdvancedBody(props: AgentDetailProps) {
     onApplyTiers({ ...draft, auto }, mainModel, subagent)
   }
   const customValid = parseTokens(custom) !== null
+  const availableEfforts = mainModel ? tierEfforts(mainModel) : ["low", "medium", "high", "xhigh", "max"]
+  const effortOptions = [
+    { value: "default", label: "默认（由工具决定）" },
+    ...availableEfforts.map((level) => ({ value: level, label: `${EFFORT_LABELS[level] ?? level} (${level})` })),
+  ]
   return (
     <div className="flex flex-col gap-3.5" data-advanced>
       <section className="flex flex-col rounded-jn-card border border-jn-line bg-jn-surface px-5 py-1 shadow-jn-surface">
@@ -122,14 +127,17 @@ export function AdvancedBody(props: AgentDetailProps) {
             } />
           <SettingRow bare
             title="新会话强度"
-            description="新会话默认思考强度"
+            description={availableEfforts.length === 0 ? "当前主模型不支持思考强度配置" : "写入 settings.json 的 effortLevel；断开时自动还原"}
             control={
-              <div className="flex items-center gap-2">
-                <div className="w-[140px]">
-                  <Select width="full" label="新会话强度" value="default" disabled onChange={() => undefined}
-                    options={[{ value: "default", label: "默认" }]} />
-                </div>
-                <Tag>待确认</Tag>
+              <div className="w-[180px]">
+                <Select
+                  width="full"
+                  label="新会话强度"
+                  value={effortLevel || "default"}
+                  disabled={busy || availableEfforts.length === 0}
+                  onChange={(value) => onEffortLevel(value === "default" ? "" : value)}
+                  options={effortOptions}
+                />
               </div>
             } />
         </SettingGroup>

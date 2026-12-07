@@ -1,5 +1,7 @@
 import { useMemo, useState } from "react"
 import { AGENT_FILTERS, agentGridRows, isCustomAgent, type AgentFilter, type AgentRow } from "@/lib/agentPage"
+import { canRunAgentUpdate, formatVersionTag, isAgentUpdateAvailable } from "@/lib/opsSettings"
+import type { AgentVersionRow } from "@/lib/settingsApi"
 import { cn } from "@/lib/utils"
 import { Icon } from "@/icons"
 import { Collapse, TactileButton } from "@/motion"
@@ -38,16 +40,23 @@ export function AgentDirectory({
   onSelect,
   onToggle,
   onRewire,
+  updatingAgent,
+  onUpdateAgent,
 }: AgentSceneProps) {
   const [blockedOpen, setBlockedOpen] = useState(false)
 
   const versionMap = useMemo(() => {
-    const map = new Map<string, string>()
+    const map = new Map<string, AgentVersionRow>()
     for (const item of versions) {
-      if (item.found && item.version) map.set(item.agent, item.version)
+      if (item.found) map.set(item.agent, item)
     }
     return map
   }, [versions])
+
+  const updatableRows = useMemo(
+    () => rows.filter((row) => isAgentUpdateAvailable(versionMap.get(row.agent))),
+    [rows, versionMap],
+  )
 
   const grid = agentGridRows(rows, filter, search, hidden, showHidden)
   const counts: Record<AgentFilter, number> = {
@@ -82,15 +91,18 @@ export function AgentDirectory({
         <ToolCard
           key={row.agent}
           row={row}
-          version={versionMap.get(row.agent) ?? null}
+          versionInfo={versionMap.get(row.agent) ?? null}
           todayRoutes={routesByAgent ? (routesByAgent[row.agent] ?? 0) : null}
           selected={selected === row.agent}
           modelsCount={modelsCount}
           tierCount={tierCount}
           busy={busy}
+          updating={updatingAgent === row.agent}
+          anyUpdating={Boolean(updatingAgent)}
           onSelect={() => onSelect(row.agent)}
           onToggle={() => onToggle(row)}
           onRewire={() => onRewire(row.agent)}
+          onUpdate={onUpdateAgent ? () => onUpdateAgent(row.agent) : undefined}
         />
       ))}
     </div>
@@ -135,6 +147,19 @@ export function AgentDirectory({
             >
               <span className="size-1.5 rounded-full bg-jn-danger" />
               {driftRows.length === 1 ? `${driftRows[0].name} 配置异常` : `${driftRows.length} 处配置异常`}
+              <Icon name="next" size="xs" />
+            </button>
+          )}
+          {updatableRows.length > 0 && (
+            <button
+              type="button"
+              onClick={() => onSelect(updatableRows[0].agent)}
+              className="jn-interactive inline-flex h-[26px] items-center gap-1.5 rounded-full border border-jn-warning/30 bg-jn-warning-soft px-2.5 text-[11px] font-semibold text-jn-warning-ink"
+            >
+              <Icon name="update" size="xs" />
+              {updatableRows.length === 1
+                ? `${updatableRows[0].name} 有新版本`
+                : `${updatableRows.length} 个工具官方有更新`}
               <Icon name="next" size="xs" />
             </button>
           )}
@@ -278,32 +303,42 @@ function SectionHeader({
 /** 单张工具卡：头部（标识 + 名称 + 版本 + 路径 + 开关）→ 中部摘要舱（默认模型 + 今日路由 + 档位说明）→ 底栏（状态 + 就地修复 + 详细）。 */
 function ToolCard({
   row,
-  version,
+  versionInfo,
   todayRoutes,
   selected,
   modelsCount,
   tierCount,
   busy,
+  updating,
+  anyUpdating,
   onSelect,
   onToggle,
   onRewire,
+  onUpdate,
 }: {
   row: AgentRow
-  version: string | null
+  versionInfo: AgentVersionRow | null
   todayRoutes: number | null
   selected?: boolean
   modelsCount: number
   tierCount: number
   busy: boolean
+  updating: boolean
+  anyUpdating: boolean
   onSelect: () => void
   onToggle: () => void
   onRewire: () => void
+  onUpdate?: () => void
 }) {
   const wired = row.group === "wired"
   const claude = row.agent === "claude-code"
   const model = row.wiring?.current_resolved || row.wiring?.current_model || ""
   const configPath = row.configPath ?? row.wiring?.config_path ?? null
   const canInlineRepair = wired && row.tone === "danger" && (Boolean(row.wiring?.drift) || isCustomAgent(row.agent))
+  const versionTag = formatVersionTag(versionInfo?.version)
+  const latestTag = formatVersionTag(versionInfo?.latest_version)
+  const hasUpdate = isAgentUpdateAvailable(versionInfo)
+  const canAutoUpdate = hasUpdate && canRunAgentUpdate(versionInfo) && Boolean(onUpdate)
   const statusTone: StatusTone = !wired
     ? (row.supported ? "neutral" : "muted")
     : row.tone === "danger"
@@ -330,9 +365,17 @@ function ToolCard({
         <TactileButton variant="row" type="button" onClick={onSelect} className="flex min-w-0 flex-1 flex-col gap-0.5 text-left">
           <span className="flex min-w-0 items-center gap-1.5">
             <span className="truncate text-[14.5px] font-bold text-jn-text">{row.name}</span>
-            {version && (
+            {versionTag && (
               <span className="shrink-0 rounded-full bg-jn-well px-1.5 py-[1px] font-mono text-[9.5px] font-semibold text-jn-text-3">
-                {version.startsWith("v") ? version : `v${version}`}
+                {versionTag}
+              </span>
+            )}
+            {hasUpdate && !canAutoUpdate && latestTag && (
+              <span
+                className="shrink-0 rounded-full bg-jn-warning-soft px-1.5 py-[1px] font-mono text-[9.5px] font-semibold text-jn-warning-ink"
+                title={`官方最新 ${latestTag} · ${versionInfo?.update_note ?? ""}`}
+              >
+                新 {latestTag}
               </span>
             )}
           </span>
@@ -410,6 +453,18 @@ function ToolCard({
       <div className="flex h-6 shrink-0 items-center gap-1.5">
         <StatusPill tone={statusTone} className="max-w-[175px] overflow-hidden">{row.status}</StatusPill>
         <span className="min-w-0 flex-1" />
+        {canAutoUpdate && (
+          <button
+            type="button"
+            disabled={busy || anyUpdating}
+            onClick={onUpdate}
+            title={`更新到 ${latestTag ?? "最新版"}（${versionInfo?.update_command ?? ""}）`}
+            className="jn-interactive inline-flex h-6 shrink-0 items-center gap-1 rounded-full bg-jn-warning-soft px-2 text-[11px] font-semibold text-jn-warning-ink hover:brightness-95 disabled:opacity-45"
+          >
+            <Icon name={updating ? "loading" : "update"} size="xs" className={updating ? "animate-spin" : undefined} />
+            {updating ? "更新中" : `更新 ${latestTag ?? ""}`}
+          </button>
+        )}
         {canInlineRepair && (
           <button
             type="button"

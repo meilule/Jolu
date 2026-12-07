@@ -319,7 +319,13 @@ export function Bot({
   })
 
   return (
-    <span className={cn("cbot-wrap", className)} style={{ width: size, height: size }}>
+    <span
+      className={cn("cbot-wrap", onFacePointerDown && "cursor-grab active:cursor-grabbing", className)}
+      data-bot-face={onFacePointerDown ? "true" : undefined}
+      onPointerDown={onFacePointerDown}
+      onClick={handleFaceClick}
+      style={{ width: size, height: size }}
+    >
       <svg
         ref={svgRef}
         width={size}
@@ -345,8 +351,6 @@ export function Bot({
               stroke="var(--pn-capsule-bot-stroke)"
               strokeWidth={1}
               className={pokeable && !isAlertExpr(expr) ? "cbot-face-hit" : undefined}
-              onPointerDown={onFacePointerDown}
-              onClick={handleFaceClick}
             />
             {!riveReady && (
               <g ref={eyesRef} className="cbot-eyes" style={{ filter: `drop-shadow(0 0 ${n(Math.max(1.5, F * 0.1))}px var(--glow))`, pointerEvents: "none" }}>

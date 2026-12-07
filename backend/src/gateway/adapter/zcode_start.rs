@@ -27,9 +27,10 @@ fn user_agent() -> String {
     format!("ZCode/{} ai-sdk/anthropic/3.0.81", crate::zcode_quota::app_version())
 }
 
-/// ZCode 4.0.0 官方 GLM 模型规范 ID 名单（来源 `packages/shared/src/official-glm-model-id.ts`）。
-/// 余额桶把模型写成小写（`glm-5.3-flash`），请求要用这里的规范写法；不认识的名字按桶里原样保留。
+/// ZCode 4.x 官方 GLM 模型规范 ID 名单（对齐 zcode 0.1.80，含 GLM-5.4）。
+/// 余额桶把模型写成小写（`glm-5.4`、`glm-5.3-flash`），请求要用这里的规范写法；不认识的名字按桶里原样保留。
 const KNOWN_MODELS: &[&str] = &[
+    "GLM-5.4",
     "GLM-5.3",
     "GLM-5.3-Flash",
     "GLM-5V-Turbo",

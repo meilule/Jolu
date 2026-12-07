@@ -1,6 +1,7 @@
 //! 供应商连接：增删改、凭据、模型清单与本机导入。
 
 use tauri::{Emitter, Manager, State};
+use tauri_plugin_dialog::DialogExt;
 
 use crate::app::state::{
     data_paths, invalidate_network_cache, with_database, with_reader, Cfg, Db, DbRead,
@@ -11,14 +12,63 @@ use crate::{
     refresh_tray_menu, update_tray_icon, validation,
 };
 
-/// 本机导入扫描：CC Switch / Claude Code / Codex 的现有上游读成草稿。
-/// 键不出后端——草稿里只有掩码，落库由 `providers_import_apply` 重读原文。
+/// 本机导入扫描：Magpie / CC Switch / Claude Code / Codex 的现有上游读成草稿。
+/// 键不出后端——草稿里只有掩码，落库由 `providers_import_apply` 重读原文或取后端暂存。
 #[tauri::command]
-pub(crate) fn providers_import_scan() -> Result<serde_json::Value, String> {
-    crate::gateway::import_sources::scan()
+pub(crate) async fn providers_import_scan(db: State<'_, DbRead>) -> Result<serde_json::Value, String> {
+    with_reader(db.0.clone(), move |conn| crate::gateway::import_sources::scan(conn)).await
 }
 
-/// 按引用落库导入的连接（走既有 `connections::add`：加密 / slug / 掩码全在正路里）。
+/// 选择 Magpie 便携目录或 `.magpie-backup` / `providers.json` 备份文件。
+#[tauri::command]
+pub(crate) async fn providers_import_pick_magpie(
+    app: tauri::AppHandle,
+    mode: String,
+) -> Result<Option<String>, String> {
+    let window = app.get_webview_window("main").ok_or("请从主面板选择路径")?;
+    let is_backup = mode == "backup";
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        if is_backup {
+            app.dialog()
+                .file()
+                .set_parent(&window)
+                .set_title("选择 Magpie 备份或 providers.json 文件")
+                .add_filter("Magpie 备份与配置", &["magpie-backup", "json"])
+                .blocking_pick_file()
+        } else {
+            app.dialog()
+                .file()
+                .set_parent(&window)
+                .set_title("选择 Magpie 配置目录或便携版 data 目录")
+                .blocking_pick_folder()
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    match picked {
+        None => Ok(None),
+        Some(path) => path
+            .into_path()
+            .map(|p| Some(p.display().to_string()))
+            .map_err(|e| e.to_string()),
+    }
+}
+
+/// 扫描用户手动选择的 Magpie 目录或解密 `.magpie-backup` 文件（明文键仅驻留后端暂存区）。
+#[tauri::command]
+pub(crate) async fn providers_import_scan_magpie(
+    db: State<'_, DbRead>,
+    path: String,
+    passphrase: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let target = std::path::PathBuf::from(path.trim());
+    with_reader(db.0.clone(), move |conn| {
+        crate::gateway::import_sources::scan_magpie_custom(conn, &target, passphrase.as_deref())
+    })
+    .await
+}
+
+/// 按引用落库导入的连接：网络刷新 / 鉴权与模型拉取全部在数据库锁之外执行，单条成功即落库保留已轮换令牌。
 #[tauri::command]
 pub(crate) async fn providers_import_apply(
     app: tauri::AppHandle,
@@ -26,18 +76,74 @@ pub(crate) async fn providers_import_apply(
     references: Vec<String>,
     serve: Option<bool>,
     auto_serve: Option<bool>,
-) -> Result<Vec<String>, String> {
+) -> Result<crate::gateway::import_sources::ApplyResult, String> {
+    use crate::gateway::import_sources::{
+        commit_api_draft, fetch_api_draft_models, resolve_apply_targets, ApplyFailure, ApplyResult,
+        ApplyTarget,
+    };
+
     let pool = db.0.clone();
     let should_serve = serve.or(auto_serve).unwrap_or(true);
-    let created = with_database(pool, move |conn| {
-        crate::gateway::import_sources::apply(conn, &references, should_serve)
-    })
-    .await?;
-    let _ = app.emit(crate::events::CONNECTIONS_CHANGED, ());
-    if should_serve {
-        crate::events::catalog_changed(&app);
+    let targets = tokio::task::spawn_blocking(move || resolve_apply_targets(&references))
+        .await
+        .map_err(|e| format!("读取导入任务失败：{e}"))??;
+
+    let mut created = Vec::new();
+    let mut failed = Vec::new();
+
+    for target in targets {
+        let ref_id = target.reference().to_string();
+        let display = target.display_name();
+        let outcome = match target {
+            ApplyTarget::Api(draft) => {
+                let draft_for_models = draft.clone();
+                let models = tokio::task::spawn_blocking(move || fetch_api_draft_models(&draft_for_models))
+                    .await
+                    .ok()
+                    .flatten();
+                with_database(pool.clone(), move |conn| {
+                    commit_api_draft(conn, &draft, models.as_deref(), should_serve)
+                })
+                .await
+            }
+            ApplyTarget::Sub(sub) => {
+                let ready = match tokio::task::spawn_blocking(move || {
+                    crate::gateway::magpie_handover::handover(&sub)
+                })
+                .await
+                {
+                    Ok(Ok(ready)) => Ok(ready),
+                    Ok(Err(reason)) => Err(reason),
+                    Err(e) => Err(format!("执行订阅接管任务失败：{e}")),
+                };
+                match ready {
+                    Ok(ready) => {
+                        with_database(pool.clone(), move |conn| {
+                            crate::gateway::magpie_handover::commit(conn, ready, should_serve)
+                        })
+                        .await
+                    }
+                    Err(reason) => Err(reason),
+                }
+            }
+        };
+        match outcome {
+            Ok(label) => created.push(label),
+            Err(reason) => failed.push(ApplyFailure {
+                reference: ref_id,
+                name: display,
+                reason,
+            }),
+        }
     }
-    Ok(created)
+
+    if !created.is_empty() {
+        let _ = app.emit(crate::events::CONNECTIONS_CHANGED, ());
+        if should_serve {
+            crate::events::catalog_changed(&app);
+        }
+    }
+    Ok(ApplyResult { created, failed })
 }
 
 #[tauri::command]
@@ -134,6 +240,10 @@ pub(crate) async fn gateway_refresh_models(app: tauri::AppHandle, connection_id:
             "trae" => crate::gateway::adapter::trae_models::models(&deps, &entry).await,
             "workbuddy" => crate::gateway::adapter::workbuddy::models(&deps, &connection_id).await,
             "croli" => crate::gateway::adapter::croli::models(&deps, &connection_id).await,
+            "mimo" => crate::gateway::adapter::mimo::models(&deps, &connection_id).await,
+            "minimax" => crate::gateway::adapter::minimax::models(&deps, &connection_id).await,
+            "codearts" => crate::gateway::adapter::codearts::models(&deps, &connection_id).await,
+            "antigravity" => crate::gateway::adapter::antigravity::models(&deps, &connection_id).await,
             _ => Err(format!("该平台没有可实时拉取的模型清单（{platform}）")),
         }?
     };
@@ -164,11 +274,11 @@ pub(crate) async fn gateway_refresh_models(app: tauri::AppHandle, connection_id:
 #[tauri::command]
 pub(crate) async fn fetch_remote_models(platform: String, base_url: String, secret: String, protocol: Option<String>) -> Result<Vec<String>, String> {
     // Gemini / Grok / Croli 走各自官方 OpenAI 兼容的 /models（Bearer 鉴权）；自定义供应商按所选协议鉴权
-    if !matches!(platform.as_str(), "claude" | "codex" | "gemini" | "grok" | "croli" | "custom" | "zcode" | "opencode") {
+    if !matches!(platform.as_str(), "claude" | "codex" | "gemini" | "grok" | "croli" | "mimo" | "minimax" | "codearts" | "ollama" | "custom" | "zcode" | "opencode") {
         return Err("不支持的平台".into());
     }
-    // 协议只对自定义供应商有效，其他平台忽略传入值（任务 4.3 再按需放开）
-    let protocol = if matches!(platform.as_str(),"custom"|"zcode"|"opencode") { protocol } else { None };
+    // 协议只对自定义供应商与多协议 API 平台有效，其他平台忽略传入值
+    let protocol = if matches!(platform.as_str(), "custom" | "zcode" | "opencode" | "mimo" | "minimax" | "codearts" | "ollama") { protocol } else { None };
     tauri::async_runtime::spawn_blocking(move || connections::fetch_models(&platform, protocol.as_deref(), &base_url, &secret))
         .await
         .map_err(|e| e.to_string())?
@@ -623,6 +733,37 @@ pub(crate) async fn rename_connection(
 pub(crate) async fn read_local_connections(app: tauri::AppHandle, db: State<'_, Db>, platform: String, kind: String, name: Option<String>, edition: Option<String>, serve: Option<bool>, auto_serve: Option<bool>) -> Result<LocalReadSummary, String> {
     if validation::isolated() { return Err("隔离验收环境禁止读取真实凭证".into()); }
     let should_serve = serve.or(auto_serve) == Some(true);
+    if platform == "codearts" {
+        if kind != "auth" {
+            return Err("华为云码道仅支持订阅授权或本机客户端导入".into());
+        }
+        let target_edition = edition.clone();
+        let imported = tauri::async_runtime::spawn_blocking(move || {
+            crate::codearts_local_auth::import_local(target_edition.as_deref())
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        let result = with_database(db.0.clone(), move |conn| {
+            let (_id, is_new) = provider_browser_auth::save_codearts_imported(
+                conn,
+                imported.session,
+                &imported.detection,
+                &imported.models,
+                should_serve,
+            )?;
+            Ok(LocalReadSummary {
+                added: usize::from(is_new),
+                existing: usize::from(!is_new),
+                warnings: vec![],
+            })
+        })
+        .await?;
+        let _ = app.emit(crate::events::CONNECTIONS_CHANGED, ());
+        if should_serve {
+            crate::events::catalog_changed(&app);
+        }
+        return Ok(result);
+    }
     if platform == "croli" {
         if kind != "auth" {
             return Err("Croli 本机登录导入仅支持订阅方式；API Key 请直接填写 csk_ 密钥保存".into());
@@ -721,3 +862,104 @@ pub(crate) async fn validate_restored_connection(id:&str,current:&connections::C
 
 #[derive(serde::Serialize)]
 pub(crate) struct LocalReadSummary { pub(crate) added: usize, pub(crate) existing: usize, pub(crate) warnings: Vec<String> }
+
+#[derive(serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum QuotaExtrasInput {
+    Clear,
+    Volcengine { access_key_id: String, secret_access_key: String },
+    Tencent { secret_id: String, secret_key: String },
+    Stepfun { paste: String },
+}
+
+#[derive(serde::Serialize)]
+pub(crate) struct QuotaExtrasResult {
+    pub(crate) has_quota_extras: bool,
+    pub(crate) quota_extras_hint: Option<String>,
+}
+
+/// 返回 StepFun Step Plan 官网页面一键复制会话的书签脚本。
+#[tauri::command]
+pub(crate) fn stepfun_plan_bookmarklet() -> String {
+    quota::plan_extras::stepfun_bookmarklet()
+}
+
+/// 保存或清除连接的套餐额度辅助凭据（火山 AK/SK、腾讯云 SecretId/Key、StepFun 网页会话）。
+/// 明文仅在后端校验并用 DPAPI 加密落库，绝不返回前端或写入日志。
+#[tauri::command]
+pub(crate) async fn connection_set_quota_extras(
+    app: tauri::AppHandle,
+    db: State<'_, Db>,
+    id: String,
+    input: QuotaExtrasInput,
+) -> Result<QuotaExtrasResult, String> {
+    if validation::isolated() {
+        return Err("隔离验收环境禁止保存套餐额度凭据".into());
+    }
+    let pool = db.0.clone();
+    let lookup_id = id.clone();
+    let creds = with_database(pool.clone(), move |conn| {
+        connections::creds_of(conn, &lookup_id).map_err(|e| e.to_string())
+    })
+    .await?
+    .ok_or("连接不存在")?;
+    let base_url = creds.base_url.as_deref().unwrap_or_default().to_string();
+    let expected_kind = quota::plan_extras::kind_for_base(&base_url);
+
+    let sealed_opt: Option<String> = match input {
+        QuotaExtrasInput::Clear => None,
+        QuotaExtrasInput::Volcengine { access_key_id, secret_access_key } => {
+            if expected_kind != Some(quota::plan_extras::ExtrasKind::Volcengine) {
+                return Err("当前连接不是火山方舟 Coding / Agent Plan 套餐地址".into());
+            }
+            let ak = access_key_id.trim();
+            let sk = secret_access_key.trim();
+            if ak.is_empty() || sk.is_empty() {
+                return Err("请同时填写 AccessKey ID 与 SecretAccessKey".into());
+            }
+            let extras = quota::plan_extras::StoredExtras::Volcengine {
+                access_key_id: ak.to_string(),
+                secret_access_key: sk.to_string(),
+            };
+            Some(quota::plan_extras::seal(&id, &extras)?)
+        }
+        QuotaExtrasInput::Tencent { secret_id, secret_key } => {
+            if expected_kind != Some(quota::plan_extras::ExtrasKind::TencentEnterprise) {
+                return Err("当前连接不是腾讯云企业版 Token Plan 套餐地址".into());
+            }
+            let sid = secret_id.trim();
+            let skey = secret_key.trim();
+            if sid.is_empty() || skey.is_empty() {
+                return Err("请同时填写 SecretId 与 SecretKey".into());
+            }
+            let extras = quota::plan_extras::StoredExtras::Tencent {
+                secret_id: sid.to_string(),
+                secret_key: skey.to_string(),
+            };
+            Some(quota::plan_extras::seal(&id, &extras)?)
+        }
+        QuotaExtrasInput::Stepfun { paste } => {
+            if expected_kind != Some(quota::plan_extras::ExtrasKind::StepFun) {
+                return Err("当前连接不是 StepFun Step Plan 套餐地址".into());
+            }
+            let site = if base_url.to_ascii_lowercase().contains("api.stepfun.ai") { "ai" } else { "com" };
+            let extras = quota::plan_extras::parse_stepfun_paste(site, &paste)?;
+            let check = extras.clone();
+            tauri::async_runtime::spawn_blocking(move || quota::plan_extras::verify_stepfun_session(&check))
+                .await
+                .map_err(|_| "验证 StepFun 会话异常".to_string())??;
+            Some(quota::plan_extras::seal(&id, &extras)?)
+        }
+    };
+
+    let hint = quota::plan_extras::hint_for(&id, sealed_opt.as_deref());
+    let has_quota_extras = sealed_opt.is_some();
+    let save_id = id.clone();
+    with_database(pool, move |conn| {
+        connections::set_quota_extras(conn, &save_id, sealed_opt.as_deref())
+    })
+    .await?;
+    invalidate_network_cache(&id);
+    let _ = app.emit(crate::events::CONNECTIONS_CHANGED, ());
+    Ok(QuotaExtrasResult { has_quota_extras, quota_extras_hint: hint })
+}

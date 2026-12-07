@@ -100,7 +100,10 @@ const makeWorkBuddySvg = (c1, c2, eye, gradId) => svgStrToDataUrl(
 const codexStrippedSvg = codexRawSvg.replace(/<path[^>]*fill="#fff"[^>]*><\/path>/, "")
 const piScaledSvg = svgStrToDataUrl(piRawSvg.replace('viewBox="0 0 800 800"', 'viewBox="110 110 580 580"'))
 const opencodeFixedLight = svgStrToDataUrl(opencodeRawSvg.replace(/fill="currentColor"/g, 'fill="#18201D"'))
-const qoderFixedLight = svgStrToDataUrl(qoderRawSvg.replace(/fill="currentColor"/g, 'fill="#18201D"'))
+const qoderStrippedSvg = qoderRawSvg
+  .replace(/<rect[^>]*\/><rect[^>]*\/>/, "")
+  .replace(/<g transform="[^"]*">([\s\S]*)<\/g>/, "$1")
+const qoderFixedLight = svgStrToDataUrl(qoderStrippedSvg.replace(/#101513/gi, "#18201D"))
 const kimiFixedLight = svgStrToDataUrl(kimiRawSvg.replace(/fill="currentColor"/g, 'fill="#18201D"'))
 
 // 剥离圆角矩形底板，保留各厂商真实品牌色彩（浅色/深色各自微调暗部明度），供 WebGL2 360° 三维晶雕与星坞小晶球共用
@@ -153,7 +156,7 @@ const LOGOS = {
   gemini: { light: geminiLogo, dark: geminiLogo },
   opencode: { light: opencodeFixedLight, dark: opencodeDark },
   dsh: { light: deepseekLogo, dark: deepseekLogo },
-  qoder: { light: qoderFixedLight, dark: qoderDark },
+  qoder: { light: qoderLight, dark: qoderLight },
   kimi: { light: kimiFixedLight, dark: kimiDark },
   workbuddy: { light: workbuddyLogo, dark: workbuddyLogo },
   pi: { light: piLogo, dark: piLogo },

@@ -1,19 +1,21 @@
-import { useEffect, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { gatewayApi, type ClientKeySummaryDto, type IssuedClientKeyDto } from "@/lib/gatewayApi"
+import { PLATFORMS } from "@/lib/platforms"
 import { useConnections } from "@/hooks/useConnections"
 import { useSettings } from "@/hooks/useSettings"
 import { useToast } from "@/components/ui/Toast"
 import { useLatestGate } from "@/hooks/useLatestGate"
 import { Icon } from "@/icons"
-import { Button, Checkbox, ConfirmDialog, Dialog, FormField, IconButton, Input, Select, StatusPill, Switch, Tabs } from "@/ui"
+import { Collapse } from "@/motion"
+import { Button, Checkbox, ConfirmDialog, Dialog, FormField, IconButton, Input, Select, StatusPill, Switch, Tabs, Tag } from "@/ui"
 import { cn } from "@/lib/utils"
 import {
   BUDGET_FIELDS, budgetForm, budgetFromForm, concurrencyOptions, expiresAtFrom, EXPIRY_CHOICES,
-  isExhausted, isExpired, KEY_ONCE_NOTICE, lastUsedText, limitText, parseModelList, TOKENS_LIMIT_NOTICE,
+  isExhausted, isExpired, KEY_ONCE_NOTICE, lastUsedText, limitText, parseModelList, spendLines, TOKENS_LIMIT_NOTICE,
   type BudgetForm,
 } from "./sharedAccess"
 
-const KEY_COLUMNS = "grid grid-cols-[minmax(180px,1.2fr)_minmax(120px,1fr)_minmax(140px,1fr)_minmax(120px,0.9fr)_96px_36px] gap-3"
+const KEY_COLUMNS = "grid grid-cols-[minmax(180px,1.2fr)_minmax(120px,1fr)_minmax(140px,1fr)_minmax(120px,0.9fr)_96px_96px] gap-3"
 
 /**
  * 模型路由 · 对外访问（Jolu.pen「统一网关 · R2 重设计」V6 画板 RMna2）：
@@ -40,6 +42,15 @@ export function AccessPanel({ port, shared, busy, onSharedChange, run, models }:
   const [form, setForm] = useState(emptyForm)
   const [editing, setEditing] = useState<{ name: string; form: BudgetForm; accounts: string[]; concurrency: number | null; error: string | null } | null>(null)
   const [revoking, setRevoking] = useState<string | null>(null)
+  const [copiedRow, setCopiedRow] = useState<string | null>(null)
+  const [revealed, setRevealed] = useState<{ name: string; key: string } | null>(null)
+  const [revealing, setRevealing] = useState<string | null>(null)
+  const copyTimerRef = useRef<number | null>(null)
+  const revealGate = useLatestGate()
+
+  useEffect(() => () => {
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
+  }, [])
 
   // 挂载与每次操作之后都会调 load：只认最新一次的结果（见 lib/latestGate.ts）
   const loadGate = useLatestGate()
@@ -89,6 +100,38 @@ export function AccessPanel({ port, shared, busy, onSharedChange, run, models }:
     window.setTimeout(() => setCopied(false), 2000)
   }
 
+  const copyClientKey = async (name: string) => {
+    try {
+      await gatewayApi.copyClientKey(name)
+      setCopiedRow(name)
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null
+        setCopiedRow((current) => (current === name ? null : current))
+      }, 1800)
+      toast.success("已复制客户端 Key", name)
+    } catch (reason) {
+      toast.danger("复制 Key 失败", String(reason))
+    }
+  }
+
+  const toggleReveal = async (name: string) => {
+    if (revealed?.name === name) {
+      setRevealed(null)
+      return
+    }
+    const isLatest = revealGate.begin()
+    setRevealing(name)
+    try {
+      const key = await gatewayApi.revealClientKey(name)
+      if (isLatest()) setRevealed({ name, key })
+    } catch (reason) {
+      if (isLatest()) toast.danger("读取 Key 失败", String(reason))
+    } finally {
+      if (isLatest()) setRevealing(null)
+    }
+  }
+
   return (
     <div className="flex min-w-0 flex-col gap-3.5">
       <section className="flex items-center gap-3.5 rounded-jn-card border border-jn-line bg-jn-surface px-5 py-[18px] shadow-jn-surface">
@@ -121,6 +164,7 @@ export function AccessPanel({ port, shared, busy, onSharedChange, run, models }:
             onOpenChange={(open) => { if (!open && !busy) { setIssuing(false); setIssued(null) } }}
             preventClose={busy}
             width="md"
+            placement="top"
             title="签发客户端 Key"
             description="局域网设备接入时使用；本机回环访问不需要 Key。"
             footerStart={issued ? KEY_ONCE_NOTICE : `留空即不限 · ${TOKENS_LIMIT_NOTICE}`}
@@ -162,31 +206,39 @@ export function AccessPanel({ port, shared, busy, onSharedChange, run, models }:
               <FormField label="模型白名单" hint="逗号分隔，留空 = 全部模型">
                 <Input size="lg" value={form.models} disabled={busy || Boolean(issued)} onChange={(event) => setForm({ ...form, models: event.target.value })} placeholder="group/daily, gpt-5" aria-label="模型白名单" />
               </FormField>
-              <Checkbox
-                checked={form.readOnly}
-                disabled={busy || Boolean(issued)}
-                label="只读（只能查询，例如读取模型列表）"
-                onChange={(checked) => setForm({ ...form, readOnly: checked })}
-              />
-              {issued && (
-                <div className="flex flex-col gap-2 rounded-[16px] border border-jn-primary-soft bg-jn-primary-wash p-3.5" data-issued-key>
-                  <span className="flex items-center gap-1.5 text-xs font-semibold text-jn-primary-ink">
-                    <Icon name="success" size="sm" />
-                    已签发「{issued.name}」
-                  </span>
-                  <div className="flex items-center gap-2 rounded-xl bg-jn-surface px-3 py-2">
-                    <code className="min-w-0 flex-1 break-all font-mono text-xs font-medium text-jn-text">{issued.key}</code>
-                    <Button kind="soft" size="sm" icon="copy" onClick={() => copyKey(issued.key)}>{copied ? "已复制" : "复制 Key"}</Button>
+              <div className="flex items-center gap-2.5">
+                <Checkbox
+                  id="issue-key-readonly"
+                  checked={form.readOnly}
+                  disabled={busy || Boolean(issued)}
+                  label="只读（只能查询，例如读取模型列表）"
+                  onChange={(checked) => setForm({ ...form, readOnly: checked })}
+                />
+                <label htmlFor="issue-key-readonly" className="cursor-pointer select-none text-[13px] text-jn-text">
+                  只读（只能查询，例如读取模型列表）
+                </label>
+              </div>
+              <Collapse open={Boolean(issued)}>
+                {issued && (
+                  <div className="flex flex-col gap-2 rounded-[16px] border border-jn-primary-soft bg-jn-primary-wash p-3.5" data-issued-key>
+                    <span className="flex items-center gap-1.5 text-xs font-semibold text-jn-primary-ink">
+                      <Icon name="success" size="sm" />
+                      已签发「{issued.name}」
+                    </span>
+                    <div className="flex items-center gap-2 rounded-xl bg-jn-surface px-3 py-2">
+                      <code className="min-w-0 flex-1 break-all font-mono text-xs font-medium text-jn-text">{issued.key}</code>
+                      <Button kind="soft" size="sm" icon="copy" onClick={() => copyKey(issued.key)}>{copied ? "已复制" : "复制 Key"}</Button>
+                    </div>
                   </div>
-                </div>
-              )}
+                )}
+              </Collapse>
             </div>
           </Dialog>
 
           <div className="overflow-x-auto rounded-jn-card border border-jn-line bg-jn-surface p-3 shadow-jn-surface">
-          <div className="flex min-w-[740px] flex-col gap-0.5">
+          <div className="flex min-w-[760px] flex-col gap-1">
             <div className={cn(KEY_COLUMNS, "items-center px-2.5 pb-1.5 text-[12px] font-medium text-jn-text-3")}>
-              <span>客户端</span><span>访问范围</span><span>今日请求</span><span>状态 / 有效期</span><span>最近使用</span><span />
+              <span>客户端</span><span>访问范围</span><span>今日请求</span><span>状态 / 有效期</span><span>最近使用</span><span className="text-right">操作</span>
             </div>
             {error && <div className="px-2.5 py-4 text-[12px] text-jn-danger">读取失败：{error}</div>}
             {rows !== null && rows.length === 0 && !error && (
@@ -199,66 +251,188 @@ export function AccessPanel({ port, shared, busy, onSharedChange, run, models }:
               const exhausted = isExhausted(row)
               const expired = isExpired(row, now)
               const editingRow = editing?.name === row.name
+              const isRevealed = revealed?.name === row.name
               const tone = expired || exhausted ? "danger" : "success"
+              const spend = spendLines(row)
+              const toggleRow = () => {
+                if (busy) return
+                setRevealed((current) => (current?.name === row.name && !editingRow ? current : null))
+                setEditing(editingRow ? null : { name: row.name, form: budgetForm(row.budget), accounts: row.accounts ?? [], concurrency: row.max_concurrency ?? null, error: null })
+              }
               return (
-                <div key={row.name} className={cn(KEY_COLUMNS, "items-center rounded-[14px] px-2.5 py-2 odd:bg-jn-well")}>
-                  <span className="flex min-w-0 items-center gap-2.5">
-                    <span className="flex size-8 shrink-0 items-center justify-center rounded-[11px] bg-jn-surface">
-                      <RowIcon row={row} />
-                    </span>
-                    <span className="flex min-w-0 flex-col gap-px">
-                      <span className="truncate text-[13px] font-semibold text-jn-text" title={row.name}>{row.name}</span>
-                      <code className="truncate font-mono text-[11px] text-jn-text-3" title={row.masked}>{row.masked}</code>
-                    </span>
-                  </span>
-                  <span className="min-w-0 truncate text-[12.5px] text-jn-text-2" title={row.models?.join("、")}>{scopeText(row)}</span>
-                  <span className="flex min-w-0 flex-col gap-1">
-                    <span className={cn("text-[12.5px] font-semibold tabular-nums", exhausted ? "text-jn-danger" : "text-jn-text")}>
-                      {row.today_requests} / {limitText(row.requests_per_day)}
-                    </span>
-                    {row.requests_per_day !== null && (
-                      <span className="h-1.5 w-[130px] overflow-hidden rounded-full bg-jn-track">
-                        <span className={cn("block h-full rounded-full", exhausted ? "bg-jn-danger" : "bg-jn-primary")}
-                          style={{ width: `${Math.min(100, Math.round((row.today_requests / row.requests_per_day) * 100))}%` }} />
-                      </span>
+                <div
+                  key={row.name}
+                  className={cn(
+                    "flex flex-col rounded-[14px] transition-colors",
+                    editingRow ? "bg-jn-well ring-1 ring-jn-line" : "odd:bg-jn-well",
+                  )}
+                >
+                  <div
+                    onClick={toggleRow}
+                    className={cn(
+                      KEY_COLUMNS,
+                      "cursor-pointer items-center rounded-[14px] px-2.5 py-2 hover:bg-jn-primary-wash/50",
                     )}
-                  </span>
-                  <span className="flex min-w-0 flex-col gap-1">
-                    <StatusPill tone={tone} className="self-start">{expired ? "已过期" : exhausted ? "今日已用满" : "有效"}</StatusPill>
-                    <span className="text-[11px] text-jn-text-3">{row.expires_ms === null ? "永不过期" : `剩余 ${daysLeft(row.expires_ms, now)} 天`}</span>
-                  </span>
-                  <span className="min-w-0 truncate text-[12px] text-jn-text-3">{lastUsedText(row.last_used_ms, now)}</span>
-                  <span className="justify-self-end">
-                    <IconButton icon="more" label={`调整 ${row.name}`} size="sm" disabled={busy}
-                      onClick={() => setEditing(editingRow ? null : { name: row.name, form: budgetForm(row.budget), accounts: row.accounts ?? [], concurrency: row.max_concurrency ?? null, error: null })} />
-                  </span>
+                  >
+                    <span className="flex min-w-0 items-center gap-2.5">
+                      <span className="flex size-8 shrink-0 items-center justify-center rounded-[11px] bg-jn-surface">
+                        <RowIcon row={row} />
+                      </span>
+                      <span className="flex min-w-0 flex-col gap-px">
+                        <span className="truncate text-[13px] font-semibold text-jn-text" title={row.name}>{row.name}</span>
+                        <code className="truncate font-mono text-[11px] text-jn-text-3" title={row.masked}>{row.masked}</code>
+                      </span>
+                    </span>
+                    <span className="min-w-0 truncate text-[12.5px] text-jn-text-2" title={row.models?.join("、")}>{scopeText(row)}</span>
+                    <span className="flex min-w-0 flex-col gap-1">
+                      <span className={cn("text-[12.5px] font-semibold tabular-nums", exhausted ? "text-jn-danger" : "text-jn-text")}>
+                        {row.today_requests} / {limitText(row.requests_per_day)}
+                      </span>
+                      {row.requests_per_day !== null && (
+                        <span className="h-1.5 w-[130px] overflow-hidden rounded-full bg-jn-track">
+                          <span className={cn("block h-full rounded-full", exhausted ? "bg-jn-danger" : "bg-jn-primary")}
+                            style={{ width: `${Math.min(100, Math.round((row.today_requests / row.requests_per_day) * 100))}%` }} />
+                        </span>
+                      )}
+                    </span>
+                    <span className="flex min-w-0 flex-col gap-1">
+                      <StatusPill tone={tone} className="self-start">{expired ? "已过期" : exhausted ? "今日已用满" : "有效"}</StatusPill>
+                      <span className="text-[11px] text-jn-text-3">{row.expires_ms === null ? "永不过期" : `剩余 ${daysLeft(row.expires_ms, now)} 天`}</span>
+                    </span>
+                    <span className="min-w-0 truncate text-[12px] text-jn-text-3">{lastUsedText(row.last_used_ms, now)}</span>
+                    <span
+                      className="flex items-center justify-end gap-1"
+                      onClick={(event) => event.stopPropagation()}
+                    >
+                      <IconButton
+                        icon={copiedRow === row.name ? "check" : "copy"}
+                        label={copiedRow === row.name ? `已复制 ${row.name} 的 Key` : `复制 ${row.name} 的 Key`}
+                        size="sm"
+                        disabled={busy}
+                        className={cn(copiedRow === row.name && "bg-jn-primary-soft text-jn-primary-ink")}
+                        onClick={() => void copyClientKey(row.name)}
+                      />
+                      <IconButton
+                        icon={editingRow ? "collapse" : "expand"}
+                        label={editingRow ? `收起 ${row.name}` : `调整 ${row.name}`}
+                        aria-expanded={editingRow}
+                        size="sm"
+                        disabled={busy}
+                        onClick={toggleRow}
+                      />
+                      <IconButton
+                        icon="delete"
+                        label={`撤销 ${row.name}`}
+                        size="sm"
+                        disabled={busy}
+                        className="text-jn-text-3 hover:bg-jn-danger-soft hover:text-jn-danger"
+                        onClick={() => setRevoking(row.name)}
+                      />
+                    </span>
+                  </div>
+
                   {editingRow && editing && (
-                    <div className={cn(KEY_COLUMNS, "col-span-full flex flex-col gap-2.5 rounded-[14px] bg-jn-stage px-3.5 py-3")} data-limits-editor>
-                      <div className="col-span-full flex flex-col gap-1.5">
-                        <span className="text-[11px] text-jn-text-3">每日上限与同时请求数 · 留空即不限</span>
-                        <div className="grid grid-cols-4 gap-2">
-                          {BUDGET_FIELDS.map((field) => (
-                            <label key={field.key} className="flex flex-col gap-1">
-                              <span className="text-[11px] text-jn-text-3">{field.label}</span>
-                              <Input size="md" aria-label={`${row.name} ${field.label}`} inputMode={field.money ? "decimal" : "numeric"}
-                                value={editing.form[field.key]}
-                                onChange={(event) => setEditing({ ...editing, form: { ...editing.form, [field.key]: event.target.value }, error: null })} />
-                            </label>
-                          ))}
-                          <label className="flex flex-col gap-1">
-                            <span className="text-[11px] text-jn-text-3">同时请求数</span>
-                            <Select width="full" label={`${row.name} 的同时请求数`} value={String(editing.concurrency ?? 0)} disabled={busy}
-                              onChange={(value) => setEditing({ ...editing, concurrency: Number(value) || null })}
-                              options={concurrencyOptions(editing.concurrency).map((option) => ({ value: String(option.value), label: option.label }))} />
-                          </label>
+                    <div className="px-2.5 pb-2.5">
+                      <div className="flex flex-col gap-3.5 rounded-[14px] border border-jn-line bg-jn-surface p-4" data-limits-editor>
+                        <div className="flex flex-wrap items-center gap-2 rounded-[12px] border border-jn-line bg-jn-well px-3 py-2" data-client-key-bar>
+                          <span className="shrink-0 text-[11.5px] font-medium text-jn-text-3">客户端 Key</span>
+                          <code className={cn("min-w-0 flex-1 font-mono text-[12px] font-medium text-jn-text", isRevealed ? "break-all select-all" : "truncate")}>
+                            {isRevealed && revealed ? revealed.key : row.masked}
+                          </code>
+                          <IconButton
+                            icon={isRevealed ? "eyeOff" : "eye"}
+                            label={isRevealed ? `隐藏 ${row.name} 的 Key` : `显示 ${row.name} 的完整 Key`}
+                            size="sm"
+                            disabled={busy || revealing === row.name}
+                            onClick={() => void toggleReveal(row.name)}
+                          />
+                          <Button
+                            kind={copiedRow === row.name ? "soft" : "ghost"}
+                            size="sm"
+                            icon={copiedRow === row.name ? "check" : "copy"}
+                            disabled={busy}
+                            className={copiedRow === row.name ? undefined : "bg-jn-surface"}
+                            onClick={() => void copyClientKey(row.name)}
+                          >
+                            {copiedRow === row.name ? "已复制" : "复制 Key"}
+                          </Button>
                         </div>
-                        <span className="text-[11px] text-jn-text-3">只能使用这些账号（全不勾 = 不限）</span>
-                        <AccountChecks accounts={editing.accounts} onToggle={(id) => setEditing({
-                          ...editing,
-                          accounts: editing.accounts.includes(id) ? editing.accounts.filter((item) => item !== id) : [...editing.accounts, id],
-                        })} />
-                        {editing.error && <span className="text-[11px] text-jn-danger">{editing.error}</span>}
-                        <div className="flex items-center gap-2">
+
+                        <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-b border-jn-line pb-3 text-[12px]">
+                          <span className="text-jn-text-3">
+                            创建于 <span className="tabular-nums text-jn-text-2">{formatCreatedDate(row.created_ms)}</span>
+                          </span>
+                          <span className="text-jn-text-3">
+                            每日请求上限 <span className="font-medium text-jn-text">{limitText(row.requests_per_day)}</span>
+                          </span>
+                          {row.read_only && <Tag>只读</Tag>}
+                          {spend.length > 0 && (
+                            <span className="flex flex-wrap items-center gap-3 text-jn-text-3">
+                              {spend.map((line) => (
+                                <span key={line.label} className="tabular-nums">
+                                  {line.label} <span className="font-medium text-jn-text">{line.tokens}</span> · {line.cost}
+                                </span>
+                              ))}
+                            </span>
+                          )}
+                        </div>
+
+                        {row.models && row.models.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-[11.5px] text-jn-text-3">模型白名单：</span>
+                            {row.models.map((model) => (
+                              <Tag key={model} className="font-mono">{model}</Tag>
+                            ))}
+                          </div>
+                        )}
+
+                        <div className="flex flex-col gap-2">
+                          <span className="text-[12px] font-medium text-jn-text-2">Token 与费用上限 · 留空即不限</span>
+                          <div className="grid grid-cols-3 gap-3">
+                            {BUDGET_FIELDS.map((field) => (
+                              <label key={field.key} className="flex flex-col gap-1.5">
+                                <span className="text-[11.5px] font-medium text-jn-text-2">{field.label}</span>
+                                <Input
+                                  size="lg"
+                                  placeholder="不限"
+                                  aria-label={`${row.name} ${field.label}`}
+                                  inputMode={field.money ? "decimal" : "numeric"}
+                                  className="border-jn-line"
+                                  value={editing.form[field.key]}
+                                  onChange={(event) => setEditing({ ...editing, form: { ...editing.form, [field.key]: event.target.value }, error: null })}
+                                />
+                              </label>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-end gap-3">
+                          <label className="flex w-[180px] flex-col gap-1.5">
+                            <span className="text-[11.5px] font-medium text-jn-text-2">同时请求数</span>
+                            <Select
+                              width="full"
+                              label={`${row.name} 的同时请求数`}
+                              className="border border-jn-line"
+                              value={String(editing.concurrency ?? 0)}
+                              disabled={busy}
+                              onChange={(value) => setEditing({ ...editing, concurrency: Number(value) || null })}
+                              options={concurrencyOptions(editing.concurrency).map((option) => ({ value: String(option.value), label: option.label }))}
+                            />
+                          </label>
+                          <span className="pb-2.5 text-[11.5px] text-jn-text-3">超出的并发请求自动排队，不会直接拒绝</span>
+                        </div>
+
+                        <div className="flex flex-col gap-2">
+                          <span className="text-[12px] font-medium text-jn-text-2">只能使用这些账号（全不勾 = 不限）</span>
+                          <AccountChecks accounts={editing.accounts} onToggle={(id) => setEditing({
+                            ...editing,
+                            accounts: editing.accounts.includes(id) ? editing.accounts.filter((item) => item !== id) : [...editing.accounts, id],
+                          })} />
+                        </div>
+
+                        {editing.error && <span className="text-[12px] text-jn-danger">{editing.error}</span>}
+
+                        <div className="flex items-center gap-2 border-t border-jn-line pt-3">
                           <Button kind="primary" size="sm" disabled={busy} onClick={async () => {
                             const parsed = budgetFromForm(editing.form)
                             if (parsed.error !== undefined) { setEditing({ ...editing, error: parsed.error }); return }
@@ -273,6 +447,10 @@ export function AccessPanel({ port, shared, busy, onSharedChange, run, models }:
                             }
                           }}>保存限额</Button>
                           <Button kind="ghost" size="sm" disabled={busy} onClick={() => setEditing(null)}>取消</Button>
+                          <span className="min-w-0 flex-1" />
+                          <Button kind="danger" size="sm" icon="delete" disabled={busy} onClick={() => setRevoking(row.name)}>
+                            撤销 Key
+                          </Button>
                         </div>
                       </div>
                     </div>
@@ -285,7 +463,7 @@ export function AccessPanel({ port, shared, busy, onSharedChange, run, models }:
 
           <p className="flex items-center gap-2 text-[11px] text-jn-text-3">
             <Icon name="shield" size="sm" className="shrink-0" />
-            Key 原文只在签发时显示一次。行尾菜单可调整限额、账号范围或撤销。
+            客户端 Key 已加密保存在本机，可随时点行尾复制图标重用；点击行可查看明文、调整限额与账号范围，点删除可立即撤销。
           </p>
         </section>
       ) : (
@@ -299,12 +477,15 @@ export function AccessPanel({ port, shared, busy, onSharedChange, run, models }:
           title={`撤销「${revoking}」？`}
           description="删除后这个 Key 立即失效，使用它的设备会收到 401；历史路由流水的归属保留。"
           confirmText="撤销"
+          kind="danger"
           loading={busy}
           onConfirm={() => {
             const name = revoking
             setRevoking(null)
             void run(async () => {
               await gatewayApi.revokeClientKey(name)
+              setEditing((current) => (current?.name === name ? null : current))
+              setRevealed((current) => (current?.name === name ? null : current))
               await load()
             }, `已撤销「${name}」`)
           }}
@@ -329,6 +510,11 @@ function scopeText(row: ClientKeySummaryDto): string {
 
 function daysLeft(expiresMs: number, now: number): number {
   return Math.max(0, Math.ceil((expiresMs - now) / 86_400_000))
+}
+
+function formatCreatedDate(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return "—"
+  return new Date(ms).toLocaleDateString("zh-CN")
 }
 
 /** 连接地址与示例页签（沿用 V5-4 的地址卡与接入示例；IP 白名单无 V6 画板，保留在此页签）。 */
@@ -424,15 +610,51 @@ function CopyBtn({ label, onClick }: { label: string; onClick: () => void }) {
 
 function AccountChecks({ accounts, onToggle }: { accounts: string[]; onToggle: (id: string) => void }) {
   const { connections } = useConnections()
+  const duplicateNames = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const c of connections) counts.set(c.name, (counts.get(c.name) ?? 0) + 1)
+    return new Set([...counts.entries()].filter(([, n]) => n > 1).map(([name]) => name))
+  }, [connections])
+  const platformName = (id: string) => PLATFORMS.find((p) => p.id === id)?.name ?? id
+
   return (
-    <div className="flex flex-wrap gap-x-4 gap-y-1.5">
-      {connections.map((connection) => (
-        <label key={connection.id} className="flex items-center gap-1.5 text-[12px] text-jn-text">
-          <input type="checkbox" checked={accounts.includes(connection.id)} onChange={() => onToggle(connection.id)} className="size-3.5 accent-[var(--jn-primary)]" />
-          {connection.name}
-        </label>
-      ))}
-      {connections.length === 0 && <span className="text-[11px] text-jn-text-3">还没有连接</span>}
+    <div className="flex flex-wrap gap-2">
+      {connections.map((connection) => {
+        const checked = accounts.includes(connection.id)
+        const showPlatform = duplicateNames.has(connection.name)
+        return (
+          <button
+            key={connection.id}
+            type="button"
+            role="checkbox"
+            aria-checked={checked}
+            onClick={() => onToggle(connection.id)}
+            className={cn(
+              "jn-interactive inline-flex cursor-pointer items-center gap-2 rounded-[10px] border px-2.5 py-1.5 text-[12px] transition-colors",
+              checked
+                ? "border-jn-primary bg-jn-primary-wash font-medium text-jn-primary-ink"
+                : "border-jn-line bg-jn-well text-jn-text hover:bg-jn-surface",
+            )}
+          >
+            <span
+              aria-hidden
+              className={cn(
+                "flex size-4 shrink-0 items-center justify-center rounded-[5px] border-[1.5px] transition-colors",
+                checked ? "border-transparent bg-jn-primary text-jn-on-primary" : "border-jn-text-3 bg-jn-surface",
+              )}
+            >
+              {checked && <Icon name="check" size="xs" />}
+            </span>
+            <span className="truncate">{connection.name}</span>
+            {showPlatform && (
+              <span className="rounded bg-jn-surface/80 px-1.5 py-0.5 text-[10.5px] font-normal text-jn-text-3">
+                {platformName(connection.platformId)}
+              </span>
+            )}
+          </button>
+        )
+      })}
+      {connections.length === 0 && <span className="text-[11.5px] text-jn-text-3">还没有连接</span>}
     </div>
   )
 }

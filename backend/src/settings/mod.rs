@@ -471,6 +471,32 @@ mod tests {
     }
 
     #[test]
+    fn bot_orb_linkage_switches_default_on_and_survive_reload() {
+        let old: Settings = serde_json::from_str("{}").expect("空配置应补齐独立圆球默认开关");
+        assert!(old.island_linkage.bot_orb_enabled);
+        assert!(old.island_linkage.bot_orb_sound);
+        assert!(old.island_linkage.bot_orb_touch_play);
+        assert!(old.island_linkage.bot_orb_auto_hide);
+
+        let dir = std::env::temp_dir().join(format!("jolu-bot-orb-settings-{}", std::process::id()));
+        let store = Store::load(&dir);
+        store
+            .try_update(|settings| {
+                settings.island_linkage.bot_orb_enabled = false;
+                settings.island_linkage.bot_orb_sound = false;
+                settings.island_linkage.bot_orb_touch_play = false;
+                settings.island_linkage.bot_orb_auto_hide = false;
+            })
+            .expect("应能保存关闭态独立圆球开关");
+        let restored = Store::load(&dir).get();
+        assert!(!restored.island_linkage.bot_orb_enabled);
+        assert!(!restored.island_linkage.bot_orb_sound);
+        assert!(!restored.island_linkage.bot_orb_touch_play);
+        assert!(!restored.island_linkage.bot_orb_auto_hide);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn auto_update_preference_defaults_on_and_survives_reload() {
         let old: Settings = serde_json::from_str("{}").unwrap();
         assert!(old.auto_check_updates);

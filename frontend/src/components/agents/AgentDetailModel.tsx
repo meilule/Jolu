@@ -67,9 +67,9 @@ export function ClaudeModelSettings(props: AgentDetailProps) {
   )
 }
 
-/** 非 Claude 工具的模型设置：摘要条 + 只读当前模型 + 模型清单入口。 */
+/** 非 Claude 工具的模型设置：摘要条 + 只读当前模型 + 模型清单入口与同步按钮。 */
 export function GenericModelSettings(props: AgentDetailProps) {
-  const { row, models, sourceNotes, onOpenModels } = props
+  const { row, models, sourceNotes, busy, onOpenModels, onRewire } = props
   const current = row.wiring?.current_resolved || row.wiring?.current_model
   return (
     <div className="flex min-w-0 flex-col gap-3.5">
@@ -89,15 +89,18 @@ export function GenericModelSettings(props: AgentDetailProps) {
         </div>
       </section>
 
-      <section className="flex items-center gap-3 rounded-jn-card border border-jn-line bg-jn-surface px-4 py-3 shadow-jn-surface">
+      <section className="flex flex-wrap items-center gap-3 rounded-jn-card border border-jn-line bg-jn-surface px-4 py-3 shadow-jn-surface">
         <span className="flex size-9 shrink-0 items-center justify-center rounded-[12px] bg-jn-well">
           <Icon name="blocks" size="md" className="text-jn-text-2" />
         </span>
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="truncate text-[13.5px] font-bold text-jn-text">模型列表有 {models.length} 个模型</span>
-          <span className="truncate text-[11.5px] text-jn-text-3">来自已启用厂商模型池与模型组合</span>
+          <span className="truncate text-[11.5px] text-jn-text-3">厂商新增或调整模型后，可点「同步配置」重新写入</span>
         </span>
-        <Button kind="ghost" size="sm" icon="external" onClick={onOpenModels}>查看模型</Button>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <Button kind="ghost" size="sm" icon="refresh" disabled={busy} onClick={onRewire}>同步配置</Button>
+          <Button kind="ghost" size="sm" icon="external" onClick={onOpenModels}>查看模型</Button>
+        </div>
       </section>
     </div>
   )

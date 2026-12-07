@@ -54,6 +54,8 @@ function toConnection(d: ConnectionDto): Connection {
     budgetDailyUsd: d.budget_daily_usd ?? null,
     budgetMonthlyUsd: d.budget_monthly_usd ?? null,
     budgetAction: d.budget_action ?? "alert",
+    hasQuotaExtras: d.has_quota_extras ?? false,
+    quotaExtrasHint: d.quota_extras_hint ?? null,
   }
 }
 
@@ -152,6 +154,7 @@ export function useConnections() {
     async (input: {
       service?: string | null
       protocol?: "openai" | "anthropic" | null
+      edition?: string | null
       platform: string
       kind: "auth" | "api"
       name: string

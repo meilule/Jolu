@@ -47,7 +47,8 @@ pub(crate) fn wire_claude(ctx: &WireContext, original: &str) -> Result<WireEdits
     }
     let (next, snapshot) = {
         let snapshot = claude_snapshot(&original, prior_model, prior_label, prior_values)
-            .and_then(|saved| drop_our_extras(saved, &extras.previous));
+            .and_then(|saved| drop_our_extras(saved, &extras.previous))
+            .and_then(|saved| drop_our_effort(saved, extras.previous_effort.as_deref()));
         let text = if original.trim().is_empty() {
             "{}"
         } else {
@@ -90,6 +91,7 @@ pub(crate) fn wire_claude(ctx: &WireContext, original: &str) -> Result<WireEdits
     if let Some(model) = model.map(str::trim).filter(|value| !value.is_empty()) {
         applied.extra_env = claude_extra_env(model, extras);
     }
+    applied.effort_level = effective_effort(model, extras.effort_level.as_deref());
     Ok(WireEdits {
         next,
         snapshot,
@@ -414,16 +416,18 @@ pub(crate) fn unwire_claude(
         let applied = record.and_then(|r| r.applied());
         let prior_model = applied.as_ref().and_then(|a| a.model.clone());
         let prior_label = applied.as_ref().and_then(|a| a.label.clone());
+        let prior_effort = applied.as_ref().and_then(|a| a.effort_level.clone());
         let prior_values = applied
             .as_ref()
             .map(Applied::written_values)
             .unwrap_or_default();
-        claude_restore(
+        claude_restore_with_effort(
             &original,
             saved.as_ref(),
             prior_model.as_deref(),
             prior_label.as_deref(),
             &prior_values,
+            prior_effort.as_deref(),
         )?
     };
     Ok(Some(vec![(input.path.clone(), next.into_bytes())]))

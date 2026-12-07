@@ -97,6 +97,7 @@ export function Tabs<T extends string>({
   onChange,
   style = "tab",
   iconMode = "all",
+  ariaLabel,
   className,
 }: {
   items: { key: T; label: ReactNode; icon?: IconName }[]
@@ -105,6 +106,7 @@ export function Tabs<T extends string>({
   style?: TabStyle
   /** all = 每项都显示图标；active = 仅当前选中项显示图标（对齐 R1-01/18–22 多页签画板，避免 6 页签拥挤） */
   iconMode?: "all" | "active"
+  ariaLabel?: string
   className?: string
 }) {
   const spec = STYLE[style]
@@ -114,6 +116,7 @@ export function Tabs<T extends string>({
     <div
       ref={hoverGlide}
       role={spec.role === "tab" ? "tablist" : "group"}
+      aria-label={ariaLabel}
       className={cn("relative inline-flex shrink-0 items-center gap-0.5 rounded-full", spec.box, className)}
     >
       {items.map((item) => {

@@ -560,6 +560,7 @@ function GroupMemberPickerDialog({
       open={open}
       onOpenChange={(next) => { if (!next) onClose() }}
       width="md"
+      placement="top"
       title={`选择加入「${groupName}」的模型`}
       description={showRole ? "按难易省钱模式下，勾选后可在右侧切换「主力」或「轻量」。" : "同厂商多账号已自动合并成 1 条干净模型，勾选即可加入组合。"}
       footerStart={`已选 ${members.length} 个模型`}
@@ -601,7 +602,7 @@ function GroupMemberPickerDialog({
           })}
         </div>
 
-        <div className="flex max-h-[320px] flex-col gap-1.5 overflow-y-auto pr-0.5">
+        <div className="jn-scroll flex h-[320px] flex-col gap-1.5 overflow-y-auto pr-0.5 [scrollbar-gutter:stable]">
           {filtered.length === 0 ? (
             <p className="py-8 text-center text-xs text-jn-text-3">
               {candidates.length === 0 ? "还没有已开启的厂商模型，请先在模型池里勾选开启模型。" : "没有匹配的模型。"}

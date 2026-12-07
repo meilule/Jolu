@@ -378,10 +378,14 @@ fn own_platforms(agent: &str) -> &'static [&'static str] {
 /// 「分组关闭时多家都能服务就拒绝」那一条。带来源前缀的 id 与 `group/…` 不经过这里。
 ///
 /// `entries`：（来源 slug，平台，种类 `api` / `auth`，模型名）。
-pub(crate) fn pick_bare<'a>(entries: impl IntoIterator<Item = (&'a str, Option<&'a str>, &'a str, &'a str)>, name: &str, agent: Option<&str>) -> Option<String> {
+pub(crate) fn pick_bare<'a>(
+    entries: impl IntoIterator<Item = (&'a str, Option<&'a str>, &'a str, &'a str)> + Clone,
+    name: &str,
+    agent: Option<&str>,
+) -> Option<String> {
     let own = agent.map(own_platforms).unwrap_or(&[]);
     let mut first: Option<&str> = None;
-    for (slug, platform, kind, model) in entries {
+    for (slug, platform, kind, model) in entries.clone() {
         if model != name {
             continue;
         }
@@ -390,7 +394,22 @@ pub(crate) fn pick_bare<'a>(entries: impl IntoIterator<Item = (&'a str, Option<&
         }
         first.get_or_insert(slug);
     }
-    first.map(str::to_string)
+    if let Some(hit) = first {
+        return Some(hit.to_string());
+    }
+    // 字面未命中时做同型号无歧义回退（如裸发 `claude-opus-5-5` 命中目录里的 `claude-opus-5.5`）
+    let target_key = crate::gateway::model_name::model_match_key(name);
+    let mut norm_first: Option<&str> = None;
+    for (slug, platform, kind, model) in entries {
+        if crate::gateway::model_name::model_match_key(model) != target_key {
+            continue;
+        }
+        if kind != "api" && platform.is_some_and(|p| own.contains(&p)) {
+            return Some(slug.to_string());
+        }
+        norm_first.get_or_insert(slug);
+    }
+    norm_first.map(str::to_string)
 }
 
 /// 选路：模型 id → slug 命中 → 协议检查 → 按连接类型分发。

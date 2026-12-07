@@ -96,6 +96,7 @@ mod tests {
             secret: secret.map(str::to_string),
             base_url: None,
             model: None,
+            quota_extras: None,
         }
     }
 

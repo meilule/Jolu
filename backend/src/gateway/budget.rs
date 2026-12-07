@@ -411,7 +411,9 @@ fn cache_read_of(value: &Value) -> Option<i64> {
         let Some(usage) = value.pointer(base) else { continue };
         let cached = int(usage, "/cache_read_input_tokens")
             .or_else(|| int(usage, "/prompt_tokens_details/cached_tokens"))
-            .or_else(|| int(usage, "/input_tokens_details/cached_tokens"));
+            .or_else(|| int(usage, "/input_tokens_details/cached_tokens"))
+            // DeepSeek 兼容接口（Croli 的 DeepSeek 模型同样这样报）
+            .or_else(|| int(usage, "/prompt_cache_hit_tokens"));
         if cached.is_some() {
             return cached;
         }

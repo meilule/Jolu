@@ -69,7 +69,10 @@ fn parse_usage(value: &Value) -> QuotaState {
     if value["displayMode"] == "enterprise" { return unsupported("Qoder 企业账号的额度由企业页面提供，请在原工具查看"); }
     if value["displayMode"] != "qoder" { return failed("Qoder 未返回可识别的账号额度"); }
     let Some(usage) = value.get("qoderUsage").filter(|v| v.is_object()) else { return failed("Qoder 账号额度格式无效"); };
-    let Some(plan) = text(usage, "userType") else { return failed("Qoder 未返回账号套餐信息"); };
+    let raw_plan = text(usage, "userType").or_else(|| text(usage, "user_type"));
+    let Some(raw_plan) = raw_plan else { return failed("Qoder 未返回账号套餐信息"); };
+    // 对齐 qoder 0.2.89 (#1913)：个人体验版 `personal_standard` 统一展示为 Free
+    let plan = if raw_plan == "personal_standard" { "Free".into() } else { raw_plan };
     let mut windows = Vec::new();
     if let Some(used_percent) = percent(usage, "totalUsagePercentage") {
         windows.push(QuotaWindow { key: "qoder:overall".into(), window_name: "总额度".into(), used_percent: Some(used_percent), amount_text: None, remaining_text: None, resets_at: None });
@@ -236,6 +239,32 @@ pub(crate) fn query(edition: &str, token: &str) -> QuotaState {
             .send().map_err(|_| failed("无法连接 Qoder 额度服务，请检查网络与代理"))?;
         Ok(parse_usage(&response_json(response)?))
     })().unwrap_or_else(|state| state)
+}
+
+/// 检查账号是否为个人免费版（`personal_standard`）；仅在每日活动未给出可领项时用于给出准确提示（对齐 qoder 0.2.88–0.2.90）。
+pub(crate) fn is_free_plan(edition: &str, token: &str) -> bool {
+    let Ok((_, api, _)) = endpoints(edition) else { return false };
+    let Ok(client) = crate::quota::client() else { return false };
+    let Ok(response) = client
+        .get(format!("{api}/sash/api/v2/me/usage"))
+        .header("Accept", "application/json")
+        .bearer_auth(token)
+        .header("Cosy-ClientType", "10")
+        .header("User-Agent", "Qoder")
+        .send()
+    else {
+        return false;
+    };
+    let Ok(value) = response_json(response) else { return false };
+    if value["displayMode"] != "qoder" {
+        return false;
+    }
+    let Some(usage) = value.get("qoderUsage").filter(|v| v.is_object()) else {
+        return false;
+    };
+    text(usage, "userType")
+        .or_else(|| text(usage, "user_type"))
+        .is_some_and(|p| p == "personal_standard")
 }
 
 fn source_edition(source_id: &str) -> Result<&str, QuotaState> {
@@ -407,6 +436,13 @@ mod tests {
         assert_eq!(windows[3].used_percent, Some(25.0));
         assert!(windows.iter().all(|window| window.resets_at.is_none()));
         assert!(account.unwrap().expires_at.is_some());
+    }
+
+    #[test]
+    fn personal_standard_plan_maps_to_free() {
+        let state = parse_usage(&json!({"displayMode":"qoder","qoderUsage":{"userType":"personal_standard","userQuota":{"used":0,"total":0}}}));
+        let QuotaState::Ok { plan, .. } = state else { panic!("expected ok") };
+        assert_eq!(plan.as_deref(), Some("Free"));
     }
 
     #[test]

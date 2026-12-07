@@ -156,10 +156,28 @@ export function ImportDialog({ platform, platforms, projects, onClose, onDone }:
   return (
     <DialogShell
       width={680}
+      panelClassName="h-[min(620px,calc(100dvh-100px))]"
       title="导入 Skills"
       description="从本地目录或 Git 仓库扫描并导入 SKILL.md。"
       onClose={onClose}
       busy={importing}
+      subheader={
+        <>
+          <div className="flex h-7 items-center gap-3 text-xs">
+            {["选择来源", "检查内容", "确认导入"].map((label, i) => (
+              <span key={label} className="flex items-center gap-2.5">
+                {i > 0 && <Icon name="next" size="xs" className="text-jn-text-3" />}
+                <span className={cn(i + 1 <= step ? "text-jn-primary-ink" : "text-jn-text-3", i + 1 === step && "font-semibold")}>{i + 1} · {label}</span>
+              </span>
+            ))}
+          </div>
+
+          <div role="radiogroup" aria-label="导入来源" className="grid grid-cols-2 gap-2.5">
+            <OptionTile active={mode === "local"} label="本地目录" icon="folder" disabled={fetching} onClick={() => switchMode("local")} />
+            <OptionTile active={mode === "git"} label="Git 仓库" icon="gitBranch" disabled={fetching} onClick={() => switchMode("git")} />
+          </div>
+        </>
+      }
       actions={
         <>
           <Button kind="ghost" size="md" disabled={importing} onClick={onClose}>取消</Button>
@@ -169,20 +187,6 @@ export function ImportDialog({ platform, platforms, projects, onClose, onDone }:
         </>
       }
     >
-      <div className="flex h-7 items-center gap-3 text-xs">
-        {["选择来源", "检查内容", "确认导入"].map((label, i) => (
-          <span key={label} className="flex items-center gap-2.5">
-            {i > 0 && <Icon name="next" size="xs" className="text-jn-text-3" />}
-            <span className={cn(i + 1 <= step ? "text-jn-primary-ink" : "text-jn-text-3", i + 1 === step && "font-semibold")}>{i + 1} · {label}</span>
-          </span>
-        ))}
-      </div>
-
-      <div role="radiogroup" aria-label="导入来源" className="grid grid-cols-2 gap-2.5">
-        <OptionTile active={mode === "local"} label="本地目录" icon="folder" disabled={fetching} onClick={() => switchMode("local")} />
-        <OptionTile active={mode === "git"} label="Git 仓库" icon="gitBranch" disabled={fetching} onClick={() => switchMode("git")} />
-      </div>
-
       {mode === "local" ? (
         <div className="flex min-h-[58px] items-center gap-2.5 rounded-[14px] bg-jn-well p-3.5">
           <Icon name="openFolder" size="md" className="shrink-0 text-jn-primary-ink" />

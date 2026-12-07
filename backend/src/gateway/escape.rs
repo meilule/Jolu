@@ -113,10 +113,18 @@ fn claude_extras(
     subagent_model: Option<&str>,
     tiers: Option<&crate::gateway::wiring_store::TierModels>,
     long_context: &str,
+    effort_level: &str,
     previous: std::collections::BTreeMap<String, String>,
+    previous_effort: Option<String>,
 ) -> crate::gateway::wiring::ClaudeExtras {
+    let effort_level = Some(effort_level.trim()).filter(|v| !v.is_empty()).map(str::to_string);
     let Some(model) = model.map(str::trim).filter(|m| !m.is_empty()) else {
-        return crate::gateway::wiring::ClaudeExtras { previous, ..Default::default() };
+        return crate::gateway::wiring::ClaudeExtras {
+            previous,
+            effort_level,
+            previous_effort,
+            ..Default::default()
+        };
     };
     let meta = model_meta(app, model);
     let context_window = meta.as_ref().map(|m| m.context_window).filter(|v| *v > 0);
@@ -135,6 +143,8 @@ fn claude_extras(
         compact_window: compact_window(long_context, context_window),
         capabilities: capabilities_declaration(&first, &pool_model_ids(app)),
         previous,
+        effort_level,
+        previous_effort,
     }
 }
 
@@ -171,6 +181,7 @@ fn plan_agent(
     let prior_model = applied.as_ref().and_then(|a| a.model.clone());
     let prior_label = applied.as_ref().and_then(|a| a.label.clone());
     let prior_values = applied.as_ref().map(crate::gateway::wiring_store::Applied::written_values).unwrap_or_default();
+    let prior_effort = applied.as_ref().and_then(|a| a.effort_level.clone());
     let prior_extra = applied.map(|a| a.extra_env).unwrap_or_default();
     // 显示名 / 描述：models.dev 只读缓存（缺失退回模型 id 本身；不联网不阻塞）
     let label = model.map(|m| crate::gateway::models_dev::display_label(app, m));
@@ -183,7 +194,16 @@ fn plan_agent(
         (Some(crate::gateway::models_dev::display_label(app, bare)), (!description.is_empty()).then_some(description))
     };
     let extras = if agent == "claude-code" {
-        claude_extras(app, model, subagent_model, tiers, &settings.claude_long_context, prior_extra)
+        claude_extras(
+            app,
+            model,
+            subagent_model,
+            tiers,
+            &settings.claude_long_context,
+            &settings.claude_effort_level,
+            prior_extra,
+            prior_effort,
+        )
     } else {
         Default::default()
     };
@@ -531,18 +551,26 @@ pub fn wire_agents(
             // 先读原值、算好要写的值（快照已过滤所有网关值），写 pending 后再落盘
             let plan = plan_agent(app, agent, port, &instance_short, model.as_deref(), subagent_model, tiers, &settings, record.as_ref())?;
             if let Some(record) = &record {
-                // 派生 env（窗口 / 输出 / 长对话 / 能力声明）变了也要重写：长对话设置或 models.dev 数据更新后才会生效
-                let extras_unchanged = record.applied().map(|a| a.extra_env).unwrap_or_default() == plan.applied.extra_env;
-                // 幂等：已接线、配置仍是我们的值、且档位自选没变——三者都成立才跳过。
-                // 只改档位（主模型不动）时 status_with 仍 wired，必须靠 tiers 对比触发重写，
-                // 否则用户改了 Haiku 档点应用会被当成「无需动作」静默吞掉。
-                let tiers_unchanged = record.applied().as_ref().and_then(|a| a.tiers.as_ref()) == tiers;
-                // 主模型变了（含「以配置为准」跟随 /model）也必须重写，否则跟随档不会跟着走
-                let model_unchanged = model.is_none() || record.applied().and_then(|a| a.model) == model;
+                let prev_applied = record.applied();
+                // 派生 env（窗口 / 输出 / 长对话 / 能力声明）变了也要重写
+                let extras_unchanged = prev_applied.as_ref().map(|a| &a.extra_env) == Some(&plan.applied.extra_env);
+                let tiers_unchanged = prev_applied.as_ref().and_then(|a| a.tiers.as_ref()) == tiers;
+                let model_unchanged = model.is_none() || prev_applied.as_ref().and_then(|a| a.model.as_deref()) == model.as_deref();
+                let subagent_unchanged = prev_applied.as_ref().and_then(|a| a.subagent_model.as_deref()) == plan.applied.subagent_model.as_deref();
+                let effort_unchanged = prev_applied.as_ref().and_then(|a| a.effort_level.as_deref()) == plan.applied.effort_level.as_deref();
+                // 写入目录模型清单的工具（ZCode / Kimi / Pi / Qwen / DSH / WorkBuddy 等）：
+                // 模型池新增或改动后，plan.files 内容会变化，必须重写配置让新模型立即可见。
+                let files_unchanged = plan
+                    .files
+                    .iter()
+                    .all(|(path, next)| std::fs::read(path).ok().as_deref() == Some(next.as_slice()));
                 if record.state == "wired"
                     && tiers_unchanged
                     && model_unchanged
+                    && subagent_unchanged
+                    && effort_unchanged
                     && extras_unchanged
+                    && files_unchanged
                     && crate::gateway::wiring::status_with(agent, port, Some(record)).wired
                 {
                     wired.push(agent.clone());

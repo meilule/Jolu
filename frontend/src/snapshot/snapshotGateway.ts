@@ -132,26 +132,44 @@ export function demoGatewayStatus(): GatewayStatusDto {
 }
 
 export function demoAgentVersions(): AgentVersionRow[] {
-  const row = (agent: string, name: string, version: string | null, command: string | null, note = ""): AgentVersionRow => ({
-    agent, name, found: version !== null, version, raw: version, update_command: command, update_note: note,
+  const row = (
+    agent: string,
+    name: string,
+    version: string | null,
+    command: string | null,
+    note = "",
+    latest: string | null = version,
+    via: string | null = command ? "npm" : null,
+  ): AgentVersionRow => ({
+    agent,
+    name,
+    found: version !== null,
+    version,
+    raw: version,
+    latest_version: version ? latest : null,
+    has_update: Boolean(version && latest && latest !== version),
+    install_via: via,
+    can_update: Boolean(version && command),
+    update_command: command,
+    update_note: note,
   })
   return [
-    row("claude-code", "Claude Code", "2.0.31", "claude update"),
-    row("codex", "Codex", "0.169.0", "npm install -g @openai/codex"),
-    row("gemini", "Gemini CLI", "0.21.4", "npm install -g @google/gemini-cli"),
-    row("antigravity", "Antigravity CLI", "0.4.2", null, "随官方安装器更新"),
-    row("opencode", "OpenCode", "1.4.2", "opencode upgrade"),
-    row("zcode", "ZCode", "1.8.3", null, "随客户端自动更新"),
-    row("kimi", "Kimi CLI", null, "npm install -g @moonshot/kimi-cli"),
-    row("dsh", "DeepSeek Harness", "0.9.1", "bun add -g deepseek-harness"),
-    row("qwen", "Qwen Code", "0.8.6", "npm install -g @qwen-code/qwen-code"),
-    row("workbuddy", "WorkBuddy", null, null, "未检测到命令行"),
-    row("qoder", "Qoder", "0.6.12", null, "随客户端自动更新"),
-    row("qoder-cn", "Qoder CN", "0.6.12", null, "随客户端自动更新"),
-    row("pencil", "Pencil", null, null, "未检测到命令行"),
-    row("vscode", "VS Code", "1.106.2", null, "随客户端自动更新"),
-    row("continue", "Continue", null, null, "未检测到命令行"),
-    row("copilot", "Copilot CLI", "0.0.352", "npm install -g @github/copilot"),
+    row("claude-code", "Claude Code", "2.0.31", "claude update", "通过官方安装器安装（claude update）", "2.1.4", "self"),
+    row("codex", "Codex", "0.169.0", "npm install -g @openai/codex@latest", "通过 npm 全局安装", "0.169.0", "npm"),
+    row("gemini", "Gemini CLI", "0.21.4", "npm install -g @google/gemini-cli@latest", "通过 npm 全局安装", "0.22.0", "npm"),
+    row("antigravity", "Antigravity CLI", "0.4.2", null, "由工具自身或桌面客户端管理升级", null, null),
+    row("opencode", "OpenCode", "1.4.2", "opencode upgrade 1.4.8", "通过官方安装器安装（opencode upgrade）", "1.4.8", "self"),
+    row("zcode", "ZCode", "1.8.3", null, "由工具自身或桌面客户端管理升级", null, null),
+    row("kimi", "Kimi CLI", null, null, "未检测到命令", null, null),
+    row("dsh", "DeepSeek Harness", "0.9.1", "bun add -g @deepseek-ai/dsh@latest", "通过 Bun 全局安装", "0.9.1", "bun"),
+    row("qwen", "Qwen Code", "0.8.6", "npm install -g @qwen-code/qwen-code@latest", "通过 npm 全局安装", "0.8.6", "npm"),
+    row("workbuddy", "WorkBuddy", null, null, "未检测到命令", null, null),
+    row("qoder", "Qoder", "0.6.12", null, "由工具自身或桌面客户端管理升级", null, null),
+    row("qoder-cn", "Qoder CN", "0.6.12", null, "由工具自身或桌面客户端管理升级", null, null),
+    row("pencil", "Pencil", null, null, "未检测到命令", null, null),
+    row("vscode", "VS Code", "1.106.2", null, "由工具自身或桌面客户端管理升级", null, null),
+    row("continue", "Continue", null, null, "未检测到命令", null, null),
+    row("copilot", "Copilot CLI", "0.0.352", "npm install -g @github/copilot@latest", "通过 npm 全局安装", "0.0.352", "npm"),
   ]
 }
 

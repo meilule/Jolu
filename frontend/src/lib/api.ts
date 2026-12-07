@@ -195,6 +195,19 @@ export interface ConnectionDto {
   budget_daily_usd?: number | null
   budget_monthly_usd?: number | null
   budget_action?: "alert" | "block"
+  has_quota_extras?: boolean
+  quota_extras_hint?: string | null
+}
+
+export type QuotaExtrasInput =
+  | { kind: "clear" }
+  | { kind: "volcengine"; access_key_id: string; secret_access_key: string }
+  | { kind: "tencent"; secret_id: string; secret_key: string }
+  | { kind: "stepfun"; paste: string }
+
+export interface QuotaExtrasResultDto {
+  has_quota_extras: boolean
+  quota_extras_hint?: string | null
 }
 
 export interface FetchResult {
@@ -240,18 +253,37 @@ export interface ScanResult {
   errors: string[]
 }
 
-/** 本机导入扫描草稿（P4.3）：键不出后端，keyMasked 只是掩码 */
+/** 本机导入扫描草稿（P4.3 + Magpie 一/二期）：键不出后端，keyMasked 只是掩码 */
 export interface ImportDraftDto {
   /** 稳定引用，apply 原样回传给后端 */
   reference: string
-  /** 来源应用：cc-switch / claude-code / codex */
+  /** 来源应用：magpie / cc-switch / claude-code / codex */
   source: string
-  /** 来源里的位置（settings.json env / config.toml / …） */
+  /** 来源里的位置（settings.json env / config.toml / Magpie 目录 / …） */
   from: string
   name: string
   baseUrl: string
   protocol: "openai" | "anthropic"
   keyMasked: string
+  /** 后端按 secret + baseUrl 或账号身份比对是否已在 Jolu 存在，前端默认不勾选防重复 */
+  alreadyExists?: boolean
+  /** API Key（"api"）或订阅/会话接管（"auth"）；订阅接管默认不勾选且提示双开风险 */
+  kind?: "api" | "auth"
+  platform?: string
+  edition?: string | null
+  account?: string | null
+  handoverWarning?: string | null
+}
+
+export interface ImportApplyFailureDto {
+  reference: string
+  name: string
+  reason: string
+}
+
+export interface ImportApplyResultDto {
+  created: string[]
+  failed: ImportApplyFailureDto[]
 }
 
 /** 单来源读取失败不拖垮其它：错误条目只有 source 与 error，不可勾选 */
@@ -260,8 +292,23 @@ export interface ImportSourceErrorDto {
   error: string
 }
 
+/** 暂不支持直接迁移的条目（如订阅号、插件号、无 Key 云端鉴权） */
+export interface ImportSkippedDto {
+  source: string
+  name: string
+  reason: string
+}
+
 export interface ImportScanDto {
   drafts: (ImportDraftDto | ImportSourceErrorDto)[]
+  skipped?: ImportSkippedDto[]
+}
+
+export interface MagpieCustomScanDto {
+  drafts: ImportDraftDto[]
+  skipped: ImportSkippedDto[]
+  needsPassphrase: boolean
+  fromLabel: string
 }
 
 export interface CollectionStatusDto {
@@ -421,6 +468,20 @@ export interface IslandHitRectDto {
   radii: [number, number, number, number]
 }
 
+export interface BotOrbStateDto {
+  active: boolean
+  owner_island: string | null
+  approaching?: boolean
+}
+
+export interface BotOrbStageInfoDto {
+  work_area: { x: number; y: number; width: number; height: number }
+  window_pos: { x: number; y: number }
+  stage_size: number
+  owner_center: { x: number; y: number } | null
+  fullscreen_busy: boolean
+}
+
 /** 停靠事件带岛 id（本体为 null），各岛只处理自己的 */
 export interface DockChangedEvent {
   island: string | null
@@ -432,10 +493,11 @@ export interface DockHintEvent {
   hint: { edge: DockEdgeDto; offset: number; centered: boolean } | null
 }
 
-/** 右键菜单的来源：托盘或某个灵动岛（clone 为分身 id，本体为 null） */
+/** 右键菜单的来源：托盘或某个灵动岛（clone 为分身 id，本体为 null；active 表示当前已由 open 激活） */
 export interface MenuSourceEvent {
   island: boolean
   clone: string | null
+  active?: boolean
 }
 
 /** 浮动灵动岛样式：经典卡片（模块 A2）/ 胶囊（模块 A3） */
@@ -480,6 +542,14 @@ export interface IslandLinkageDto {
   poke_reaction?: boolean
   /** 趣味：傍晚第一次空闲时弹出今日回顾卡与成就 */
   daily_recap?: boolean
+  /** 独立 Bot 圆球：总开关（关闭时禁用拖出并自动召回） */
+  bot_orb_enabled?: boolean
+  /** 独立 Bot 圆球：拔出、回巢、摸头与番茄钟交互音效 */
+  bot_orb_sound?: boolean
+  /** 独立 Bot 圆球：摸头杀、摇晕、连戳翻滚等桌宠触摸彩蛋 */
+  bot_orb_touch_play?: boolean
+  /** 独立 Bot 圆球：贴边半隐与全屏游戏/视频自动避让 */
+  bot_orb_auto_hide?: boolean
 }
 
 export const DEFAULT_ISLAND_LINKAGE: Required<IslandLinkageDto> = {
@@ -501,6 +571,10 @@ export const DEFAULT_ISLAND_LINKAGE: Required<IslandLinkageDto> = {
   milestone_confetti: true,
   poke_reaction: true,
   daily_recap: true,
+  bot_orb_enabled: true,
+  bot_orb_sound: true,
+  bot_orb_touch_play: true,
+  bot_orb_auto_hide: true,
 }
 
 export function resolveIslandLinkage(raw?: IslandLinkageDto | null): Required<IslandLinkageDto> {
@@ -707,10 +781,11 @@ export const api = {
   takeMainIntent: () => invoke<MainIntentDto | null>("take_main_intent"),
   takeAppNotices: () => invoke<unknown[]>("take_app_notices"),
   menuAction: (id: string) => invoke<void>("menu_action", { id }),
-  menuFit: (rootHeight: number) => invoke<{ root_x: number; root_y: number; root_width: number; sub_width: number; side: "left" | "right" }>("menu_fit", { rootHeight }),
+  menuFit: (rootHeight: number) => invoke<{ root_x: number; root_y: number; root_width: number; sub_width: number; side: "left" | "right"; max_root_height?: number }>("menu_fit", { rootHeight }),
   menuShow: () => invoke<void>("menu_show"),
   menuClose: () => invoke<void>("menu_close"),
   menuRefreshing: () => invoke<boolean>("menu_refreshing"),
+  menuSource: () => invoke<MenuSourceEvent>("menu_source"),
   islandMenu: (refreshing: boolean) => invoke<void>("island_menu", { refreshing }),
   islandDrag: () => invoke<void>("island_drag"),
   /** 胶囊舞台窗口上报可见轮廓与强制交互态（如下拉展开时），供后端精确控制鼠标穿透 */
@@ -718,6 +793,20 @@ export const api = {
     invoke<void>("set_island_hit_region", { rects, interactive }),
   /** 胶囊形态通知后端展开 / 收起（替代原窗口高度 > 150px 判断首次安装引导） */
   islandSetExpanded: (expanded: boolean) => invoke<void>("island_set_expanded", { expanded }),
+  /** 拔出 / 放出独立 Bot 圆球（传桌面逻辑坐标以无感对齐鼠标） */
+  botOrbDetach: (centerX?: number | null, centerY?: number | null) =>
+    invoke<BotOrbStateDto>("bot_orb_detach", { centerX: centerX ?? null, centerY: centerY ?? null }),
+  /** 召回独立 Bot 圆球并进入 120s 热缓存 */
+  botOrbRecall: () => invoke<BotOrbStateDto>("bot_orb_recall"),
+  /** 查询当前独立 Bot 圆球是否处于离巢态 */
+  botOrbState: () => invoke<BotOrbStateDto>("bot_orb_state"),
+  /** 通知主胶囊独立圆球是否进入靠近预扩展区（仅状态翻转时调用） */
+  botOrbSetApproaching: (approaching: boolean) =>
+    invoke<BotOrbStateDto>("bot_orb_set_approaching", { approaching }),
+  /** 非阻塞移动独立 Bot 圆球舞台逻辑坐标（用于 60fps 抛投弹跳与任务栏栖息） */
+  botOrbMove: (x: number, y: number) => invoke<void>("bot_orb_move", { x, y }),
+  /** 读取独立 Bot 圆球所在显示器工作区、当前位置、主岛磁吸点与全屏防打扰状态 */
+  botOrbStageInfo: () => invoke<BotOrbStageInfoDto>("bot_orb_stage_info"),
   mainDrag: () => invoke<void>("main_drag"),
   islandTopmost: (on: boolean) => invoke<AppSettings>("island_topmost", { on }),
   setDockEnabled: (on: boolean) => invoke<AppSettings>("set_dock_enabled", { on }),
@@ -833,6 +922,8 @@ export const api = {
     context_1m?: boolean | null
     /** 自定义供应商必填：openai / anthropic */
     protocol?: "openai" | "anthropic" | null
+    /** 多版本平台的版本标识（如 cn / global / bigmodel / zai） */
+    edition?: string | null
     /** 保存后直接加入模型池并入同厂商自动轮替 */
     serve?: boolean
     /** 新建时已拉取的模型清单，直接随保存落库 */
@@ -866,10 +957,16 @@ export const api = {
     context1m: input.context_1m ?? null,
   }),
   removeConnection: (id: string) => invoke<void>("remove_connection", { id }),
-  /** 本机导入（P4.3）：扫描 CC Switch / Claude Code / Codex 的现有上游为草稿；Jolu 自己接线的地址被后端跳过 */
+  /** 本机导入（P4.3 + Magpie）：扫描 Magpie / CC Switch / Claude Code / Codex 的现有上游为草稿 */
   providersImportScan: () => invoke<ImportScanDto>("providers_import_scan"),
-  /** 按引用落库为自定义连接；键由后端重读原文，返回创建的连接名列表并广播 connections-changed */
-  providersImportApply: (references: string[], serve = true) => invoke<string[]>("providers_import_apply", { references, serve }),
+  /** 选择 Magpie 便携目录或 .magpie-backup / providers.json 文件 */
+  providersImportPickMagpie: (mode: "folder" | "backup") =>
+    invoke<string | null>("providers_import_pick_magpie", { mode }),
+  /** 扫描用户手动选择的 Magpie 目录或解密 .magpie-backup 文件 */
+  providersImportScanMagpie: (path: string, passphrase?: string | null) =>
+    invoke<MagpieCustomScanDto>("providers_import_scan_magpie", { path, passphrase: passphrase ?? null }),
+  /** 按引用落库为自定义或订阅连接；键与令牌均由后端重读或暂存接管，返回成功列表与失败明细 */
+  providersImportApply: (references: string[], serve = true) => invoke<ImportApplyResultDto>("providers_import_apply", { references, serve }),
   fetchCredentials: (id: string) => invoke<FetchResult>("fetch_credentials", { id }),
   replaceApiKey: (id: string, secret: string) => invoke<void>("replace_api_key", { id, secret }),
   renameConnection: (id: string, name: string) => invoke<void>("rename_connection", { id, name }),
@@ -921,6 +1018,9 @@ export const api = {
     invoke<void>("connection_update_billing", { id, billingMode, priceMultiplier }),
   connectionUnredactedSet: (id: string, unredacted: boolean) =>
     invoke<void>("connection_unredacted_set", { id, unredacted }),
+  setConnectionQuotaExtras: (id: string, input: QuotaExtrasInput) =>
+    invoke<QuotaExtrasResultDto>("connection_set_quota_extras", { id, input }),
+  stepfunPlanBookmarklet: () => invoke<string>("stepfun_plan_bookmarklet"),
   connectionSyncUpstreamPricing: (id: string, group?: string | null, discountMultiplier?: number | null) =>
     invoke<UpstreamPricingSyncResultDto>("connection_sync_upstream_pricing", {
       id,

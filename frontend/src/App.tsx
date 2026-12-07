@@ -9,18 +9,20 @@ import { useSystemDark } from "@/hooks/useSystemDark"
 const ContextMenuWindow = lazy(() => import("@/views/ContextMenuWindow").then((module) => ({ default: module.ContextMenuWindow })))
 const TraySummaryWindow = lazy(() => import("@/views/TraySummaryWindow").then((module) => ({ default: module.TraySummaryWindow })))
 const IslandWindow = lazy(() => import("@/views/IslandWindow").then((module) => ({ default: module.IslandWindow })))
+const BotOrbWindow = lazy(() => import("@/views/capsule/BotOrbWindow").then((module) => ({ default: module.BotOrbWindow })))
 const MainPanelWindow = lazy(() => import("@/views/MainPanelWindow").then((module) => ({ default: module.MainPanelWindow })))
 
 /**
  * 应用外壳。
  *
  * Tauri 窗口按用途分离，用查询参数区分：
- *   ?window=island  → 灵动岛（常驻，只加载摘要）
- *   ?window=menu    → 按需创建的自绘菜单
- *   默认             → 主面板
+ *   ?window=island   → 灵动岛（常驻，只加载摘要）
+ *   ?window=bot-orb  → 独立 Bot 圆球（懒创建，300×300 固定透明舞台）
+ *   ?window=menu     → 按需创建的自绘菜单
+ *   默认              → 主面板
  */
 
-type View = "panel" | "island" | "menu" | "tray-summary"
+type View = "panel" | "island" | "bot-orb" | "menu" | "tray-summary"
 
 function useTheme() {
   const cfg = useSettings()
@@ -61,6 +63,13 @@ function AppContent() {
         </div>
       )
     }
+    if (initial === "bot-orb") {
+      return (
+        <div className="flex h-full w-full items-start justify-start overflow-hidden bg-transparent">
+          <BotOrbWindow />
+        </div>
+      )
+    }
     // 主面板窗口：铺满整个窗口，不要预览里的固定宽度与外边距
     return (
       <div className="h-dvh w-full overflow-hidden bg-jn-stage">
@@ -80,6 +89,7 @@ function AppContent() {
           [
             ["panel", "主面板"],
             ["island", "灵动岛"],
+            ["bot-orb", "独立圆球"],
           ] as [View, string][]
         ).map(([v, l]) => (
           <button
@@ -109,6 +119,11 @@ function AppContent() {
         {view === "island" && (
           <div className="flex min-h-[70vh] items-start justify-center pt-20">
             <IslandWindow />
+          </div>
+        )}
+        {view === "bot-orb" && (
+          <div className="flex min-h-[70vh] items-start justify-center pt-6">
+            <BotOrbWindow />
           </div>
         )}
       </main>

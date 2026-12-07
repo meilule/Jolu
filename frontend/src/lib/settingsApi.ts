@@ -82,8 +82,14 @@ export const settingsApi = {
   /** 批次 G：按天导出聚合用量到 OTLP 端点（不含会话与凭据） */
   otlpExportUsage: (endpoint: string, days: number, authorization: string | null) =>
     invoke<OtlpExportResultDto>("otlp_export_usage", { endpoint, days, authorization }),
-  /** 批次 G：各 agent CLI 的版本与建议更新命令（只读，不自动升级） */
-  agentVersions: () => invoke<AgentVersionRow[]>("agent_versions"),
+  /** 批次 G：各 agent CLI 的版本、官方最新版本对比与更新方式 */
+  agentVersions: (options?: { checkLatest?: boolean; force?: boolean }) =>
+    invoke<AgentVersionRow[]>("agent_versions", {
+      checkLatest: options?.checkLatest ?? true,
+      force: options?.force ?? false,
+    }),
+  /** 在 Jolu 内执行对应 Agent CLI 的官方升级命令 */
+  agentUpdate: (agent: string) => invoke<AgentUpdateResultDto>("agent_update", { agent }),
   /** 批次 G：探测 WSL 与其中 agent 的安装情况（只读） */
   wslProbeAgents: () => invoke<WslProbeDto>("wsl_probe_agents"),
   /** 5.6：某个发行版的网络情况与已接的工具（无画板，待确认） */
@@ -111,8 +117,28 @@ export interface AgentVersionRow {
   found: boolean
   version: string | null
   raw: string | null
+  latest_version?: string | null
+  has_update?: boolean
+  install_via?: string | null
+  can_update?: boolean
   update_command: string | null
   update_note: string
+  binary_path?: string | null
+  check_error?: string | null
+  pending?: boolean
+}
+
+/** Jolu 内执行 Agent CLI 升级后的结果（与后端 `agent_update::AgentUpdateResult` 一致） */
+export interface AgentUpdateResultDto {
+  agent: string
+  name: string
+  before_version: string | null
+  after_version: string | null
+  latest_version: string | null
+  updated: boolean
+  via: string
+  command: string
+  output: string
 }
 
 export interface WslAgentRow {

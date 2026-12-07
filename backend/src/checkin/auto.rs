@@ -28,7 +28,7 @@ pub fn due_slot(date: &str, hour: u32, minute: u32, ran: &HashSet<String>) -> Op
 fn claimable_edition(platform: &str, edition: Option<&str>) -> bool {
     matches!(
         (platform, edition.unwrap_or_default()),
-        ("workbuddy", "cn") | ("qoder", "cn" | "global") | ("trae", "cn")
+        ("workbuddy", "cn") | ("qoder", "cn" | "global") | ("trae", "cn") | ("codearts", "cn")
     )
 }
 
@@ -138,6 +138,8 @@ mod tests {
         assert!(claimable_edition("trae", Some("cn")));
         assert!(claimable_edition("qoder", Some("global")));
         assert!(claimable_edition("workbuddy", Some("cn")));
+        assert!(claimable_edition("codearts", Some("cn")));
+        assert!(!claimable_edition("codearts", Some("global")));
         assert!(!claimable_edition("zcode", Some("main")));
         assert!(!claimable_edition("workbuddy", Some("ai")));
         assert!(!claimable_edition("trae", Some("global")));

@@ -7,16 +7,23 @@ import { Check, ChevronDown, CircleAlert, CircleCheck, Eye, EyeOff, LoaderCircle
 import { api, isTauri, type LoginDetectionDto } from "@/lib/api"
 import { canLiveFetchModels, gatewayApi } from "@/lib/gatewayApi"
 import { cn } from "@/lib/utils"
-import { useGlidePill } from "@/motion"
+import { Collapse, useGlidePill } from "@/motion"
 import {
   API_PROTOCOLS,
   canEnterManualModel,
+  choiceSkipsRemoteFetch,
+  findBaseUrlChoice,
   PROVIDERS,
   defaultMode,
   fallsBackToManualModel,
   filterModels,
+  modeAfterPlatformSwitch,
   modelFetchErrorText,
+  presetModelsFor,
+  providerEditionSiblings,
   providerEntry,
+  quotaExtrasKindForUrl,
+  quotaSupportFor,
   showsModeTabs,
   singleModeReason,
   protocolBaseUrlHint,
@@ -31,11 +38,17 @@ import { useToast } from "@/components/ui/Toast"
 import { Icon } from "@/icons"
 import { Button, Checkbox, ConfirmDialog, Dialog as UiDialog, Tabs, Tag } from "@/ui"
 import type { Connection, PlatformId } from "@/types"
+import {
+  QuotaExtrasDraftSection,
+  emptyQuotaExtrasDraft,
+  toQuotaExtrasPayload,
+  type QuotaExtrasDraft,
+} from "./QuotaExtrasSection"
 
 export interface ConnectActions {
   connections: readonly Connection[]
   readLocal: (platform: string, kind: "auth" | "api", name?: string, edition?: string, serve?: boolean) => Promise<{ added: number; existing: number; warnings?: string[] }>
-  add: (input: { platform: string; kind: "auth" | "api"; name: string; secret?: string | null; base_url?: string | null; model?: string | null; service?: string | null; protocol?: ApiProtocol | null; serve?: boolean; models?: string[] | null }) => Promise<void>
+  add: (input: { platform: string; kind: "auth" | "api"; name: string; secret?: string | null; base_url?: string | null; model?: string | null; service?: string | null; protocol?: ApiProtocol | null; edition?: string | null; serve?: boolean; models?: string[] | null }) => Promise<void>
 }
 
 /**
@@ -71,7 +84,7 @@ export function ConnectDialog({ platform: initialPlatform, actions, onClose, onS
   const [baseUrl, setBaseUrl] = useState(entry.baseUrl?.value ?? "")
   const [secret, setSecret] = useState("")
   const [secretVisible, setSecretVisible] = useState(false)
-  const [models, setModels] = useState<string[]>([])
+  const [models, setModels] = useState<string[]>(() => presetModelsFor(entry, entry.baseUrl?.value ?? ""))
   const [model, setModel] = useState("")
   const [protocol, setProtocol] = useState<ApiProtocol>(entry.baseUrlChoices?.[0].protocol ?? "openai")
   const [fetching, setFetching] = useState(false)
@@ -87,6 +100,7 @@ export function ConnectDialog({ platform: initialPlatform, actions, onClose, onS
   const [verifyResult, setVerifyResult] = useState<{ ok: boolean; message: string } | null>(null)
   const [confirmDiscard, setConfirmDiscard] = useState(false)
   const [autoServe, setAutoServe] = useState(true)
+  const [extrasDraft, setExtrasDraft] = useState<QuotaExtrasDraft>(emptyQuotaExtrasDraft)
 
   // 对话框卸载后，正在返回的获取 / 验证结果不再写入草稿。
   useEffect(() => () => { modelRequest.current++ }, [])
@@ -99,6 +113,9 @@ export function ConnectDialog({ platform: initialPlatform, actions, onClose, onS
   }
 
   const custom = platform === "custom"
+  const multiProtoApi = custom || platform === "zcode" || platform === "mimo" || platform === "minimax" || platform === "codearts" || platform === "ollama"
+  const presetApi = custom || platform === "mimo" || platform === "minimax" || platform === "codearts"
+  const siblings = providerEditionSiblings(provider)
   const tabs = platform!=="opencode" && showsModeTabs(entry)
   const reason = singleModeReason(entry)
   const kind = mode === "subscription" ? "auth" : "api"
@@ -115,20 +132,22 @@ export function ConnectDialog({ platform: initialPlatform, actions, onClose, onS
     ++loginRequest.current
     setDetecting(false)
     browser.cancel()
-    setMode(next==="opencode"?"apiKey":defaultMode(nextEntry))
+    setMode(modeAfterPlatformSwitch(entry, nextEntry, mode))
     setService("opencode-go")
     setName("")
     setDetection(null)
-    setBaseUrl(nextEntry.baseUrl?.value ?? "")
+    const nextBaseUrl = nextEntry.baseUrl?.value ?? ""
+    setBaseUrl(nextBaseUrl)
     setSecret("")
     setSecretVisible(false)
-    setModels([])
+    setModels(presetModelsFor(nextEntry, nextBaseUrl))
     setModel("")
     setProtocol(nextEntry.baseUrlChoices?.[0].protocol ?? "openai")
     setManualModel(false)
     setModelError(null)
     setError(null)
     setPendingPlatform(null)
+    setExtrasDraft(emptyQuotaExtrasDraft())
   }
 
   const detect = async () => {
@@ -147,11 +166,12 @@ export function ConnectDialog({ platform: initialPlatform, actions, onClose, onS
     }
   }
 
-  const invalidateModels = () => {
+  const invalidateModels = (nextBaseUrl?: string) => {
     modelRequest.current++
     resetVerification()
-    setModels([])
-    if (!manualModel) setModel("")
+    const seeded = presetModelsFor(entry, nextBaseUrl ?? baseUrl)
+    setModels(seeded)
+    if (!manualModel) setModel((current) => (seeded.includes(current) ? current : ""))
     setModelError(null)
     setFetching(false)
   }
@@ -167,7 +187,7 @@ export function ConnectDialog({ platform: initialPlatform, actions, onClose, onS
     setFetching(true)
     setModelError(null)
     try {
-      const list = await api.fetchRemoteModels(platform, baseUrl.trim(), secret.trim(), custom || platform === "zcode" ? protocol : null)
+      const list = await api.fetchRemoteModels(platform, baseUrl.trim(), secret.trim(), multiProtoApi ? protocol : null)
       if (request !== modelRequest.current) return
       setModels(list)
       setManualModel(false)
@@ -177,11 +197,17 @@ export function ConnectDialog({ platform: initialPlatform, actions, onClose, onS
     } catch (reason) {
       if (request !== modelRequest.current) return
       // 失败就地说明，已填写内容保留（画板 27）
-      setModelError(String(reason))
-      // 模型接口不可用时改为手填（画板 27）；密钥被拒时不改。ZCode 手填后还须验证模型。
-      if ((custom || platform === "zcode") && !manualModel && fallsBackToManualModel(String(reason))) {
-        setManualModel(true)
-        setModel("")
+      const errText = String(reason)
+      setModelError(errText)
+      const fallback = presetModelsFor(entry, baseUrl)
+      // 模型接口不可用时优先回退官方套餐预设清单，否则改为手填（画板 27）；密钥被拒时不改。
+      if (multiProtoApi && !manualModel && fallsBackToManualModel(errText)) {
+        if (fallback.length > 0) {
+          setModels(fallback)
+        } else {
+          setManualModel(true)
+          setModel("")
+        }
       }
     } finally {
       if (request === modelRequest.current) setFetching(false)
@@ -218,7 +244,7 @@ export function ConnectDialog({ platform: initialPlatform, actions, onClose, onS
     : Boolean(baseUrl.trim() && !urlError && secret.trim() && model.trim())
       && (platform !== "zcode" || (!fetching && !verifying && (!manualModel || verifyResult?.ok === true))))
 
-  const canPool = kind === "api" || ["claude", "codex", "gemini", "grok", "opencode", "workbuddy", "qoder", "trae", "zcode", "croli"].includes(platform)
+  const canPool = kind === "api" || ["claude", "codex", "gemini", "grok", "opencode", "workbuddy", "qoder", "trae", "zcode", "croli", "mimo", "minimax", "codearts"].includes(platform)
   const peerCount = actions.connections.filter((c) => {
     if (!c.serve_enabled) return false
     if (provider === "custom") return Boolean(baseUrl.trim() && c.baseUrl && c.baseUrl.replace(/\/+$/, "") === baseUrl.trim().replace(/\/+$/, ""))
@@ -247,6 +273,12 @@ export function ConnectDialog({ platform: initialPlatform, actions, onClose, onS
         if (!summary.added && !summary.existing) throw new Error("未读取到可保存的登录，请重新检测")
         toast.success(summary.added ? `已连接 ${entry.name}` : "该账号已连接，无需重复添加", summary.warnings?.join("；"))
       } else {
+        const trimmedModel = model.trim()
+        const savedModels = manualModel
+          ? (trimmedModel ? [trimmedModel, ...models.filter((item) => item !== trimmedModel)] : null)
+          : (models.length ? models : (trimmedModel ? [trimmedModel] : null))
+        const extrasPayload = toQuotaExtrasPayload(quotaExtrasKindForUrl(baseUrl), extrasDraft)
+        const existingIds = new Set(actions.connections.map((c) => c.id))
         await actions.add({
           platform,
           service: platform === "opencode" ? service : null,
@@ -254,16 +286,33 @@ export function ConnectDialog({ platform: initialPlatform, actions, onClose, onS
           name: name.trim(),
           secret: secret.trim(),
           base_url: baseUrl.trim(),
-          model: model.trim(),
-          protocol: custom || platform === "zcode" ? protocol : null,
+          model: trimmedModel,
+          protocol: multiProtoApi ? protocol : null,
+          edition: entry.edition ?? null,
           serve: shouldServe,
-          models: models.length ? models : (model.trim() ? [model.trim()] : null),
+          models: savedModels,
         })
-        toast.success(`已连接 ${entry.name}`, shouldServe
-          ? `已加入模型池${peerCount > 0 ? `（与已有 ${peerCount} 个${entry.name}连接自动轮替）` : ""}`
-          : custom
-            ? (manualModel ? "模型 ID 为手动填写，未经模型接口验证；余额将在账号管理中独立查询" : "已通过模型接口验证；余额将在账号管理中独立查询")
-            : "接口可达已验证；模型调用权限与额度分别展示")
+        let extrasWarning: string | null = null
+        if (extrasPayload && isTauri) {
+          try {
+            const after = await api.listConnections()
+            const created = after.find((c) => !existingIds.has(c.id) && c.kind === "api" && c.name === name.trim())
+            if (created) {
+              await api.setConnectionQuotaExtras(created.id, extrasPayload)
+            }
+          } catch (extraErr) {
+            extrasWarning = String(extraErr)
+          }
+        }
+        if (extrasWarning) {
+          toast.warn(`已连接 ${entry.name}，但套餐额度凭据未生效`, `${extrasWarning}；可在「账号管理 → 编辑连接」重新配置`)
+        } else {
+          toast.success(`已连接 ${entry.name}`, shouldServe
+            ? `已加入模型池${peerCount > 0 ? `（与已有 ${peerCount} 个${entry.name}连接自动轮替）` : ""}${extrasPayload ? " · 已绑定套餐额度凭据" : ""}`
+            : custom
+              ? (manualModel ? "模型 ID 为手动填写，未经模型接口验证；余额将在账号管理中独立查询" : "已通过模型接口验证；余额将在账号管理中独立查询")
+              : "接口可达已验证；模型调用权限与额度分别展示")
+        }
       }
       onSaved?.()
       onClose()
@@ -286,11 +335,74 @@ export function ConnectDialog({ platform: initialPlatform, actions, onClose, onS
       }}
       preventClose={saving}
       width="lg"
+      panelClassName="h-[min(660px,calc(100dvh-100px))]"
       title={custom ? "新建自定义供应商连接" : mode === "subscription" ? "新建订阅连接" : "新建 API Key 连接"}
       description={
         mode === "subscription"
           ? "读取官方客户端的当前登录，或在浏览器授权页切换账号；验证通过后即可保存。"
           : "填写地址与密钥后获取模型，再从列表选择；保存时后端会验证。"
+      }
+      subheader={
+        <fieldset disabled={saving} className="flex min-w-0 flex-col gap-3 border-0 p-0">
+          <div className="flex h-10 items-center gap-2.5">
+            <span className="grid size-8 place-items-center rounded-[10px] bg-jn-well"><PlatformLogo platform={provider} size={20} /></span>
+            <span className="text-sm font-semibold text-jn-text">{entry.name}</span>
+            <span className="flex-1" />
+            {!tabs && !custom && <Tag>{mode === "subscription" ? "当前仅订阅" : "当前仅 API Key"}</Tag>}
+            <PlatformSwitcher
+              current={provider}
+              onPick={(next) => {
+                if (savingRef.current) return
+                if (next === provider) return
+                if (hasDraft) setPendingPlatform(next)
+                else switchPlatform(next)
+              }}
+            />
+          </div>
+          <Collapse open={Boolean(pendingPlatform)}>
+            {pendingPlatform && (
+              <div role="alert" className="flex items-center gap-3 rounded-[14px] border border-jn-line bg-jn-well px-4 py-2.5 text-xs text-jn-text">
+                <span className="min-w-0 flex-1">更换为 {providerEntry(pendingPlatform).name} 会清空已填写的内容与检测结果。</span>
+                <Button size="sm" kind="ghost" disabled={saving} onClick={() => setPendingPlatform(null)}>继续填写</Button>
+                <Button size="sm" kind="soft" disabled={saving} onClick={() => switchPlatform(pendingPlatform)}>更换平台</Button>
+              </div>
+            )}
+          </Collapse>
+          {(siblings.length > 1 || tabs) && (
+            <div className="flex flex-wrap items-center gap-2.5">
+              {siblings.length > 1 && (
+                <Tabs
+                  style="segment"
+                  value={provider}
+                  onChange={(next) => {
+                    if (savingRef.current || next === provider) return
+                    if (hasDraft) setPendingPlatform(next)
+                    else switchPlatform(next)
+                  }}
+                  items={siblings.map((sibling) => ({ key: sibling.id, label: sibling.label }))}
+                />
+              )}
+              {tabs && (
+                <Tabs
+                  style="segment"
+                  value={mode}
+                  onChange={(value) => {
+                    if (!savingRef.current && value !== mode) {
+                      invalidateModels()
+                      setMode(value)
+                      setError(null)
+                    }
+                  }}
+                  items={[
+                    { key: "subscription", label: "订阅" },
+                    { key: "apiKey", label: "API Key" },
+                  ]}
+                />
+              )}
+            </div>
+          )}
+          {!tabs && reason && <p className="text-xs text-jn-text-3">{reason}</p>}
+        </fieldset>
       }
       actions={
         <>
@@ -302,47 +414,6 @@ export function ConnectDialog({ platform: initialPlatform, actions, onClose, onS
       }
     >
       <fieldset disabled={saving} className="flex min-w-0 flex-col gap-3.5 border-0 p-0">
-        <div className="flex h-10 items-center gap-2.5">
-          <span className="grid size-8 place-items-center rounded-[10px] bg-jn-well"><PlatformLogo platform={provider} size={20} /></span>
-          <span className="text-sm font-semibold text-jn-text">{entry.name}</span>
-          <span className="flex-1" />
-          {!tabs && !custom && <Tag>{mode === "subscription" ? "当前仅订阅" : "当前仅 API Key"}</Tag>}
-          <PlatformSwitcher
-            current={provider}
-            onPick={(next) => {
-              if (savingRef.current) return
-              if (next === provider) return
-              if (hasDraft) setPendingPlatform(next)
-              else switchPlatform(next)
-            }}
-          />
-        </div>
-        {pendingPlatform && (
-          <div role="alert" className="flex items-center gap-3 rounded-[14px] border border-jn-line bg-jn-well px-4 py-2.5 text-xs text-jn-text">
-            <span className="min-w-0 flex-1">更换为 {providerEntry(pendingPlatform).name} 会清空已填写的内容与检测结果。</span>
-            <Button size="sm" kind="ghost" disabled={saving} onClick={() => setPendingPlatform(null)}>继续填写</Button>
-            <Button size="sm" kind="soft" disabled={saving} onClick={() => switchPlatform(pendingPlatform)}>更换平台</Button>
-          </div>
-        )}
-
-        {tabs ? (
-          <Tabs
-            style="segment"
-            className="self-start"
-            value={mode}
-            onChange={(value) => {
-              if (!savingRef.current && value !== mode) {
-                invalidateModels()
-                setMode(value)
-                setError(null)
-              }
-            }}
-            items={[
-              { key: "subscription", label: "订阅" },
-              { key: "apiKey", label: "API Key" },
-            ]}
-          />
-        ) : reason && <p className="text-xs text-jn-text-3">{reason}</p>}
 
             {mode === "subscription" ? (
               <Field label="账号" hint={actualDetection?.found ? "账号来自本机登录或官方授权，保存时自动识别。" : "读取本地登录或完成浏览器授权后显示账号。"}>
@@ -374,7 +445,7 @@ export function ConnectDialog({ platform: initialPlatform, actions, onClose, onS
               </>
             ) : (
               <>
-                {custom && (
+                {(custom || platform === "mimo" || platform === "minimax" || platform === "codearts" || platform === "ollama") && (
                   <ProtocolPicker
                     value={protocol}
                     onChange={(next) => {
@@ -385,14 +456,59 @@ export function ConnectDialog({ platform: initialPlatform, actions, onClose, onS
                     }}
                   />
                 )}
-                {entry.baseUrlChoices && <label className="text-xs text-jn-text">服务区域与协议<SelectField width="full" label="服务区域与协议" className="mt-2 h-10" value={baseUrl} options={entry.baseUrlChoices.map(c=>({value:c.value,label:c.label}))} onValueChange={value=>{const choice=entry.baseUrlChoices!.find(c=>c.value===value)!;setBaseUrl(choice.value);setProtocol(choice.protocol);invalidateModels()}} /></label>}
+                {entry.baseUrlChoices && (
+                  <label className="text-xs text-jn-text">
+                    服务套餐与协议
+                    <SelectField
+                      width="full"
+                      label="服务套餐与协议"
+                      placeholder="自定义地址"
+                      className="mt-2 h-10"
+                      value={findBaseUrlChoice(entry, baseUrl)?.value ?? ""}
+                      options={entry.baseUrlChoices.map((c) => ({ value: c.value, label: c.label }))}
+                      onValueChange={(value) => {
+                        const choice = entry.baseUrlChoices!.find((c) => c.value === value)!
+                        setBaseUrl(choice.value)
+                        setProtocol(choice.protocol)
+                        setManualModel(false)
+                        invalidateModels(choice.value)
+                      }}
+                    />
+                  </label>
+                )}
+                {(() => {
+                  const qs = quotaSupportFor(entry, baseUrl)
+                  if (!qs) return null
+                  const isConsoleOnly = qs === "console-only"
+                  const text =
+                    qs === "key-plan"
+                      ? "已内置套餐额度查询：保存此 API Key 后即可在账号管理与灵动岛查看实时额度窗口。"
+                      : qs === "extras-aksk"
+                        ? "套餐通过此 API Key 推理；可在下方「套餐额度凭据（选填）」一并填入只读 IAM/CAM 密钥以实时查询套餐窗口。"
+                        : qs === "extras-session"
+                          ? "套餐通过此 API Key 推理；可在下方「套餐额度凭据（选填）」绑定 StepFun 官网会话以实时查询 5h / 周 / 积分额度。"
+                          : qs === "console-only"
+                            ? "该套餐通过专属地址 + API Key 直接推理（已预载官方套餐模型）；厂商官方暂未开放编程套餐余量查询接口，余量需在其云控制台查看。"
+                            : "支持凭此 API Key 自动查询官方钱包余额。"
+                  return (
+                    <div
+                      className={cn(
+                        "flex items-start gap-2 rounded-[10px] px-3 py-2 text-[11.5px] leading-relaxed",
+                        isConsoleOnly ? "bg-jn-well text-jn-text-2" : "bg-jn-primary-wash/80 text-jn-primary-ink",
+                      )}
+                    >
+                      <Icon name="shield" size="xs" className={cn("mt-0.5 shrink-0", isConsoleOnly ? "text-jn-text-3" : "text-jn-primary")} />
+                      <span>{text}</span>
+                    </div>
+                  )
+                })()}
                 <Field label="Base URL *" hint={entry.baseUrl?.locked ? "该服务限定官方地址，不开放编辑。" : undefined} error={urlError}>
                   {(id) => (
                     <TextInput
                       id={id}
                       value={baseUrl}
                       readOnly={platform==="opencode"?service!=="openai-compatible":entry.baseUrl?.locked}
-                      onChange={(value) => { setBaseUrl(value); invalidateModels() }}
+                      onChange={(value) => { setBaseUrl(value); invalidateModels(value) }}
                       placeholder={`请输入完整地址，例如 ${custom ? protocolBaseUrlHint(protocol) : "https://api.example.com/v1"}`}
                       mono
                     />
@@ -487,13 +603,36 @@ export function ConnectDialog({ platform: initialPlatform, actions, onClose, onS
                       )}
                     </div>
                   ) : (
-                    <span className="text-[12px] text-jn-text-3">
-                      {custom
-                        ? (manualModel ? "手填模型后即可保存，作为接口可达的依据；可再次点击「获取模型」改回从列表选择。" : "填写地址与密钥后点击「获取模型」，再从下拉框选择；模型接口不可用时改为手填模型 ID。")
-                        : manualModel ? platform === "zcode" ? "模型接口不支持枚举时手动填写；验证当前模型后再保存。" : "模型接口不支持枚举时手动填写；保存时会验证地址与密钥。" : "填写地址与密钥后点击「获取模型」，再从下拉框选择；修改后需重新获取。"}
-                    </span>
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-jn-text-3">
+                      <span>
+                        {presetApi
+                          ? manualModel
+                            ? "手填模型后即可保存，作为接口可达的依据；可切换回列表或点击「获取模型」。"
+                            : choiceSkipsRemoteFetch(entry, baseUrl)
+                              ? "该套餐端点无独立模型枚举接口，已预载官方套餐模型；如需自定义接入点（如 ep-…）可手填。"
+                              : presetModelsFor(entry, baseUrl).length > 0
+                                ? "已预载官方套餐模型，可直接选择；也可填密钥后点「获取模型」刷新或手动填写。"
+                                : "填写地址与密钥后点击「获取模型」，再从下拉框选择；模型接口不可用时改为手填模型 ID。"
+                          : manualModel ? platform === "zcode" ? "模型接口不支持枚举时手动填写；验证当前模型后再保存。" : "模型接口不支持枚举时手动填写；保存时会验证地址与密钥。" : "填写地址与密钥后点击「获取模型」，再从下拉框选择；修改后需重新获取。"}
+                      </span>
+                      {presetApi && !manualModel && models.length > 0 && (
+                        <button type="button" onClick={() => setManualModel(true)} className="font-medium text-jn-primary-ink hover:underline">
+                          手动填写模型
+                        </button>
+                      )}
+                      {presetApi && manualModel && models.length > 0 && (
+                        <button type="button" onClick={() => { setManualModel(false); setModel((cur) => (models.includes(cur) ? cur : "")) }} className="font-medium text-jn-primary-ink hover:underline">
+                          从预设列表选择
+                        </button>
+                      )}
+                    </div>
                   )}
                 </div>
+                <QuotaExtrasDraftSection
+                  baseUrl={baseUrl}
+                  draft={extrasDraft}
+                  onChange={setExtrasDraft}
+                />
               </>
             )}
           {canPool && (

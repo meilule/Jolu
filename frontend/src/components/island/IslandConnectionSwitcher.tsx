@@ -56,7 +56,7 @@ export function IslandConnectionSwitcher({
         label: item.statusLabel ? `${item.title}（${item.statusLabel}）` : item.title,
         description: item.kindLabel,
         disabled: !item.connected,
-        icon: <PlatformLogo platform={item.platformId} size={14} />,
+        icon: <PlatformLogo platform={item.logoId} size={14} />,
       })),
     ]
   }, [connections, onSelectFollowActive, selectedId])

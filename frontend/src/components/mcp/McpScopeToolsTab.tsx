@@ -264,8 +264,8 @@ export function McpScopeToolsTab({
         </div>
         <p className="text-[11px] text-jn-text-3">
           {hubMode === "auto" && hubEnabled
-            ? "多 Agent 共用 1 个共享进程，下方子工具开关对全部 8 家即时热更新生效。"
-            : "直连模式写入各工具原配置（适合依赖工作目录的 MCP）；原生单工具屏蔽仅 Codex / Gemini / OpenCode 支持，其余需开启汇聚生效。"}
+            ? "多 Agent 共用 1 个共享进程，下方子工具开关对所有汇聚接入的 Agent 即时热更新生效。"
+            : "直连模式写入各工具原配置（适合依赖工作目录的 MCP）；原生单工具屏蔽支持 Codex、Gemini CLI、OpenCode、Qwen Code、Kimi Code、Pi、Antigravity，其余需开启汇聚生效。"}
         </p>
       </section>
 

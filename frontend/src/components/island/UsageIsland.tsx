@@ -16,6 +16,7 @@ import {
 import { AnimatedTokens, TokenDelta, type DeltaPhase } from "./TokenDelta"
 import { SessionList } from "./SessionList"
 import type { CarriedDeltaSource } from "@/lib/carriedDelta"
+import type { ProviderId } from "@/lib/providerCatalog"
 import type { PlatformId, QuotaWindow, SessionActivity } from "@/types"
 import { api, isTauri, type SourceBreakdownDto } from "@/lib/api"
 
@@ -29,6 +30,8 @@ export const ISLAND_WIDTH = 400
 
 export interface IslandData {
   platform: PlatformId
+  /** 品牌图标标识（必填，由 connectionIdentity 单一来源解析，防止下游误传 platform） */
+  logoId: ProviderId
   platformName: string
   /** 接入方式只有官方订阅（Auth，绿）与 API Key（API，蓝）两种。决定徽标颜色与文字 */
   kind: "auth" | "api"
@@ -202,7 +205,7 @@ function Shell({
 function PlatformHead({ data }: { data: IslandData }) {
   return (
     <div className="flex items-center gap-1.5">
-      <PlatformLogo platform={data.platform} />
+      <PlatformLogo platform={data.logoId} />
       <span className="text-[13.5px] font-semibold text-[var(--pn-capsule-text)]">{data.platformName}</span>
       <span className={cn("cap-chip", data.localMetrics ? "" : data.kind === "auth" ? "cap-g" : "cap-b")}>
         {data.localMetrics ? "本机" : data.kind === "auth" ? "Auth" : "API"}

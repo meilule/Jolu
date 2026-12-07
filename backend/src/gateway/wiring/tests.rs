@@ -194,6 +194,8 @@
             compact_window: Some(272_000),
             capabilities: Some("zcode/glm-5.3=effort,xhigh_effort,max_effort".into()),
             previous: Default::default(),
+            effort_level: None,
+            previous_effort: None,
         };
         let snapshot = claude_snapshot(original, None, None, &[]).and_then(|s| drop_our_extras(s, &extras.previous)).unwrap();
         let wired = claude_wire(original, "http://127.0.0.1:12731", "tok", Some("zcode/glm-5.3"), None, None, None, None, &no_about, &extras).unwrap();
@@ -252,6 +254,7 @@
                 haiku: Some("zcode/glm-5.3-flash:low".into()), fable: None, auto_mode: None,
             }),
             extra_env: Default::default(),
+            effort_level: None,
         };
         let json = serde_json::to_string(&applied).unwrap();
         let back: Applied = serde_json::from_str(&json).unwrap();
@@ -833,6 +836,98 @@
         std::fs::create_dir_all(&backups).unwrap();
         assert!(backups.is_dir());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn claude_effort_level_wire_clear_and_restore_round_trip() {
+        let no_about = |_: &str| (None, None);
+        // 1. 用户原本没有 effortLevel：Jolu 写入 high，改回默认时清理，断开时也清理
+        let extras = ClaudeExtras {
+            effort_level: Some("high".into()),
+            ..Default::default()
+        };
+        let wired = claude_wire(
+            "{}",
+            "http://127.0.0.1:12731",
+            "jolu-claude-code",
+            Some("zcode/glm-4.6"),
+            None,
+            None,
+            None,
+            None,
+            &no_about,
+            &extras,
+        )
+        .unwrap();
+        let v: serde_json::Value = serde_json::from_str(&wired).unwrap();
+        assert_eq!(v["effortLevel"], "high");
+
+        // 改回默认（effort_level = None，previous_effort = Some("high")）应清理掉 Jolu 写的 effortLevel
+        let cleared = claude_wire(
+            &wired,
+            "http://127.0.0.1:12731",
+            "jolu-claude-code",
+            Some("zcode/glm-4.6"),
+            None,
+            None,
+            None,
+            None,
+            &no_about,
+            &ClaudeExtras {
+                previous_effort: Some("high".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let v_cleared: serde_json::Value = serde_json::from_str(&cleared).unwrap();
+        assert!(v_cleared.get("effortLevel").is_none());
+
+        // 断开时若没有用户原快照，应删除 Jolu 写的 effortLevel
+        let restored = claude_restore_with_effort(
+            &wired,
+            None,
+            Some("zcode/glm-4.6"),
+            None,
+            &[],
+            Some("high"),
+        )
+        .unwrap();
+        let v_restored: serde_json::Value = serde_json::from_str(&restored).unwrap();
+        assert!(v_restored.get("effortLevel").is_none());
+
+        // 2. 用户原本有 medium：Jolu 改写为 max，断开后恢复为 medium
+        let orig = r#"{"effortLevel":"medium"}"#;
+        let snap = claude_snapshot(orig, None, None, &[]).unwrap();
+        let wired_max = claude_wire(
+            orig,
+            "http://127.0.0.1:12731",
+            "jolu-claude-code",
+            Some("zcode/glm-4.6"),
+            None,
+            None,
+            None,
+            None,
+            &no_about,
+            &ClaudeExtras {
+                effort_level: Some("max".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let v_max: serde_json::Value = serde_json::from_str(&wired_max).unwrap();
+        assert_eq!(v_max["effortLevel"], "max");
+
+        let restored_orig = claude_restore_with_effort(
+            &wired_max,
+            Some(&snap),
+            Some("zcode/glm-4.6"),
+            None,
+            &[],
+            Some("max"),
+        )
+        .unwrap();
+        let v_orig: serde_json::Value = serde_json::from_str(&restored_orig).unwrap();
+        assert_eq!(v_orig["effortLevel"], "medium");
     }
 
     /// 外部已改：还原前发现当前值不是网关地址 → 返回 false 且不改文件。

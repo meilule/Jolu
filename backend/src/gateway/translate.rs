@@ -650,7 +650,7 @@ pub(crate) fn chat_to_anthropic_request(body: &[u8]) -> Result<Bytes, String> {
         out["system"] = json!(system_parts.join("\n\n"));
     }
     // max_tokens 是 Anthropic 必填：没带就按 8192 兜底（大窗口模型可以更高，但保守值最普适）
-    let max_tokens = c["max_tokens"].as_i64().filter(|n| *n > 0).unwrap_or(8192);
+    let max_tokens = c["max_tokens"].as_i64().or_else(|| c["max_completion_tokens"].as_i64()).filter(|n| *n > 0).unwrap_or(8192);
     out["max_tokens"] = json!(max_tokens);
     for (from, to) in [("temperature", "temperature"), ("top_p", "top_p")] {
         if !c[from].is_null() {

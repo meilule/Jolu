@@ -1,0 +1,7 @@
+export type { CapsuleStudioState, ClassicStudioState, DemoSpotlightCue } from "@/lib/islandDemoModel"
+export { CapsuleHubDemoStage } from "./CapsuleHubDemoStage"
+export { CapsuleStudioStage } from "./CapsuleStudioStage"
+export { ClassicHubDemoStage } from "./ClassicHubDemoStage"
+export { ClassicStudioStage } from "./ClassicStudioStage"
+export { IslandTutorialCanvas } from "./IslandTutorialCanvas"
+export { MiniCapsuleAvatar, SectionCard } from "./demoShared"

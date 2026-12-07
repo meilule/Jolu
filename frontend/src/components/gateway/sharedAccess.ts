@@ -53,8 +53,8 @@ export function sharingWithoutKeys(shared: boolean, keyCount: number): boolean {
   return shared && keyCount === 0
 }
 
-/** 签发结果页的警示文案：Key 原文只显示一次，这是后端的行为，不能承诺「以后还能看」。 */
-export const KEY_ONCE_NOTICE = "这个 Key 只显示这一次，关闭后无法再查看；请现在复制并保存到客户端。"
+/** 签发结果页的说明文案：Key 已加密存库，后续随时可在列表里查看或一键复制。 */
+export const KEY_ONCE_NOTICE = "已加密保存在本机；后续若忘记，可在客户端 Key 列表中随时查看或一键复制。"
 
 /** Token 上限的口径说明：请求前按估算预扣，可能比实际用量更早拒绝。 */
 export const TOKENS_LIMIT_NOTICE = "每日 Token 上限按「输入 + 输出」计，请求前先按估算预扣、结束后按实际用量回冲，临近上限时可能提前拒绝；两项上限都在次日零点重置。"

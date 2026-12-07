@@ -1,6 +1,6 @@
 /** 平台、连接、来源、模型的区分见需求文档 §7.2 —— 四者是不同层级，不可混用 */
 /** 已知平台（与 `lib/platformCatalog.json` 一致）；需要枚举全部平台的地方用这个常量 */
-export const KNOWN_PLATFORM_IDS = ["claude", "codex", "gemini", "grok", "opencode", "zcode", "trae", "qoder", "workbuddy", "ollama", "croli", "custom", "antigravity", "kimi", "pi", "dsh", "qwen"] as const
+export const KNOWN_PLATFORM_IDS = ["claude", "codex", "gemini", "grok", "opencode", "zcode", "trae", "qoder", "workbuddy", "ollama", "croli", "custom", "antigravity", "kimi", "pi", "dsh", "qwen", "mimo", "minimax", "codearts"] as const
 export type KnownPlatformId = (typeof KNOWN_PLATFORM_IDS)[number]
 /**
  * 平台 id（4.3 放宽为字符串）：新增供应商只要在注册表登记描述符，不必再改这个联合类型。
@@ -82,6 +82,10 @@ export interface Connection {
   budgetDailyUsd?: number | null
   budgetMonthlyUsd?: number | null
   budgetAction?: "alert" | "block"
+  /** 是否已配置套餐额度辅助凭据（火山 AK/SK、腾讯云 SecretId/Key、StepFun 会话）；原值留在后端 */
+  hasQuotaExtras?: boolean
+  /** 套餐额度辅助凭据脱敏提示 */
+  quotaExtrasHint?: string | null
 }
 
 /** 额度窗口是一组可变窗口，不是固定的两个字段（§7.4） */

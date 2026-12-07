@@ -193,6 +193,7 @@ export function GroupsPanel({ catalog, connections = [], busy, run, onChanged }:
                 open={adding}
                 onOpenChange={(open) => { if (!open) setAdding(false) }}
                 width="md"
+                placement="top"
                 title={`添加成员 · group/${current.slug}`}
                 description="勾选即加入，模型 id = 来源/模型；额度用满的成员会降低优先级，不会从分组移除。"
                 footerStart={`当前已选 ${members.length} 个成员`}
@@ -410,7 +411,7 @@ function MemberPicker({ catalog, members, disabled, onChange, showTier }: {
         placeholder="搜索来源或模型"
         aria-label="搜索来源或模型"
       />
-      <div className="max-h-[300px] overflow-y-auto rounded-[16px] border border-jn-line">
+      <div className="jn-scroll h-[300px] overflow-y-auto rounded-[16px] border border-jn-line [scrollbar-gutter:stable]">
         {rows.map((row) => {
           const selected = hasRoutingMember(members, row.member)
           const currentMember = selected

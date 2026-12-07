@@ -21,7 +21,9 @@ fn parse_usage(value: &Value) -> QuotaState {
     let Some(usage) = value.get("usage").filter(|value| value.is_object()) else {
         return failed("Qoder 未返回账号额度；当前会话用量不能代替账号额度");
     };
-    let plan = label(usage, "userType");
+    let plan = label(usage, "userType")
+        .or_else(|| label(usage, "user_type"))
+        .map(|p| if p == "personal_standard" { "Free".into() } else { p });
     let mut windows = Vec::new();
     if let Some(percent) = number(usage, "totalUsagePercentage").filter(|n| *n <= 100.0) {
         windows.push(QuotaWindow { key: "qoder:overall".into(), window_name: "总额度".into(), used_percent: Some(percent), amount_text: None, remaining_text: None, resets_at: None });

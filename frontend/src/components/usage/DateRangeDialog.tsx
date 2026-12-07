@@ -130,6 +130,8 @@ function Month({ year, month, draft, today, onPrev, onNext, onPick }: {
   onNext?: () => void
   onPick: (key: string) => void
 }) {
+  const flat = monthGrid(year, month).flat()
+  const cells = flat.length < 42 ? [...flat, ...Array.from({ length: 42 - flat.length }, () => null)] : flat
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-1.5">
       <div className="flex h-8 items-center justify-between">
@@ -139,7 +141,7 @@ function Month({ year, month, draft, today, onPrev, onNext, onPick }: {
       </div>
       <div className="grid grid-cols-7 gap-y-0.5">
         {WEEKDAYS.map((d) => <span key={d} className="grid h-6 place-items-center text-[11px] font-medium text-jn-text-3">{d}</span>)}
-        {monthGrid(year, month).flat().map((key, index) => {
+        {cells.map((key, index) => {
           if (!key) return <span key={`empty-${index}`} className="h-8" />
           const edge = key === draft.start || key === draft.end
           const inside = !!draft.start && !!draft.end && key > draft.start && key < draft.end

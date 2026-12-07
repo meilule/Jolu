@@ -35,6 +35,7 @@ import { islandIdFromSearch, islandProfile } from "@/lib/islandProfile"
 import { authQuotaRows } from "@/lib/authQuotaRows"
 import type { IslandMode, PlatformId } from "@/types"
 import { platformConfig, isFetchOnlyPlatform } from "@/lib/platforms"
+import { connectionDisplayLabel, connectionLogoId } from "@/lib/connectionIdentity"
 import { useSourceMetrics } from "@/hooks/useSourceMetrics"
 import { useCollectionStatus } from "@/hooks/useCollectionStatus"
 import { balanceSnapshotTime, connectionQueries, islandActiveConnection, islandAttribution, islandConnectionStatus, islandCost, relayQuotaConnection, todayTokenView, usageJumpConnection } from "@/lib/islandPresentation"
@@ -44,14 +45,6 @@ import { islandWriting } from "@/lib/islandWriting"
 import { onUsageChanged } from "@/lib/usageChanges"
 import { useGatewayActivity } from "@/hooks/useGatewayActivity"
 import { useAutomationWaiting } from "@/hooks/useAutomationWaiting"
-
-/** 平台展示名。未知平台原样显示，不臆测 */
-const PLATFORM_NAMES: Record<string, string> = {
-  claude: "Claude",
-  codex: "Codex",
-  gemini: "Gemini",
-  grok: "Grok",
-}
 
 export interface IslandWindowModelInput {
   /** 胶囊样式：模型入口只在胶囊下订阅，经典样式不查询、不监听 */
@@ -638,10 +631,15 @@ export function useIslandWindowModel({ capsule, mode, peek, dragging }: IslandWi
     }
   }, [dynamicOut.approvalAlert])
 
+  const fallbackPlatformName = platformConfig(islandPlatform as PlatformId).name
+  const displayPlatformName = active ? connectionDisplayLabel(active, fallbackPlatformName) : fallbackPlatformName
+  const displayLogoId = active ? connectionLogoId(active) : (islandPlatform as PlatformId)
+
   const data: IslandData = isTauri || live.live
     ? {
         platform: islandPlatform as PlatformId,
-        platformName: platformConfig(islandPlatform as PlatformId).name,
+        logoId: displayLogoId,
+        platformName: displayPlatformName,
         // 本机 Token 与岛尾那一行取同一个三态值（P1-4）：无记录真零、全未知给破折号，
         // 部分覆盖时把说明接到 message 末尾，避免同屏出现两种口径。
         localMetrics: nativeMonitor ? {
@@ -743,10 +741,11 @@ export function useIslandWindowModel({ capsule, mode, peek, dragging }: IslandWi
               : nativeMonitor && active?.status === "connected"
                 ? { tone: "success", label: "本机监控" }
                 : islandConnectionStatus(active?.status ?? null, false, Boolean(profile.connection_id)),
-        sourceText: `${collection.status && !collection.status.ok ? `采集异常：${collection.status.errors.join("；")} · ` : ""}${officialApiUsage.state?.state === "ok" ? `API 用量来源：${officialApiUsage.state.source} · ` : ""}统计来源：本机 ${PLATFORM_NAMES[islandPlatform] ?? islandPlatform} 会话记录（无法按账号区分）· ${live.activityKind === "running" ? "按本轮开始／结束事件及会话存活状态判断；思考、等待输入及压缩期间保留会话与 Token" : islandPlatform === "zcode" ? `${live.activeWindowSeconds} 秒内有新记录视为最近活跃；完成 / 失败 / 运行中按本机库的请求状态标注` : `${live.activeWindowSeconds} 秒内有新记录视为最近活跃`}`,
+        sourceText: `${collection.status && !collection.status.ok ? `采集异常：${collection.status.errors.join("；")} · ` : ""}${officialApiUsage.state?.state === "ok" ? `API 用量来源：${officialApiUsage.state.source} · ` : ""}统计来源：本机 ${fallbackPlatformName} 会话记录（无法按账号区分）· ${live.activityKind === "running" ? "按本轮开始／结束事件及会话存活状态判断；思考、等待输入及压缩期间保留会话与 Token" : islandPlatform === "zcode" ? `${live.activeWindowSeconds} 秒内有新记录视为最近活跃；完成 / 失败 / 运行中按本机库的请求状态标注` : `${live.activeWindowSeconds} 秒内有新记录视为最近活跃`}`,
       }
     : {
         platform: "claude",
+        logoId: "claude",
         platformName: "Claude",
         kind: "auth",
         quotas: CLAUDE_QUOTAS,

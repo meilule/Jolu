@@ -14,8 +14,27 @@ export interface AgentVersionRow {
   found: boolean
   version: string | null
   raw: string | null
+  latest_version?: string | null
+  has_update?: boolean
+  install_via?: string | null
+  can_update?: boolean
   update_command: string | null
   update_note: string
+  binary_path?: string | null
+  check_error?: string | null
+  pending?: boolean
+}
+
+export interface AgentUpdateResultDto {
+  agent: string
+  name: string
+  before_version: string | null
+  after_version: string | null
+  latest_version: string | null
+  updated: boolean
+  via: string
+  command: string
+  output: string
 }
 
 /**
@@ -31,6 +50,43 @@ export function versionLabel(row: Pick<AgentVersionRow, "found" | "version">): s
 /** 更新命令是不是可以复制执行的完整命令（不是说明文字）。 */
 export function hasRunnableUpdate(row: Pick<AgentVersionRow, "update_command">): boolean {
   return typeof row.update_command === "string" && row.update_command.trim() !== ""
+}
+
+/** 该 Agent 是否检测到可用的官方新版本。 */
+export function isAgentUpdateAvailable(
+  row: Pick<AgentVersionRow, "found" | "has_update" | "latest_version"> | null | undefined,
+): boolean {
+  return Boolean(row && row.found && row.has_update && row.latest_version)
+}
+
+/** 该 Agent 是否可以在 Jolu 内直接点击执行更新。 */
+export function canRunAgentUpdate(
+  row: Pick<AgentVersionRow, "found" | "can_update" | "update_command"> | null | undefined,
+): boolean {
+  return Boolean(row && row.found && row.can_update && hasRunnableUpdate(row))
+}
+
+/** 规范化显示版本号（补齐前导 v）。 */
+export function formatVersionTag(version: string | null | undefined): string | null {
+  const value = (version ?? "").trim()
+  if (!value) return null
+  return value.startsWith("v") || value.startsWith("V") ? value : `v${value}`
+}
+
+/** 内置更新完成后的结果提示文案。 */
+export function formatAgentUpdateToast(result: AgentUpdateResultDto): string {
+  const before = formatVersionTag(result.before_version)
+  const after = formatVersionTag(result.after_version)
+  if (result.updated && before && after) {
+    return `${result.name} 已更新：${before} → ${after}`
+  }
+  if (result.updated && after) {
+    return `${result.name} 已更新到 ${after}`
+  }
+  if (after) {
+    return `${result.name} 已执行更新，当前版本 ${after}`
+  }
+  return `${result.name} 更新命令已执行完成`
 }
 
 /**

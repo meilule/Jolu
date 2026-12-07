@@ -152,6 +152,93 @@ async fn croli_browser_quota(
     finish_quota_query(app, pool, id, expected, state).await
 }
 
+async fn browser_auth_quota(
+    app: tauri::AppHandle,
+    pool: Arc<Mutex<rusqlite::Connection>>,
+    id: String,
+    c: connections::Creds,
+    expected: connections::Creds,
+    force: Refresh,
+) -> Result<quota::QuotaState, String> {
+    if validation::isolated() {
+        return Ok(quota::QuotaState::Unauthorized { reason: "隔离验收不读取浏览器真实授权".into() });
+    }
+    if c.platform == "croli" {
+        return croli_browser_quota(app, pool, id, force).await;
+    }
+    let _sub_guard = if c.platform == "codearts" {
+        Some(crate::gateway::subscription::lock(&id).await)
+    } else {
+        None
+    };
+    let (c, expected) = if _sub_guard.is_some() {
+        let lookup_fresh = id.clone();
+        let Some(fresh) = with_database(pool.clone(), move |conn| {
+            connections::query_creds(conn, &lookup_fresh)
+        }).await? else {
+            return Ok(quota::QuotaState::Failed { reason: "连接不存在".into() });
+        };
+        (fresh.clone(), fresh)
+    } else {
+        (c, expected)
+    };
+    let mut expected = expected;
+    let cache_id = id.clone();
+    let old_secret = c.secret.clone().unwrap_or_default();
+    let platform_for_refresh = c.platform.clone();
+    let (state, rotated_cred) = tauri::async_runtime::spawn_blocking(move || {
+        let mut next_cred: Option<provider_browser_auth::Credential> = None;
+        let state = match provider_browser_auth::load(&cache_id, &c.platform, &old_secret) {
+            Ok(provider_browser_auth::Credential::Mimo { session }) => {
+                cached_query(&QUOTA_CACHE, cache_id, force, quota_cache_outcome, || {
+                    let (st, renewed) = crate::mimo_quota::authorized_quota_with_refresh(&session);
+                    if let Some(s) = renewed {
+                        next_cred = Some(provider_browser_auth::Credential::Mimo { session: s });
+                    }
+                    st
+                })
+            }
+            Ok(provider_browser_auth::Credential::Minimax { edition, session }) => {
+                cached_query(&QUOTA_CACHE, cache_id, force, quota_cache_outcome, || {
+                    let (st, renewed) = crate::minimax_quota::authorized_quota_with_refresh(&edition, &session);
+                    if let Some(s) = renewed {
+                        next_cred = Some(provider_browser_auth::Credential::Minimax {
+                            edition: edition.clone(),
+                            session: s,
+                        });
+                    }
+                    st
+                })
+            }
+            Ok(provider_browser_auth::Credential::Codearts { edition, session }) => {
+                cached_query(&QUOTA_CACHE, cache_id, force, quota_cache_outcome, || {
+                    let (st, renewed) = crate::codearts_quota::authorized_quota_with_refresh(&edition, &session);
+                    if let Some(s) = renewed {
+                        next_cred = Some(provider_browser_auth::Credential::Codearts {
+                            edition: edition.clone(),
+                            session: s,
+                        });
+                    }
+                    st
+                })
+            }
+            Ok(credential) => cached_query(&QUOTA_CACHE, cache_id, force, quota_cache_outcome, || credential.query()),
+            Err(reason) => quota::QuotaState::Unauthorized { reason },
+        };
+        (state, next_cred)
+    }).await.map_err(|_| "浏览器账号查询异常")?;
+    if let Some(next_cred) = rotated_cred {
+        let save_id = id.clone();
+        let old_s = expected.secret.clone().unwrap_or_default();
+        if let Ok(new_sealed) = with_database(pool.clone(), move |conn| {
+            provider_browser_auth::refresh_bound_sealed(conn, &save_id, &platform_for_refresh, &old_s, &next_cred)
+        }).await {
+            expected.secret = Some(new_sealed);
+        }
+    }
+    finish_quota_query(app, pool, id, expected, state).await
+}
+
 /// 查某个连接的额度。
 ///
 /// 路由规则：填了 `base_url` 时先按域名识别编程套餐供应商（智谱/Kimi/MiniMax/
@@ -170,20 +257,7 @@ pub(crate) async fn connection_quota(app: tauri::AppHandle, db: State<'_, Db>, i
     };
     let expected = c.clone();
     if c.kind == "auth" && provider_browser_auth::is_browser(c.secret.as_deref()) {
-        if validation::isolated() {
-            return Ok(quota::QuotaState::Unauthorized { reason: "隔离验收不读取浏览器真实授权".into() });
-        }
-        if c.platform == "croli" {
-            return croli_browser_quota(app, pool, id, force).await;
-        }
-        let cache_id = id.clone();
-        let state = tauri::async_runtime::spawn_blocking(move || {
-            match provider_browser_auth::load(&cache_id, &c.platform, c.secret.as_deref().unwrap_or_default()) {
-                Ok(credential) => cached_query(&QUOTA_CACHE, cache_id, force, quota_cache_outcome, || credential.query()),
-                Err(reason) => quota::QuotaState::Unauthorized { reason },
-            }
-        }).await.map_err(|_| "浏览器账号查询异常")?;
-        return finish_quota_query(app, pool, id, expected, state).await;
+        return browser_auth_quota(app, pool, id, c, expected, force).await;
     }
     // 查询路线集中在 quota_registry：只有原工具登录走本机来源；自定义及各平台 API 连接按其实际地址查询。
     let has_base_url = c.base_url.as_deref().is_some_and(|base| !base.is_empty());
@@ -256,6 +330,9 @@ pub(crate) async fn connection_quota(app: tauri::AppHandle, db: State<'_, Db>, i
         None
     };
     let cache_id = id.clone();
+    let conn_id_for_extras = id.clone();
+    let pool_for_rotate = pool.clone();
+    let quota_extras_raw = c.quota_extras.clone();
     let state = tauri::async_runtime::spawn_blocking(move || cached_query(
         &QUOTA_CACHE,
         cache_id,
@@ -270,6 +347,19 @@ pub(crate) async fn connection_quota(app: tauri::AppHandle, db: State<'_, Db>, i
                     quota::QuotaState::Unsupported {
                         reason: "Croli 纯 API Key 模式不读取积分额度，模型调用不受影响；如需查看积分请使用「订阅」方式导入本机登录态".into(),
                     }
+                } else if let Some((extra_state, rotated)) = quota::plan_extras::query_with_extras(
+                    &conn_id_for_extras,
+                    base,
+                    quota_extras_raw.as_deref(),
+                ) {
+                    if let Some(next_extras) = rotated {
+                        if let Ok(sealed) = quota::plan_extras::seal(&conn_id_for_extras, &next_extras) {
+                            if let Ok(conn) = pool_for_rotate.lock() {
+                                let _ = connections::set_quota_extras(&conn, &conn_id_for_extras, Some(&sealed));
+                            }
+                        }
+                    }
+                    extra_state
                 } else if coding_plan::detect_provider(base).is_some() {
                     // 套餐供应商优先于 sub2api 网关：按 base_url 域名识别（智谱/Kimi/MiniMax 等）
                     coding_plan::coding_plan_quota(base, &secret)
@@ -280,6 +370,9 @@ pub(crate) async fn connection_quota(app: tauri::AppHandle, db: State<'_, Db>, i
             }
             QuotaRoute::ClaudeOauth => quota::claude_oauth_quota(&secret),
             QuotaRoute::CodexOauth => quota::codex_oauth_quota(&secret, local_account.as_deref()),
+            QuotaRoute::BrowserOnly => quota::QuotaState::Unauthorized {
+                reason: "该账号需通过浏览器授权保存凭证，请在供应商页重新授权".into(),
+            },
             QuotaRoute::ApiKeyNoPlan => quota::QuotaState::Unsupported {
                 reason: "API Key 不提供订阅额度；将显示官方组织用量（需 Admin Key）或本机会话统计".into(),
             },
@@ -537,7 +630,7 @@ pub(crate) async fn connection_balance(app: tauri::AppHandle, db: State<'_, Db>,
         if let quota::BalanceState::Ok { balance, currency, .. } = &state { notify::check_balance(&app, &id, &c.name, &c.platform, *balance, currency); }
         return Ok(state);
     }
-    if detected_plan.is_some() {
+    if detected_plan.is_some() && !matches!(detected_plan, Some(coding_plan::PlanProvider::StepFunPlan)) {
         return Ok(quota::BalanceState::Unsupported {
             reason: "该编程套餐供应商未提供钱包余额接口，请看订阅额度窗口".into(),
         });

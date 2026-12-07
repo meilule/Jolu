@@ -9,7 +9,7 @@
 //! | ZenMux | GET {base_url}（base 即用量端点） | Bearer | 5h + 7d（带美元） |
 //! | OpenCode Go | GET opencode.ai/zen/go/v1/usage | Bearer | rolling(5h) + 周 + 月 |
 //! | ZCode 账号额度 | GET zcode.z.ai/api/v1/zcode-plan/billing/balance | Bearer（ZCode 客户端 JWT）+ `X-Device-Mid` | 来源 `data.balances[]` 的每个 bucket 一个窗口 |
-//! | 火山方舟 | 需要控制面 AK/SK，Jolu 不保存此类凭证 | — | 不支持查询 |
+//! | 火山 / 腾讯企业 / StepFun | 由 `quota::plan_extras` 按连接可选辅助凭据（AK/SK、SecretId/Key、官网会话）查询 | 加密辅助凭据 | 5h / 周 / 月 / 积分 |
 //!
 //! 纪律与 [`crate::quota`] 一致：只读、15 秒超时、禁止重定向、五态区分。
 //! 鉴权头差异：智谱用 `Authorization: <裸key>`（无 Bearer）；其余 Bearer。
@@ -25,6 +25,7 @@ pub(crate) const WCREDITS: (&str, &str) = ("credits", "Grok 积分额度");
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum PlanProvider {
     Kimi,
+    KimiEn,
     ZhipuCn,
     ZhipuEn,
     MiniMaxCn,
@@ -34,6 +35,11 @@ pub(crate) enum PlanProvider {
     OllamaCloud,
     MimoTokenPlan,
     Volcengine,
+    TencentPlan,
+    QianfanPlan,
+    HuaweiPlan,
+    AlibabaPlan,
+    StepFunPlan,
 }
 
 /// 按数据面 base_url 域名识别套餐供应商；不命中返回 None（维持 sub2api 路由）。
@@ -48,6 +54,7 @@ pub(crate) fn detect_provider(base_url: &str) -> Option<PlanProvider> {
     let under = |prefix: &str| path == prefix || path.strip_prefix(prefix).is_some_and(|rest| rest.starts_with('/'));
     match host {
         "api.kimi.com" if under("/coding") => Some(PlanProvider::Kimi),
+        "api.kimi.ai" if under("/coding") => Some(PlanProvider::KimiEn),
         "open.bigmodel.cn" | "bigmodel.cn" => Some(PlanProvider::ZhipuCn),
         "api.z.ai" => Some(PlanProvider::ZhipuEn),
         "api.minimaxi.com" | "api.minimax.cn" => Some(PlanProvider::MiniMaxCn),
@@ -55,8 +62,17 @@ pub(crate) fn detect_provider(base_url: &str) -> Option<PlanProvider> {
         "zenmux.ai" | "api.zenmux.ai" => Some(PlanProvider::ZenMux),
         "opencode.ai" if under("/zen/go") || under("/inference/go") => Some(PlanProvider::OpencodeGo),
         "ollama.com" => Some(PlanProvider::OllamaCloud),
-        "token-plan-cn.xiaomimimo.com" => Some(PlanProvider::MimoTokenPlan),
+        "token-plan-cn.xiaomimimo.com"
+        | "token-plan-sgp.xiaomimimo.com"
+        | "token-plan-ams.xiaomimimo.com" => Some(PlanProvider::MimoTokenPlan),
         host if host.ends_with(".volces.com") && (under("/api/plan") || under("/api/coding")) => Some(PlanProvider::Volcengine),
+        "api.lkeap.cloud.tencent.com" | "tokenhub.tencentmaas.com" | "tokenhub-intl.tencentmaas.com" if under("/plan") => Some(PlanProvider::TencentPlan),
+        "qianfan.baidubce.com" if under("/v2/tokenplan/personal") || under("/v2/tokenplan/team") || under("/anthropic/tokenplan/personal") || under("/anthropic/tokenplan/team") => Some(PlanProvider::QianfanPlan),
+        "api.modelarts-maas.com" if under("/plan") => Some(PlanProvider::HuaweiPlan),
+        host if (host.starts_with("token-plan.") && host.ends_with(".maas.aliyuncs.com"))
+            || host == "token-plan.maas.qianwenaiapi.com"
+            || host == "token-plan.maas.qwencloudapi.com" => Some(PlanProvider::AlibabaPlan),
+        "api.stepfun.com" | "api.stepfun.ai" if under("/step_plan") => Some(PlanProvider::StepFunPlan),
         _ => None,
     }
 }
@@ -65,16 +81,36 @@ pub(crate) fn detect_provider(base_url: &str) -> Option<PlanProvider> {
 pub(crate) fn coding_plan_quota(base_url: &str, api_key: &str) -> QuotaState {
     match detect_provider(base_url) {
         Some(PlanProvider::ZhipuCn) | Some(PlanProvider::ZhipuEn) => query_zhipu(base_url, api_key),
-        Some(PlanProvider::Kimi) => query_kimi(api_key),
+        Some(PlanProvider::Kimi) => query_kimi(api_key, true),
+        Some(PlanProvider::KimiEn) => query_kimi(api_key, false),
         Some(PlanProvider::MiniMaxCn) => query_minimax(api_key, true),
         Some(PlanProvider::MiniMaxEn) => query_minimax(api_key, false),
         Some(PlanProvider::ZenMux) => query_zenmux(base_url, api_key),
         Some(PlanProvider::OpencodeGo) => query_opencode_go(api_key),
         Some(PlanProvider::OllamaCloud) => crate::ollama_quota::api_quota(base_url, api_key),
-        Some(PlanProvider::MimoTokenPlan) => query_mimo_token_plan(api_key),
-        // 火山控制面 OpenAPI 只认 AK/SK 签名，推理 Key 无法查询；Jolu 不保存这类高权限凭证
+        Some(PlanProvider::MimoTokenPlan) => query_mimo_token_plan(base_url, api_key),
         Some(PlanProvider::Volcengine) => QuotaState::Unsupported {
-            reason: "火山方舟套餐额度需要控制面 AccessKey，Jolu 不保存此类凭证，暂不支持查询".into(),
+            reason: "火山方舟 Coding / Agent Plan 额度需配置只读控制面 AccessKey ID 与 Secret（在「编辑连接 → 套餐额度凭据」填写）".into(),
+        },
+        Some(PlanProvider::TencentPlan) => {
+            let reason = if base_url.to_ascii_lowercase().contains("lkeap.cloud.tencent.com") {
+                "腾讯云个人版 Token Plan 官方暂未开放额度查询接口，请在腾讯云控制台查看；企业版请使用企业套餐地址并在「编辑连接 → 套餐额度凭据」配置只读密钥"
+            } else {
+                "腾讯云 Token Plan 企业版额度需配置只读 SecretId 与 SecretKey（在「编辑连接 → 套餐额度凭据」填写）"
+            };
+            QuotaState::Unsupported { reason: reason.into() }
+        }
+        Some(PlanProvider::QianfanPlan) => QuotaState::Unsupported {
+            reason: "百度千帆 Token Plan 未提供推理 Key 额度查询接口，请在千帆控制台查看".into(),
+        },
+        Some(PlanProvider::HuaweiPlan) => QuotaState::Unsupported {
+            reason: "华为云 MaaS Token Plan 未提供推理 Key 额度查询接口，请在 ModelArts 控制台查看".into(),
+        },
+        Some(PlanProvider::AlibabaPlan) => QuotaState::Unsupported {
+            reason: "阿里云百炼 / 千问 Token Plan 未提供推理 Key 额度查询接口，请在百炼控制台查看".into(),
+        },
+        Some(PlanProvider::StepFunPlan) => QuotaState::Unsupported {
+            reason: "StepFun Step Plan 额度需绑定官网登录会话（在「编辑连接 → 套餐额度凭据」配置）".into(),
         },
         // detect 未命中时不应进入本函数；防御性返回而不是 panic
         None => QuotaState::Unsupported { reason: "该 base_url 未命中任何套餐供应商".into() },
@@ -87,14 +123,15 @@ pub(crate) fn query_plan_direct(provider: PlanProvider, api_key: &str) -> QuotaS
     match provider {
         PlanProvider::ZhipuCn => query_zhipu("https://open.bigmodel.cn", api_key),
         PlanProvider::ZhipuEn => query_zhipu("https://api.z.ai", api_key),
-        PlanProvider::Kimi => query_kimi(api_key),
+        PlanProvider::Kimi => query_kimi(api_key, true),
+        PlanProvider::KimiEn => query_kimi(api_key, false),
         PlanProvider::MiniMaxCn => query_minimax(api_key, true),
         PlanProvider::MiniMaxEn => query_minimax(api_key, false),
         PlanProvider::OpencodeGo => query_opencode_go(api_key),
         PlanProvider::OllamaCloud => crate::ollama_quota::api_quota("https://ollama.com", api_key),
-        PlanProvider::MimoTokenPlan => query_mimo_token_plan(api_key),
+        PlanProvider::MimoTokenPlan => query_mimo_token_plan("https://token-plan-cn.xiaomimimo.com", api_key),
         // 需要地址或独立凭证的平台：调用方不会传入，防御性返回
-        PlanProvider::ZenMux | PlanProvider::Volcengine => QuotaState::Unsupported {
+        PlanProvider::ZenMux | PlanProvider::Volcengine | PlanProvider::TencentPlan | PlanProvider::QianfanPlan | PlanProvider::HuaweiPlan | PlanProvider::AlibabaPlan | PlanProvider::StepFunPlan => QuotaState::Unsupported {
             reason: "该套餐无法自动识别，请将 base_url 填写为套餐官方地址".into(),
         },
     }
@@ -475,9 +512,10 @@ fn parse_kimi_windows(body: &serde_json::Value) -> Vec<QuotaWindow> {
     windows
 }
 
-fn query_kimi(api_key: &str) -> QuotaState {
+fn query_kimi(api_key: &str, cn: bool) -> QuotaState {
+    let host = if cn { "api.kimi.com" } else { "api.kimi.ai" };
     let c = match quota::client() { Ok(c) => c, Err(e) => return QuotaState::Failed { reason: e } };
-    match c.get("https://api.kimi.com/coding/v1/usages")
+    match c.get(format!("https://{host}/coding/v1/usages"))
         .header("Authorization", format!("Bearer {api_key}"))
         .header("Accept", "application/json")
         .send()
@@ -743,9 +781,22 @@ fn parse_mimo_token_plan_windows(body: &serde_json::Value) -> Vec<QuotaWindow> {
     }]
 }
 
-fn query_mimo_token_plan(api_key: &str) -> QuotaState {
+fn mimo_token_plan_host(base_url: &str) -> &'static str {
+    match reqwest::Url::parse(base_url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
+        .as_deref()
+    {
+        Some("token-plan-sgp.xiaomimimo.com") => "token-plan-sgp.xiaomimimo.com",
+        Some("token-plan-ams.xiaomimimo.com") => "token-plan-ams.xiaomimimo.com",
+        _ => "token-plan-cn.xiaomimimo.com",
+    }
+}
+
+fn query_mimo_token_plan(base_url: &str, api_key: &str) -> QuotaState {
+    let host = mimo_token_plan_host(base_url);
     let c = match quota::client() { Ok(c) => c, Err(e) => return QuotaState::Failed { reason: e } };
-    match c.get("https://token-plan-cn.xiaomimimo.com/v1/platform/token_plan")
+    match c.get(format!("https://{host}/v1/platform/token_plan"))
         .header("Authorization", format!("Bearer {api_key}"))
         .header("Accept", "application/json")
         .send()
@@ -849,6 +900,8 @@ mod tests {
     #[test]
     fn detect_provider_routes_by_base_url_domain() {
         assert!(matches!(detect_provider("https://api.kimi.com/coding/v1"), Some(PlanProvider::Kimi)));
+        assert!(matches!(detect_provider("https://api.kimi.ai/coding/v1"), Some(PlanProvider::KimiEn)));
+        assert!(matches!(detect_provider("https://api.kimi.ai/coding"), Some(PlanProvider::KimiEn)));
         assert!(matches!(detect_provider("https://open.bigmodel.cn/api/anthropic"), Some(PlanProvider::ZhipuCn)));
         assert!(matches!(detect_provider("https://bigmodel.cn/api/anthropic"), Some(PlanProvider::ZhipuCn)));
         assert!(matches!(detect_provider("https://api.z.ai/api/anthropic"), Some(PlanProvider::ZhipuEn)));
@@ -862,8 +915,42 @@ mod tests {
         assert!(matches!(detect_provider("https://opencode.ai/inference/go/v1"), Some(PlanProvider::OpencodeGo)));
         assert!(matches!(detect_provider("https://ollama.com/v1"), Some(PlanProvider::OllamaCloud)));
         assert!(matches!(detect_provider("https://token-plan-cn.xiaomimimo.com/anthropic"), Some(PlanProvider::MimoTokenPlan)));
+        assert!(matches!(detect_provider("https://token-plan-sgp.xiaomimimo.com/v1"), Some(PlanProvider::MimoTokenPlan)));
+        assert!(matches!(detect_provider("https://token-plan-ams.xiaomimimo.com/v1"), Some(PlanProvider::MimoTokenPlan)));
+        assert_eq!(mimo_token_plan_host("https://token-plan-sgp.xiaomimimo.com/v1"), "token-plan-sgp.xiaomimimo.com");
+        assert_eq!(mimo_token_plan_host("https://token-plan-ams.xiaomimimo.com/v1"), "token-plan-ams.xiaomimimo.com");
         assert!(matches!(detect_provider("https://ark.cn-beijing.volces.com/api/plan/v3"), Some(PlanProvider::Volcengine)));
         assert!(matches!(detect_provider("https://ark.cn-beijing.volces.com/api/coding/v3"), Some(PlanProvider::Volcengine)));
+        assert!(matches!(detect_provider("https://ark.cn-beijing.volces.com/api/coding"), Some(PlanProvider::Volcengine)));
+        assert!(matches!(detect_provider("https://ark.cn-beijing.volces.com/api/plan"), Some(PlanProvider::Volcengine)));
+        assert!(matches!(detect_provider("https://api.lkeap.cloud.tencent.com/plan/v3"), Some(PlanProvider::TencentPlan)));
+        assert!(matches!(detect_provider("https://tokenhub.tencentmaas.com/plan/anthropic"), Some(PlanProvider::TencentPlan)));
+        assert!(matches!(detect_provider("https://tokenhub-intl.tencentmaas.com/plan/v3"), Some(PlanProvider::TencentPlan)));
+        assert!(matches!(detect_provider("https://qianfan.baidubce.com/v2/tokenplan/personal"), Some(PlanProvider::QianfanPlan)));
+        assert!(matches!(detect_provider("https://qianfan.baidubce.com/anthropic/tokenplan/team"), Some(PlanProvider::QianfanPlan)));
+        assert!(matches!(detect_provider("https://api.modelarts-maas.com/plan/v2"), Some(PlanProvider::HuaweiPlan)));
+        assert!(matches!(detect_provider("https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"), Some(PlanProvider::AlibabaPlan)));
+        assert!(matches!(detect_provider("https://token-plan.maas.qianwenaiapi.com/apps/anthropic"), Some(PlanProvider::AlibabaPlan)));
+        assert!(detect_provider("https://dashscope.aliyuncs.com/compatible-mode/v1").is_none());
+        if let QuotaState::Unsupported { reason } = coding_plan_quota("https://ark.cn-beijing.volces.com/api/coding/v3", "k") {
+            assert!(reason.contains("套餐额度凭据"));
+        } else {
+            panic!("expected unsupported guidance for volcengine without extras");
+        }
+        if let QuotaState::Unsupported { reason } = coding_plan_quota("https://api.lkeap.cloud.tencent.com/plan/v3", "k") {
+            assert!(reason.contains("个人版"));
+        } else {
+            panic!("expected personal tencent plan message");
+        }
+        if let QuotaState::Unsupported { reason } = coding_plan_quota("https://tokenhub.tencentmaas.com/plan/v3", "k") {
+            assert!(reason.contains("套餐额度凭据"));
+        } else {
+            panic!("expected enterprise tencent plan message");
+        }
+        // 按量路径不误识别为套餐
+        assert!(detect_provider("https://tokenhub.tencentmaas.com/v1").is_none());
+        assert!(detect_provider("https://qianfan.baidubce.com/v2").is_none());
+        assert!(detect_provider("https://api.modelarts-maas.com/openai/v1").is_none());
         // 大小写不敏感
         assert!(matches!(detect_provider("https://API.KIMI.COM/coding/v1"), Some(PlanProvider::Kimi)));
     }

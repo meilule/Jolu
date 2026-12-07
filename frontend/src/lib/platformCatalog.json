@@ -158,9 +158,10 @@
     "capabilities": [
       "local_sessions",
       "realtime_delta",
-      "cost_estimate"
+      "cost_estimate",
+      "subscription_quota"
     ],
-    "limitation": "只读采集 Antigravity CLI（官方目录与 CCS 托管目录）的本地会话记录与用量（含首字与耗时）；不改写原工具数据，不读取凭证"
+    "limitation": "只读采集 Antigravity CLI（官方目录与 CCS 托管目录）的本地会话记录与用量（含首字与耗时）；额度由 agy 自己向 Google 查询，Jolu 不读取也不保存它的令牌；不改写原工具数据"
   },
   {
     "id": "kimi",
@@ -205,5 +206,41 @@
       "cost_estimate"
     ],
     "limitation": "只读采集 Qwen Code 本地会话日志用量；不读取凭证"
+  },
+  {
+    "id": "mimo",
+    "name": "小米 MiMo",
+    "availability": "available",
+    "capabilities": [
+      "auth_connection",
+      "api_connection",
+      "subscription_quota",
+      "credits"
+    ],
+    "limitation": "支持小米账号浏览器授权登录 MiMo 订阅，也可使用 Token Plan（tp-）或按量 API Key；账号登录态仅存后端加密。"
+  },
+  {
+    "id": "minimax",
+    "name": "MiniMax",
+    "availability": "available",
+    "capabilities": [
+      "auth_connection",
+      "api_connection",
+      "subscription_quota",
+      "credits"
+    ],
+    "limitation": "支持国内版与国际版 MiniMax Code 设备码浏览器登录（含每日签到、M Plan 额度与积分账本），也可使用 Coding Plan（sk-cp-）或按量 API Key。"
+  },
+  {
+    "id": "codearts",
+    "name": "华为云码道 / MaaS",
+    "availability": "available",
+    "capabilities": [
+      "auth_connection",
+      "api_connection",
+      "subscription_quota",
+      "credits"
+    ],
+    "limitation": "支持国内版与国际版华为云 OAuth 登录或只读导入本机 CodeArts 客户端凭据（含每日签到与积分/免费额度），也可使用华为云 MaaS Token Plan 或按量 API Key。"
   }
 ]

@@ -7,7 +7,11 @@ import { useSettings } from "@/hooks/useSettings"
 import { useToast } from "@/components/ui/Toast"
 import {
   OTLP_SCOPE_NOTICE,
+  canRunAgentUpdate,
+  formatAgentUpdateToast,
+  formatVersionTag,
   hasRunnableUpdate,
+  isAgentUpdateAvailable,
   normalizeWarmupHour,
   otlpEndpointHint,
   versionLabel,
@@ -32,7 +36,9 @@ export function OpsSection() {
   const settings = cfg.settings
   const [busy, setBusy] = useState<string | null>(null)
   const [versions, setVersions] = useState<AgentVersionRow[] | null>(null)
+  const [versionsLoading, setVersionsLoading] = useState(false)
   const [versionsError, setVersionsError] = useState<string | null>(null)
+  const [updatingAgent, setUpdatingAgent] = useState<string | null>(null)
   const [hourDraft, setHourDraft] = useState<string>(String(settings.warmup_hour ?? 9))
   const [endpointDraft, setEndpointDraft] = useState<string>(settings.otlp_endpoint ?? "")
   const [exporting, setExporting] = useState(false)
@@ -57,15 +63,31 @@ export function OpsSection() {
     return () => { disposed = true; off?.() }
   }, [])
 
-  const loadVersions = () => {
+  const loadVersions = (force = false) => {
     if (!isTauri) return
     setVersionsError(null)
-    settingsApi.agentVersions()
+    setVersionsLoading(true)
+    settingsApi.agentVersions({ checkLatest: true, force })
       .then(setVersions)
       .catch((reason) => {
         setVersions(null)
         setVersionsError(String(reason))
       })
+      .finally(() => setVersionsLoading(false))
+  }
+
+  const updateAgent = async (row: AgentVersionRow) => {
+    if (!isTauri || updatingAgent) return
+    setUpdatingAgent(row.agent)
+    try {
+      const result = await settingsApi.agentUpdate(row.agent)
+      toast.success(formatAgentUpdateToast(result))
+      loadVersions(true)
+    } catch (reason) {
+      toast.danger(`更新 ${row.name} 失败`, String(reason))
+    } finally {
+      setUpdatingAgent(null)
+    }
   }
 
   const toggleKeepAwake = async (next: boolean) => {
@@ -238,14 +260,28 @@ export function OpsSection() {
       <SettingsGroup
         icon={Terminal}
         title="Agent 版本"
-        desc="只读检测各 CLI 的版本，给出对应的更新命令，不会自动升级。"
+        desc="检测各 Agent CLI 的本机版本与官方最新版；支持按原安装方式在 Jolu 内一键更新。"
       >
         <div className="flex flex-col gap-2 border-t border-jn-line py-3.5">
           <div className="flex items-center justify-between">
             <span className="text-[11px] text-jn-text-3">
-              {versions === null ? "尚未检测" : `已检测 ${versions.length} 个命令`}
+              {versions === null
+                ? "尚未检测"
+                : (() => {
+                    const foundCount = versions.filter((row) => row.found).length
+                    const updateCount = versions.filter((row) => isAgentUpdateAvailable(row)).length
+                    return updateCount > 0
+                      ? `已检测 ${versions.length} 个命令 · ${foundCount} 个已安装 · ${updateCount} 个有官方新版本`
+                      : `已检测 ${versions.length} 个命令 · ${foundCount} 个已安装`
+                  })()}
             </span>
-            <ActionButton disabled={disabled} onClick={loadVersions}>{versions === null ? "检测版本" : "重新检测"}</ActionButton>
+            <ActionButton
+              busy={versionsLoading}
+              disabled={disabled || versionsLoading}
+              onClick={() => loadVersions(versions !== null)}
+            >
+              {versions === null ? "检测版本" : "重新检测"}
+            </ActionButton>
           </div>
           {versionsError && (
             <div className="rounded-lg bg-jn-danger-soft px-2.5 py-2 text-[9px] text-jn-danger">
@@ -254,25 +290,51 @@ export function OpsSection() {
           )}
           {versions !== null && (
             <div className="overflow-hidden rounded-lg border border-jn-line">
-              <div className="grid grid-cols-[minmax(0,1fr)_110px_minmax(0,1.6fr)] items-center gap-2 bg-jn-surface px-2.5 py-1.5 text-[9px] font-medium text-jn-text-3">
-                <span>Agent</span><span>版本</span><span>升级方式</span>
+              <div className="grid grid-cols-[minmax(0,1fr)_130px_minmax(0,1.6fr)] items-center gap-2 bg-jn-surface px-2.5 py-1.5 text-[9px] font-medium text-jn-text-3">
+                <span>Agent</span><span>当前 / 最新</span><span>升级方式</span>
               </div>
-              {versions.map((row) => (
-                <div
-                  key={row.agent}
-                  className="grid grid-cols-[minmax(0,1fr)_110px_minmax(0,1.6fr)] items-center gap-2 border-t border-jn-line px-2.5 py-1.5 text-[11px]"
-                >
-                  <span className="truncate text-jn-text" title={row.name}>{row.name}</span>
-                  <span className={row.found ? "text-jn-text" : "text-jn-text-3"}>{versionLabel(row)}</span>
-                  {hasRunnableUpdate(row) ? (
-                    <code className="truncate font-mono text-[9px] text-jn-text" title={row.update_command ?? ""}>
-                      {row.update_command}
-                    </code>
-                  ) : (
-                    <span className="truncate text-[9px] text-jn-text-3" title={row.update_note}>{row.update_note}</span>
-                  )}
-                </div>
-              ))}
+              {versions.map((row) => {
+                const hasUpdate = isAgentUpdateAvailable(row)
+                const canAuto = hasUpdate && canRunAgentUpdate(row)
+                const latestTag = formatVersionTag(row.latest_version)
+                return (
+                  <div
+                    key={row.agent}
+                    className="grid grid-cols-[minmax(0,1fr)_130px_minmax(0,1.6fr)] items-center gap-2 border-t border-jn-line px-2.5 py-1.5 text-[11px]"
+                  >
+                    <span className="truncate text-jn-text" title={row.name}>{row.name}</span>
+                    <span className="flex min-w-0 items-center gap-1 truncate">
+                      <span className={row.found ? "text-jn-text" : "text-jn-text-3"}>{versionLabel(row)}</span>
+                      {hasUpdate && latestTag && (
+                        <span className="shrink-0 rounded-full bg-jn-warning-soft px-1.5 py-px font-mono text-[9px] font-semibold text-jn-warning-ink">
+                          → {latestTag}
+                        </span>
+                      )}
+                      {row.found && !hasUpdate && latestTag && (
+                        <span className="shrink-0 text-[9px] text-jn-text-3">最新</span>
+                      )}
+                    </span>
+                    <div className="flex min-w-0 items-center justify-between gap-2">
+                      {hasRunnableUpdate(row) ? (
+                        <code className="min-w-0 flex-1 truncate font-mono text-[9px] text-jn-text" title={row.update_command ?? ""}>
+                          {row.update_command}
+                        </code>
+                      ) : (
+                        <span className="min-w-0 flex-1 truncate text-[9px] text-jn-text-3" title={row.update_note}>{row.update_note}</span>
+                      )}
+                      {canAuto && (
+                        <ActionButton
+                          busy={updatingAgent === row.agent}
+                          disabled={disabled || Boolean(updatingAgent)}
+                          onClick={() => void updateAgent(row)}
+                        >
+                          更新
+                        </ActionButton>
+                      )}
+                    </div>
+                  </div>
+                )
+              })}
             </div>
           )}
         </div>

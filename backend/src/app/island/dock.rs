@@ -21,8 +21,25 @@ struct MonitorInfo { size: u32, monitor: Rect, work: Rect, flags: u32 }
 extern "system" {
     fn MonitorFromWindow(hwnd: isize, flags: u32) -> isize;
     fn GetMonitorInfoW(monitor: isize, info: *mut MonitorInfo) -> i32;
+    fn GetCursorPos(point: *mut WinPoint) -> i32;
     fn ReleaseCapture() -> i32;
     fn SendMessageW(hwnd: isize, message: u32, wparam: usize, lparam: isize) -> isize;
+}
+
+#[cfg(target_os = "windows")]
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+struct WinPoint { x: i32, y: i32 }
+
+#[cfg(target_os = "windows")]
+fn current_cursor_logical(scale: f64) -> Option<(f64, f64)> {
+    if scale <= 0.0 { return None; }
+    let mut pt = WinPoint::default();
+    (unsafe { GetCursorPos(&mut pt) } != 0).then(|| (f64::from(pt.x) / scale, f64::from(pt.y) / scale))
+}
+#[cfg(not(target_os = "windows"))]
+fn current_cursor_logical(_scale: f64) -> Option<(f64, f64)> {
+    None
 }
 
 /// SendMessage 的系统移动循环返回时，鼠标已松开，不依赖 WebView 的 pointerup。
@@ -304,6 +321,23 @@ pub fn undock(win: &WebviewWindow) {
     }
 }
 
+/// 结合可见胶囊轮廓与拖拽时的物理指针位置共同判定吸附。
+///
+/// Windows `SC_MOVE` 会把透明大舞台窗的顶边钳制在 `work_area.top` 以下，
+/// 若自由胶囊或左右/底部停靠的胶囊在舞台内存在顶部偏移，仅靠 `rect` 会导致顶边无法吸附；
+/// 补充指针距屏边判定后，只要指针到达任一屏幕边缘 <= 24px 即可稳定触发贴边。
+fn snap_hint_with_cursor(
+    area: (f64, f64, f64, f64),
+    rect: (f64, f64, f64, f64),
+    cursor: Option<(f64, f64)>,
+) -> Option<SnapHint> {
+    if let Some(hit) = snap_hint(area, rect) {
+        return Some(hit);
+    }
+    let (cx, cy) = cursor?;
+    snap_hint(area, (cx, cy, 0.0, 0.0))
+}
+
 pub fn hover_hint(win: &WebviewWindow) -> Option<SnapHint> {
     hover_hint_rect(win, None)
 }
@@ -320,7 +354,7 @@ pub fn hover_hint_rect(win: &WebviewWindow, local_rect: Option<(f64, f64, f64, f
         Some((lx, ly, lw, lh)) if lw > 4.0 && lh > 4.0 => (win_x + lx, win_y + ly, lw, lh),
         _ => (win_x, win_y, size.width as f64 / scale, size.height as f64 / scale),
     };
-    snap_hint((wx, wy, ww, wh), rect)
+    snap_hint_with_cursor((wx, wy, ww, wh), rect, current_cursor_logical(scale))
 }
 
 /// 舞台窗口在当前显示器工作区内的目标逻辑尺寸（小屏按工作区夹紧）。
@@ -601,5 +635,27 @@ mod tests {
             let (rx, _ry, rw, _rh) = anchored_rect(area, scale, Edge::Right, 520.0, sw, sh);
             assert_eq!(rx + rw as i32, (1920.0 * scale).round() as i32);
         }
+    }
+
+    #[test]
+    fn cursor_near_top_snaps_even_when_windows_clamps_stage_top_edge() {
+        let area = (0.0, 0.0, 1920.0, 1040.0);
+        // 模拟 Windows SC_MOVE 把透明舞台顶边钳在 y=0，导致胶囊轮廓停在 y=27.6（115% 缩放）或 y=320（从左侧停靠向上拖）
+        let clamped_top_rect = (840.0, 27.6, 240.0, 40.0);
+        assert!(snap_hint(area, clamped_top_rect).is_none());
+        let top_hit = snap_hint_with_cursor(area, clamped_top_rect, Some((960.0, 10.0)))
+            .expect("指针已到达顶部 10px 时应稳定吸附到顶边");
+        assert_eq!(top_hit.edge, Edge::Top);
+        assert!(top_hit.centered);
+
+        // 从左侧停靠直接向上拖向顶边（胶囊轮廓在 y=320，指针已到 y=12）
+        let from_left_rect = (120.0, 320.0, 240.0, 40.0);
+        let top_from_left = snap_hint_with_cursor(area, from_left_rect, Some((420.0, 12.0)))
+            .expect("从侧边向上拖至顶边应可吸附");
+        assert_eq!(top_from_left.edge, Edge::Top);
+        assert_eq!(top_from_left.offset, 420.0);
+
+        // 胶囊和指针都在屏幕中央时绝不误吸附
+        assert!(snap_hint_with_cursor(area, (700.0, 400.0, 240.0, 40.0), Some((820.0, 420.0))).is_none());
     }
 }

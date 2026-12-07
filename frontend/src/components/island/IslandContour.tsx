@@ -28,6 +28,10 @@ export interface IslandContourProps {
   edgeTab: boolean
   dragging: boolean
   scroll: boolean
+  /** 拔出独立 Bot 圆球拉丝期间允许前景越出胶囊边界 */
+  overflowVisible?: boolean
+  /** 外层 CSS zoom（紧凑 0.85 / 标准 1 / 大号 1.15），变化时重报窗口命中热区 */
+  zoom?: number
   glow: IslandAmbientGlow
   reduced: boolean
   ariaLabel: string
@@ -57,6 +61,8 @@ export function IslandContour({
   edgeTab,
   dragging,
   scroll,
+  overflowVisible = false,
+  zoom = 1,
   glow,
   reduced,
   ariaLabel,
@@ -274,7 +280,7 @@ export function IslandContour({
     setTarget(mvBubble, sBubble, bubbleVisible ? 1 : 0)
     paint(true)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [width, height, radii[0], radii[1], radii[2], radii[3], bubbleVisible, bubbleTargetW, bubbleSide, reduced, dockEdge])
+  }, [width, height, radii[0], radii[1], radii[2], radii[3], bubbleVisible, bubbleTargetW, bubbleSide, reduced, dockEdge, zoom])
 
   return (
     <div
@@ -323,7 +329,12 @@ export function IslandContour({
       <div
         ref={contentRef}
         className={cn("cap-content-box", scroll && "cap-scroll")}
-        style={{ width, height, borderRadius: `${radii[0]}px ${radii[1]}px ${radii[2]}px ${radii[3]}px` }}
+        style={{
+          width,
+          height,
+          borderRadius: `${radii[0]}px ${radii[1]}px ${radii[2]}px ${radii[3]}px`,
+          overflow: overflowVisible ? "visible" : undefined,
+        }}
       >
         <span aria-hidden className="cap-ambient-glow" />
         {children}

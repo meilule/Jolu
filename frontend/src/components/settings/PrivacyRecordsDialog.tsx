@@ -89,7 +89,7 @@ export function PrivacyRecordsDialog({
       {error && <Banner tone="danger">读取失败：{error}</Banner>}
       {records && records.length === 0 && <p className="py-10 text-center text-sm text-jn-text-3">还没有脱敏记录</p>}
       {records && records.length > 0 && current && (
-        <div className="grid max-h-[460px] min-h-0 flex-1 grid-cols-1 gap-4 overflow-hidden sm:grid-cols-[240px_1fr]">
+        <div className="grid h-[min(460px,calc(100dvh-220px))] min-h-0 flex-1 grid-cols-1 gap-4 overflow-hidden sm:grid-cols-[240px_1fr]">
           <ul className="flex min-h-0 flex-col gap-1 overflow-y-auto pr-1">
             {records.map((record) => (
               <li key={record.id}>

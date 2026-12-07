@@ -29,8 +29,10 @@ pub mod api_usage;
 pub(crate) mod coding_plan;
 pub(crate) mod gateway_balance;
 pub mod oauth;
+pub(crate) mod plan_extras;
 pub(crate) mod registry;
 pub(crate) mod service_balance;
+pub(crate) mod stepfun_plan;
 pub mod sub2api;
 pub(crate) mod vendors;
 #[cfg(test)]
@@ -307,7 +309,7 @@ pub fn validate_connection_with(
     model: Option<&str>,
     remote: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
-    if !matches!(platform,"custom"|"opencode"|"ollama") {
+    if !matches!(platform,"custom"|"opencode"|"ollama"|"mimo"|"minimax"|"codearts") {
         return remote();
     }
     if kind != "api" {
@@ -373,6 +375,17 @@ pub fn validate_remote(
             }
         }
         ("claude" | "codex", "api") => validate_official_api_key(platform, secret),
+        // Antigravity：令牌由 agy 自己持有与续期，Jolu 不接收也不保存（secret 只是本机登录指纹）。
+        // 校验就是真跑一次它的额度查询，约 7 秒；查得到才算连上。
+        ("antigravity", "auth") => match crate::antigravity_quota::local_quota() {
+            QuotaState::Ok { .. } => Ok(()),
+            QuotaState::Unsupported { reason }
+            | QuotaState::Forbidden { reason }
+            | QuotaState::Unauthorized { reason }
+            | QuotaState::RateLimited { reason }
+            | QuotaState::Failed { reason }
+            | QuotaState::Observed { reason, .. } => Err(reason),
+        },
         _ => Err("当前平台或接入方式尚未支持".into()),
     }
 }

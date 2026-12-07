@@ -70,7 +70,7 @@ export function useIslandWindowShell(menuBusy: IslandMenuBusy, dragBlockedRef?: 
   const onPointerDown = useCallback((e: React.PointerEvent) => {
     if (!isTauri || e.button !== 0 || e.detail > 1) return
     if (dragBlockedRef?.current) return
-    if ((e.target as HTMLElement).closest("button, input, a, [data-quick-wheel], [data-island-recap]")) return
+    if ((e.target as HTMLElement).closest("button, input, a, [data-quick-wheel], [data-island-recap], [data-bot-face], [data-orb-socket]")) return
     const x = e.clientX, y = e.clientY
     const move = (event: PointerEvent) => {
       if (dragBlockedRef?.current) {

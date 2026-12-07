@@ -22,6 +22,7 @@ pub(super) struct PreparedRequest {
     pub body: Bytes,
     pub mask_report: crate::gateway::mask::Report,
     pub model: String,
+    pub inline_effort: Option<String>,
     pub session: String,
     pub request_id: u64,
     pub meta: RouteMeta,
@@ -513,7 +514,7 @@ pub(super) async fn prepare(
     let Some(raw_model) = extract_model(&body) else {
         return Err(error_response(StatusCode::BAD_REQUEST, missing_model_reason(&body)));
     };
-    let model = route::canonical_model(&raw_model).to_string();
+    let (model, inline_effort) = crate::gateway::model_name::strip_markers_and_effort(&raw_model);
     // 隐私脱敏在中间件之后、上下文采集与转发之前执行，既覆盖中间件注入内容，
     // 又保留原文供「全部候选均为本地免脱敏供应商」时按需切回。
     let mask_outcome = crate::gateway::mask::prepare_outcome(body, entry_label, agent.as_deref(), Some(&model))?;
@@ -604,6 +605,7 @@ pub(super) async fn prepare(
         body,
         mask_report,
         model,
+        inline_effort,
         session,
         request_id,
         meta,

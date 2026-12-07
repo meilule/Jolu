@@ -1259,3 +1259,97 @@
             "hdr:x-jolu-session:explicit"
         );
     }
+
+    #[tokio::test]
+    async fn pool_slug_variant_alignment_namespaced_bare_and_cooldown_429_work_end_to_end() {
+        let deps = crate::proxy::test_support::bare_deps();
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+        let seen_sink = seen.clone();
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let base = format!("http://{}/v1", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let app = axum::Router::new().fallback(move |body: String| {
+                let seen_sink = seen_sink.clone();
+                async move {
+                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&body) {
+                        seen_sink.lock().unwrap().push(v);
+                    }
+                    (
+                        [(axum::http::header::CONTENT_TYPE, "application/json")],
+                        r#"{"id":"chatcmpl-1","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}"#,
+                    )
+                }
+            });
+            let _ = axum::serve(listener, app).await;
+        });
+
+        {
+            let conn = deps.db.lock().unwrap();
+            conn.execute(
+                "INSERT INTO connections(id,platform,kind,name,secret,masked,base_url,protocol,serve_enabled,created_ms,slug,pool_slug,status,account_fp,models_json)
+                 VALUES('c1','custom','api','Croli Relay','sk-1','sk-***',?1,'openai',1,1,'croli-s8h9vyzd','croli','connected','fp-croli',
+                        '[\"claude-opus-5.5\",\"deepseek-ai/DeepSeek-V3\"]')",
+                [&base],
+            )
+            .unwrap();
+        }
+
+        // 1. pool_slug + 连字符型号 + [1m]:high 后缀 → 对齐为目录真名 claude-opus-5.5 并写入 reasoning_effort
+        let req1 = serde_json::json!({
+            "model": "croli/claude-opus-5-5[1m]:high",
+            "messages": [{"role": "user", "content": "ping"}]
+        });
+        let resp1 = handle(
+            CallerProtocol::Chat,
+            deps.clone(),
+            HeaderMap::new(),
+            axum::body::Bytes::from(req1.to_string()),
+            "/v1/chat/completions",
+            None,
+        )
+        .await;
+        assert_eq!(resp1.status(), StatusCode::OK);
+
+        // 2. 不带 Jolu 前缀的多段斜杠模型名 `deepseek-ai/DeepSeek-V3` 命中目录，不误报 404 来源不存在
+        let req2 = serde_json::json!({
+            "model": "deepseek-ai/DeepSeek-V3",
+            "messages": [{"role": "user", "content": "ping"}]
+        });
+        let resp2 = handle(
+            CallerProtocol::Chat,
+            deps.clone(),
+            HeaderMap::new(),
+            axum::body::Bytes::from(req2.to_string()),
+            "/v1/chat/completions",
+            None,
+        )
+        .await;
+        assert_eq!(resp2.status(), StatusCode::OK);
+
+        let captured = seen.lock().unwrap().clone();
+        assert_eq!(captured.len(), 2);
+        assert_eq!(captured[0]["model"], "claude-opus-5.5");
+        assert_eq!(captured[0]["reasoning_effort"], "high");
+        assert_eq!(captured[1]["model"], "deepseek-ai/DeepSeek-V3");
+
+        // 3. 通道进入 429 冷却后调 pool_slug，应返回 429 + Retry-After 而非 404
+        deps.cooldowns
+            .as_ref()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .cool("fp-croli", chrono::Utc::now().timestamp_millis() + 15_000);
+        let resp3 = handle(
+            CallerProtocol::Chat,
+            deps.clone(),
+            HeaderMap::new(),
+            axum::body::Bytes::from(req1.to_string()),
+            "/v1/chat/completions",
+            None,
+        )
+        .await;
+        assert_eq!(resp3.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert!(resp3.headers().contains_key(axum::http::header::RETRY_AFTER));
+    }
+

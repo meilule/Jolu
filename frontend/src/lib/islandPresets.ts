@@ -149,5 +149,9 @@ export function capsuleDefaultLinkagePatch(): Partial<IslandLinkageDto> {
     milestone_confetti: DEFAULT_ISLAND_LINKAGE.milestone_confetti,
     poke_reaction: DEFAULT_ISLAND_LINKAGE.poke_reaction,
     daily_recap: DEFAULT_ISLAND_LINKAGE.daily_recap,
+    bot_orb_enabled: DEFAULT_ISLAND_LINKAGE.bot_orb_enabled,
+    bot_orb_sound: DEFAULT_ISLAND_LINKAGE.bot_orb_sound,
+    bot_orb_touch_play: DEFAULT_ISLAND_LINKAGE.bot_orb_touch_play,
+    bot_orb_auto_hide: DEFAULT_ISLAND_LINKAGE.bot_orb_auto_hide,
   }
 }

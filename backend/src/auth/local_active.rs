@@ -470,6 +470,7 @@ mod tests {
                 context_1m: None,
                 protocol: None,
                 slug_base: None,
+                edition: None,
             },
         )
         .unwrap();
@@ -488,6 +489,7 @@ mod tests {
                 context_1m: None,
                 protocol: Some("openai".into()),
                 slug_base: Some("siliconflow".into()),
+                edition: None,
             },
         )
         .unwrap();
@@ -562,6 +564,7 @@ mod tests {
                 context_1m: None,
                 protocol: None,
                 slug_base: None,
+                edition: None,
             },
         )
         .unwrap();

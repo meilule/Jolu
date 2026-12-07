@@ -37,6 +37,10 @@ fn agent_paths(root: &PathBuf) -> impl Fn(&str) -> Option<PathBuf> {
             "qoder" => base.join(".qoder").join("settings.json"),
             "qoder-cn" => base.join(".qoder-cn").join("settings.json"),
             "workbuddy" => base.join(".workbuddy").join("mcp.json"),
+            "qwen" => base.join(".qwen").join("settings.json"),
+            "kimi" => base.join(".kimi-code").join("mcp.json"),
+            "pi" => base.join(".pi").join("agent").join("mcp.json"),
+            "antigravity" => base.join(".gemini").join("config").join("mcp_config.json"),
             _ => return None,
         })
     }
@@ -68,8 +72,8 @@ fn base_input(name: &str, transport: McpTransport) -> McpServerInput {
 }
 
 #[test]
-fn all_eight_verified_agents_round_trip_stdio() {
-    let dir = temp_dir("eight-agents");
+fn all_verified_agents_round_trip_stdio() {
+    let dir = temp_dir("all-agents");
     let conn = open_db(&dir);
     let paths = agent_paths(&dir);
     let backup = dir.join("backups");
@@ -81,7 +85,12 @@ fn all_eight_verified_agents_round_trip_stdio() {
     input.targets = MCP_AGENTS.iter().map(|s| s.to_string()).collect();
 
     let outcome = save_server_at(&conn, &paths, Some(&backup), &input, builtin_stub()).unwrap();
-    assert_eq!(outcome.server.synced_count, 8, "8 家已验证 Agent 应全部同步成功：{:?}", outcome.outcomes);
+    assert_eq!(
+        outcome.server.synced_count,
+        MCP_AGENTS.len(),
+        "全部已验证 Agent 应同步成功：{:?}",
+        outcome.outcomes
+    );
     assert_eq!(outcome.server.attention_count, 0);
 
     let paused = set_enabled_at(&conn, &paths, Some(&backup), "playwright", false, builtin_stub()).unwrap();
@@ -97,7 +106,7 @@ fn all_eight_verified_agents_round_trip_stdio() {
     assert!(backup.exists() && std::fs::read_dir(&backup).unwrap().next().is_some());
 
     let resumed = set_enabled_at(&conn, &paths, Some(&backup), "playwright", true, builtin_stub()).unwrap();
-    assert_eq!(resumed.server.synced_count, 8);
+    assert_eq!(resumed.server.synced_count, MCP_AGENTS.len());
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -363,7 +372,131 @@ fn project_scope_and_native_tool_disable_and_project_import() {
 }
 
 #[test]
-fn hub_reconcile_on_direct_override_and_off_restore_all_eight_agents() {
+fn qwen_kimi_pi_antigravity_write_their_documented_shapes() {
+    let dir = temp_dir("new-agents");
+    let conn = open_db(&dir);
+    let paths = agent_paths(&dir);
+    let backup = dir.join("backups");
+    let new_agents: Vec<String> = ["qwen", "kimi", "pi", "antigravity"].iter().map(|s| s.to_string()).collect();
+    let read = |agent: &str| -> Value {
+        serde_json::from_str(&std::fs::read_to_string(paths(agent).unwrap()).unwrap()).unwrap()
+    };
+
+    // 远程 HTTP + 屏蔽子工具：四家各用自己的字段
+    let mut remote = base_input("docs", McpTransport::Http);
+    remote.url = "https://example.com/mcp".into();
+    remote.headers.insert("X-Team".into(), "jolu".into());
+    remote.disabled_tools = vec!["delete_page".into()];
+    remote.targets = new_agents.clone();
+    let res = save_server_at(&conn, &paths, Some(&backup), &remote, builtin_stub()).unwrap();
+    assert_eq!(res.server.synced_count, 4, "{:?}", res.outcomes);
+
+    let entry = |agent: &str| read(agent)["mcpServers"]["docs"].clone();
+    let qwen = entry("qwen");
+    assert_eq!(qwen["httpUrl"], "https://example.com/mcp");
+    assert_eq!(qwen["excludeTools"], json!(["delete_page"]));
+    let kimi = entry("kimi");
+    assert_eq!(kimi["url"], "https://example.com/mcp");
+    assert!(kimi.get("transport").is_none(), "Kimi Code：有 url 没有 transport 就是 HTTP");
+    assert_eq!(kimi["disabledTools"], json!(["delete_page"]));
+    let pi = entry("pi");
+    assert_eq!(pi["url"], "https://example.com/mcp");
+    assert!(pi.get("type").is_none());
+    assert_eq!(pi["toolExposure"]["delete_page"], "hidden");
+    let agy = entry("antigravity");
+    assert_eq!(agy["serverUrl"], "https://example.com/mcp");
+    assert_eq!(agy["headers"]["X-Team"], "jolu");
+    assert_eq!(agy["disabledTools"], json!(["delete_page"]));
+
+    // SSE：Kimi 写 transport: sse，Qwen 写 url；Pi 与 Antigravity 不接受 SSE
+    let mut sse = base_input("legacy-events", McpTransport::Sse);
+    sse.url = "https://example.com/sse".into();
+    sse.targets = new_agents.clone();
+    let plan = preview_save_at(&conn, &paths, &sse, builtin_stub()).unwrap();
+    let refused: Vec<&str> = plan
+        .skipped
+        .iter()
+        .filter(|s| s.action == "incompatible")
+        .map(|s| s.agent.as_str())
+        .collect();
+    assert_eq!(refused, vec!["pi", "antigravity"]);
+    save_server_at(&conn, &paths, Some(&backup), &sse, builtin_stub()).unwrap();
+    assert_eq!(read("kimi")["mcpServers"]["legacy-events"]["transport"], "sse");
+    assert_eq!(read("qwen")["mcpServers"]["legacy-events"]["url"], "https://example.com/sse");
+
+    // 变量引用：Kimi 与 Antigravity 没有变量语法，不下发；Qwen 与 Pi 原样写 ${VAR}
+    let mut with_ref = base_input("context7", McpTransport::Http);
+    with_ref.url = "https://mcp.context7.com/mcp".into();
+    with_ref.headers.insert("Authorization".into(), "Bearer ${CONTEXT7_API_KEY}".into());
+    with_ref.targets = new_agents.clone();
+    let res = save_server_at(&conn, &paths, Some(&backup), &with_ref, builtin_stub()).unwrap();
+    let blocked: Vec<&str> = res
+        .server
+        .targets
+        .iter()
+        .filter(|t| t.selected && t.env_ref_blocked)
+        .map(|t| t.agent.as_str())
+        .collect();
+    assert_eq!(blocked, vec!["kimi", "antigravity"]);
+    assert_eq!(read("pi")["mcpServers"]["context7"]["headers"]["Authorization"], "Bearer ${CONTEXT7_API_KEY}");
+    assert_eq!(read("qwen")["mcpServers"]["context7"]["headers"]["Authorization"], "Bearer ${CONTEXT7_API_KEY}");
+    assert!(read("kimi")["mcpServers"].get("context7").is_none());
+
+    // Pi 的 server 名只认字母、数字、_ 和 -
+    let mut dotted = base_input("docs.v2", McpTransport::Stdio);
+    dotted.command = "npx".into();
+    dotted.targets = vec!["pi".into(), "qwen".into()];
+    let plan = preview_save_at(&conn, &paths, &dotted, builtin_stub()).unwrap();
+    assert!(plan.skipped.iter().any(|s| s.agent == "pi" && s.action == "incompatible"));
+    assert_eq!(plan.write_count, 1);
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn project_files_follow_each_agents_docs_and_unsupported_agents_are_refused() {
+    let dir = temp_dir("project-new-agents");
+    let conn = open_db(&dir);
+    let paths = agent_paths(&dir);
+    let backup = dir.join("backups");
+    let proj = dir.join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+
+    let mut input = base_input("repo-tools", McpTransport::Stdio);
+    input.command = "uvx".into();
+    input.args = vec!["repo-tools-mcp".into()];
+    input.scope = "project".into();
+    input.project_dirs = vec![proj.to_string_lossy().to_string()];
+    input.targets = ["qwen", "kimi", "pi", "antigravity", "qoder", "qoder-cn", "workbuddy"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let res = save_server_at(&conn, &paths, Some(&backup), &input, builtin_stub()).unwrap();
+    assert_eq!(res.server.synced_count, 5, "{:?}", res.outcomes);
+    for rel in [".qwen/settings.json", ".kimi-code/mcp.json", ".pi/mcp.json", ".agents/mcp_config.json", ".qoder/settings.json"] {
+        let text = std::fs::read_to_string(proj.join(rel)).unwrap();
+        assert!(text.contains("repo-tools"), "{rel}：{text}");
+    }
+    assert!(!proj.join(".qoder-cn").exists(), "Qoder CN 与 Qoder 共用 .qoder/settings.json，不另建目录");
+    assert!(!proj.join(".workbuddy").exists(), "WorkBuddy 没有项目级 MCP 文件");
+    for agent in ["qoder-cn", "workbuddy"] {
+        let target = res.server.targets.iter().find(|t| t.agent == agent).unwrap();
+        assert_eq!(target.status, "incompatible", "{agent}：{target:?}");
+        assert!(target.detail.is_some());
+    }
+
+    let meta = format::agent_meta_list(&paths);
+    let find = |id: &str| meta.iter().find(|m| m.id == id).unwrap();
+    assert!(!find("workbuddy").supports_project && find("workbuddy").project_note.is_some());
+    assert!(find("kimi").supports_project && !find("kimi").supports_env_refs);
+    assert!(find("pi").native_tool_search && find("antigravity").native_tool_search);
+    assert!(!find("qwen").native_tool_search);
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn hub_reconcile_on_direct_override_and_off_restore_all_agents() {
     let dir = temp_dir("hub-reconcile");
     let conn = open_db(&dir);
     let paths = agent_paths(&dir);
@@ -383,7 +516,7 @@ fn hub_reconcile_on_direct_override_and_off_restore_all_eight_agents() {
     fs_docs.targets = vec!["claude-code".into()];
     save_server_at(&conn, &paths, Some(&backup), &fs_docs, builtin_stub()).unwrap();
 
-    // 开启网关汇聚（全部 8 家，包括 ZCode！）
+    // 开启网关汇聚（全部 Agent，包括 ZCode）
     let hub_on = McpHubConfig {
         enabled: true,
         gateway_running: true,
@@ -394,7 +527,21 @@ fn hub_reconcile_on_direct_override_and_off_restore_all_eight_agents() {
     hub_sync::apply_hub_reconcile(&conn, &paths, Some(&backup), &hub_on).unwrap();
 
     let ov = overview_at_full(&conn, &paths, &backup, builtin_stub(), &hub_on, &[], None).unwrap();
-    assert_eq!(ov.hub.connected_agents, 8, "全部 8 家（含 ZCode）均应接入汇聚：{:?}", ov.hub.agents);
+    assert_eq!(
+        ov.hub.connected_agents,
+        MCP_AGENTS.len(),
+        "全部 Agent（含 ZCode）均应接入汇聚：{:?}",
+        ov.hub.agents
+    );
+    // 四家新接入的汇聚入口按各自字段写本机回环地址
+    let read = |agent: &str| -> Value {
+        serde_json::from_str(&std::fs::read_to_string(paths(agent).unwrap()).unwrap()).unwrap()
+    };
+    let hub_url = |agent: &str| format!("http://127.0.0.1:12731/mcp/jolu/hub/{agent}");
+    assert_eq!(read("qwen")["mcpServers"][MCP_HUB_ENTRY_NAME]["httpUrl"], hub_url("qwen"));
+    assert_eq!(read("kimi")["mcpServers"][MCP_HUB_ENTRY_NAME]["url"], hub_url("kimi"));
+    assert_eq!(read("pi")["mcpServers"][MCP_HUB_ENTRY_NAME]["url"], hub_url("pi"));
+    assert_eq!(read("antigravity")["mcpServers"][MCP_HUB_ENTRY_NAME]["serverUrl"], hub_url("antigravity"));
 
     // Claude Code 里：jolu-hub 已写入，context7 旧直连已清理，fs-docs 保持直连共存
     let claude_text = std::fs::read_to_string(paths("claude-code").unwrap()).unwrap();
@@ -685,4 +832,187 @@ rl.on('line', (line) => {
     let pid3 = r3["content"][0]["text"].as_str().unwrap();
     assert_ne!(pid1, pid3, "重启后应拉起新进程");
     rt.stop_all().await;
+}
+
+/// 本机假 HTTP MCP：tools/list 返回给定工具，tools/call 回显工具名与参数。
+async fn spawn_mock_mcp(tools: Vec<Value>) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+    use axum::response::IntoResponse;
+    use axum::routing::post;
+
+    let tools = Arc::new(tools);
+    let app = axum::Router::new().route(
+        "/mcp",
+        post(move |body: axum::body::Bytes| {
+            let tools = Arc::clone(&tools);
+            async move {
+                let req: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
+                let method = req["method"].as_str().unwrap_or("");
+                let Some(id) = req.get("id").cloned().filter(|_| !method.starts_with("notifications/")) else {
+                    return (axum::http::StatusCode::ACCEPTED, "").into_response();
+                };
+                let result = match method {
+                    "initialize" => json!({"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"mock-http","version":"1.0"}}),
+                    "tools/list" => json!({ "tools": tools.as_ref() }),
+                    "tools/call" => {
+                        let name = req["params"]["name"].as_str().unwrap_or("");
+                        let text = format!("mock-ok:{name}:{}", req["params"]["arguments"]);
+                        json!({"content":[{"type":"text","text":text}],"isError":false})
+                    }
+                    _ => json!({}),
+                };
+                (
+                    axum::http::StatusCode::OK,
+                    [(axum::http::header::CONTENT_TYPE, "application/json")],
+                    json!({"jsonrpc":"2.0","id":id,"result":result}).to_string(),
+                )
+                    .into_response()
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (addr, handle)
+}
+
+async fn hub_rpc(
+    deps: &Arc<crate::proxy::ProxyDeps>,
+    rt: &Arc<runtime::McpRuntime>,
+    target: &str,
+    body: Value,
+) -> Value {
+    let resp = crate::gateway::mcp_hub::handle_post_with_runtime(
+        deps.clone(),
+        rt.clone(),
+        target,
+        false,
+        axum::body::Bytes::from(body.to_string()),
+    )
+    .await;
+    let bytes = axum::body::to_bytes(resp.into_body(), 4 * 1024 * 1024).await.unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+#[tokio::test]
+async fn hub_on_demand_gives_two_entries_to_agents_without_tool_search() {
+    let mut tools = vec![json!({
+        "name": "create_issue",
+        "description": "新建 issue",
+        "inputSchema": {"type": "object", "properties": {"title": {"type": "string"}}},
+    })];
+    for i in 0..11 {
+        tools.push(json!({"name": format!("op_{i:02}"), "description": "杂项操作", "inputSchema": {"type": "object"}}));
+    }
+    let (addr, handle) = spawn_mock_mcp(tools).await;
+
+    let deps = crate::proxy::test_support::bare_deps();
+    {
+        let conn = deps.db.lock().unwrap();
+        store::upsert_server(
+            &conn,
+            &McpServerRecord {
+                name: "tracker".into(),
+                transport: McpTransport::Http,
+                command: String::new(),
+                args: Vec::new(),
+                cwd: String::new(),
+                env: BTreeMap::new(),
+                url: format!("http://{addr}/mcp"),
+                headers: BTreeMap::new(),
+                enabled: true,
+                note: String::new(),
+                source: "jolu".into(),
+                updated_ms: chrono::Utc::now().timestamp_millis(),
+                disabled_tools: Vec::new(),
+                hub_mode: "auto".into(),
+                cached_tools: Vec::new(),
+                tools_probed_ms: None,
+            },
+        )
+        .unwrap();
+        for agent in ["gemini", "claude-code", "kimi"] {
+            store::add_target(&conn, "tracker", agent).unwrap();
+        }
+    }
+    let rt = Arc::new(runtime::McpRuntime::new(Duration::from_secs(60)));
+    let names = |resp: &Value| -> Vec<String> {
+        resp["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let list_req = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"});
+
+    // 12 个工具 > 10：Gemini 只拿到两个入口，Claude Code 自己会搜索，拿完整列表
+    let gemini = hub_rpc(&deps, &rt, "gemini", list_req.clone()).await;
+    assert_eq!(names(&gemini), vec!["find_tools", "call_tool"]);
+    let claude = hub_rpc(&deps, &rt, "claude-code", list_req).await;
+    assert_eq!(names(&claude).len(), 12);
+
+    // find_tools 带回工具名与参数格式
+    let found = hub_rpc(
+        &deps,
+        &rt,
+        "gemini",
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"find_tools","arguments":{"query":"issue"}}}),
+    )
+    .await;
+    let payload: Value = serde_json::from_str(found["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(payload["matches"][0]["name"], "tracker__create_issue");
+    assert_eq!(payload["matches"][0]["inputSchema"]["properties"]["title"]["type"], "string");
+
+    // call_tool 转给真正的 server
+    let called = hub_rpc(
+        &deps,
+        &rt,
+        "gemini",
+        json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"call_tool","arguments":{"name":"tracker__create_issue","arguments":{"title":"bug"}}}}),
+    )
+    .await;
+    assert_eq!(called["result"]["isError"], Value::Bool(false), "{called}");
+    let text = called["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.starts_with("mock-ok:create_issue") && text.contains("bug"), "{text}");
+
+    // 记住了对外名的模型直接调用也行；写错名字按工具失败返回
+    let direct = hub_rpc(
+        &deps,
+        &rt,
+        "gemini",
+        json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"tracker__op_03","arguments":{}}}),
+    )
+    .await;
+    assert_eq!(direct["result"]["isError"], Value::Bool(false), "{direct}");
+    let wrong = hub_rpc(
+        &deps,
+        &rt,
+        "gemini",
+        json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"call_tool","arguments":{"name":"tracker__missing"}}}),
+    )
+    .await;
+    assert_eq!(wrong["result"]["isError"], Value::Bool(true), "{wrong}");
+
+    // 界面状态：Gemini / Kimi 按需发现，Claude Code 自己搜索
+    let root = temp_dir("on-demand-state");
+    let state = {
+        let conn = deps.db.lock().unwrap();
+        let servers = store::list_servers(&conn).unwrap();
+        let cfg = McpHubConfig { enabled: true, gateway_running: true, ..McpHubConfig::default() };
+        hub_sync::inspect_hub_state(&conn, &agent_paths(&root), &cfg, &servers, Some(&rt))
+    };
+    let mode = |agent: &str| {
+        let item = state.agents.iter().find(|a| a.agent == agent).unwrap();
+        (item.discovery.clone(), item.tool_count)
+    };
+    assert_eq!(mode("gemini"), ("on_demand".to_string(), 12));
+    assert_eq!(mode("kimi").0, "on_demand");
+    assert_eq!(mode("claude-code").0, "native");
+    assert_eq!(mode("codex"), ("native".to_string(), 0));
+    assert_eq!(state.on_demand_threshold, on_demand::ON_DEMAND_OVER);
+
+    handle.abort();
+    let _ = std::fs::remove_dir_all(root);
 }

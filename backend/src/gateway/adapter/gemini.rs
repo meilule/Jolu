@@ -89,71 +89,34 @@ pub(crate) async fn handle(
         None => response,
     };
     // Gemini 资源名可能带 `models/` 前缀，菜单 id 是 `<slug>/<model>`，两种都接受
-    let model_id = model_id.strip_prefix("models/").unwrap_or(model_id);
-    let pool = {
-        let Ok(guard) = deps.pool_index() else {
-            return error_response(StatusCode::SERVICE_UNAVAILABLE, "网关状态暂不可用");
-        };
-        route::pool_snapshot(&deps.db, guard)
-    };
-    let history = |slug: &str| -> Option<String> {
-        deps.db.try_lock().ok().and_then(|conn| route::historical_slug_message(&conn, slug))
-    };
-    // 裸模型名 → 目录里第一个暴露它的来源（与 wire 主路径同一语义）
-    let bare = |name: &str| -> Option<String> {
-        let conn = deps.db.lock().ok()?;
-        crate::gateway::catalog::list(&conn)
-            .ok()?
-            .into_iter()
-            .find(|entry| entry.model == name)
-            .map(|entry| entry.slug)
-    };
-    let decision = route::decide(&pool, model_id, None, &history, &bare);
-    if let RouteDecision::Direct(entry, _) | RouteDecision::Subscription(entry) = &decision {
-        if !route::source_is_current(&deps, entry) {
-            crate::gateway::wire::record_route(&deps, request_id, &meta, None, None, Some(503), "rejected", started);
-            return error_response(StatusCode::SERVICE_UNAVAILABLE, "来源已关闭或配置已变化，请刷新后重试");
-        }
-    }
-    let outcome = |response: &Response| if response.status().is_success() { "ok" } else { "failed" };
-    match decision {
-        RouteDecision::Direct(entry, upstream_model) => {
-            let mut meta = crate::gateway::wire::linked(&meta, entry);
-            let skip = entry.skips_redaction(&deps.db);
-            let (send_body, rec_id) = if skip {
-                (mask_outcome.plain, None)
-            } else {
-                let rec = crate::gateway::mask::remember(
-                    "gemini",
-                    meta.agent.clone(),
-                    Some(entry.slug.clone()),
-                    Some(upstream_model.clone()),
-                    &mask_outcome.report,
-                );
-                meta.masked_count = mask_outcome.report.masked as u32;
-                meta.warned_count = mask_outcome.report.warned as u32;
-                meta.mask_record_id = rec;
-                (mask_outcome.masked, rec)
-            };
-            let guard = crate::gateway::wire::begin_route(&deps, request_id, &meta, entry, started);
-            if let Some(capture) = capture.as_ref() {
-                capture.set_route(&entry.connection_id, &entry.platform, &upstream_model);
+    let raw_id = model_id.strip_prefix("models/").unwrap_or(model_id);
+    let (clean_id, _) = crate::gateway::model_name::strip_markers_and_effort(raw_id);
+    let (entry, upstream_model) = match resolve_gemini_target(&deps, &clean_id, meta.agent.as_deref()) {
+        Ok(pair) => pair,
+        Err((status, message, retry_after)) => {
+            crate::gateway::wire::record_route(&deps, request_id, &meta, None, None, Some(status.as_u16()), "rejected", started);
+            let mut response = error_response(status, &message);
+            if let Some(seconds) = retry_after {
+                if let Ok(value) = axum::http::HeaderValue::from_str(&seconds.to_string()) {
+                    response.headers_mut().insert(axum::http::header::RETRY_AFTER, value);
+                }
             }
-            let response = forward_direct(deps.clone(), entry, &upstream_model, method, send_body).await;
-            let response = if skip {
-                response
-            } else {
-                crate::gateway::mask::restore_response_with_record(response, rec_id).await
-            };
-            let response = metered(response);
-            guard.finish();
-            crate::gateway::wire::record_route(&deps, request_id, &meta, Some(&entry.slug), Some(&upstream_model), Some(response.status().as_u16()), outcome(&response), started);
-            response
+            return response;
         }
-        RouteDecision::Subscription(entry) if entry.platform == "gemini" => {
-            let mut meta = crate::gateway::wire::linked(&meta, entry);
-            let upstream_model = model_id.split_once('/').map(|(_, model)| model).unwrap_or(model_id).to_string();
-            let rec_id = crate::gateway::mask::remember(
+    };
+    if !route::source_is_current(&deps, &entry) {
+        crate::gateway::wire::record_route(&deps, request_id, &meta, None, None, Some(503), "rejected", started);
+        return error_response(StatusCode::SERVICE_UNAVAILABLE, "来源已关闭或配置已变化，请刷新后重试");
+    }
+    let upstream_model = crate::gateway::model_name::align_for_entry(&deps.db, &entry, &upstream_model);
+    let outcome = |response: &Response| if response.status().is_success() { "ok" } else { "failed" };
+    if entry.kind == "api" {
+        let mut meta = crate::gateway::wire::linked(&meta, &entry);
+        let skip = entry.skips_redaction(&deps.db);
+        let (send_body, rec_id) = if skip {
+            (mask_outcome.plain, None)
+        } else {
+            let rec = crate::gateway::mask::remember(
                 "gemini",
                 meta.agent.clone(),
                 Some(entry.slug.clone()),
@@ -162,22 +125,126 @@ pub(crate) async fn handle(
             );
             meta.masked_count = mask_outcome.report.masked as u32;
             meta.warned_count = mask_outcome.report.warned as u32;
-            meta.mask_record_id = rec_id;
-            let guard = crate::gateway::wire::begin_route(&deps, request_id, &meta, entry, started);
-            if let Some(capture) = capture.as_ref() {
-                capture.set_route(&entry.connection_id, &entry.platform, &upstream_model);
-            }
-            let response = super::gemini_subscription::forward(deps.clone(), entry, &upstream_model, method, mask_outcome.masked).await;
-            let response = metered(crate::gateway::mask::restore_response_with_record(response, rec_id).await);
-            guard.finish();
-            crate::gateway::wire::record_route(&deps, request_id, &meta, Some(&entry.slug), Some(&upstream_model), Some(response.status().as_u16()), outcome(&response), started);
-            response
+            meta.mask_record_id = rec;
+            (mask_outcome.masked, rec)
+        };
+        let guard = crate::gateway::wire::begin_route(&deps, request_id, &meta, &entry, started);
+        if let Some(capture) = capture.as_ref() {
+            capture.set_route(&entry.connection_id, &entry.platform, &upstream_model);
         }
-        RouteDecision::Subscription(entry) => {
-            let meta = crate::gateway::wire::linked(&meta, entry);
-            let response = error_response(StatusCode::BAD_REQUEST, "Gemini 请求只支持 API Key 来源，订阅适配器暂不支持");
-            crate::gateway::wire::record_route(&deps, request_id, &meta, Some(&entry.slug), None, Some(400), "failed", started);
+        let response = forward_direct(deps.clone(), &entry, &upstream_model, method, send_body).await;
+        let response = if skip {
             response
+        } else {
+            crate::gateway::mask::restore_response_with_record(response, rec_id).await
+        };
+        let response = metered(response);
+        guard.finish();
+        crate::gateway::wire::record_route(&deps, request_id, &meta, Some(&entry.slug), Some(&upstream_model), Some(response.status().as_u16()), outcome(&response), started);
+        response
+    } else if entry.platform == "gemini" {
+        let mut meta = crate::gateway::wire::linked(&meta, &entry);
+        let rec_id = crate::gateway::mask::remember(
+            "gemini",
+            meta.agent.clone(),
+            Some(entry.slug.clone()),
+            Some(upstream_model.clone()),
+            &mask_outcome.report,
+        );
+        meta.masked_count = mask_outcome.report.masked as u32;
+        meta.warned_count = mask_outcome.report.warned as u32;
+        meta.mask_record_id = rec_id;
+        let guard = crate::gateway::wire::begin_route(&deps, request_id, &meta, &entry, started);
+        if let Some(capture) = capture.as_ref() {
+            capture.set_route(&entry.connection_id, &entry.platform, &upstream_model);
+        }
+        let response = super::gemini_subscription::forward(deps.clone(), &entry, &upstream_model, method, mask_outcome.masked).await;
+        let response = metered(crate::gateway::mask::restore_response_with_record(response, rec_id).await);
+        guard.finish();
+        crate::gateway::wire::record_route(&deps, request_id, &meta, Some(&entry.slug), Some(&upstream_model), Some(response.status().as_u16()), outcome(&response), started);
+        response
+    } else {
+        let meta = crate::gateway::wire::linked(&meta, &entry);
+        let response = error_response(StatusCode::BAD_REQUEST, "Gemini 请求只支持 API Key 来源，订阅适配器暂不支持");
+        crate::gateway::wire::record_route(&deps, request_id, &meta, Some(&entry.slug), None, Some(400), "failed", started);
+        response
+    }
+}
+
+fn resolve_gemini_target(
+    deps: &Arc<ProxyDeps>,
+    clean_id: &str,
+    agent: Option<&str>,
+) -> Result<(route::PoolEntry, String), (StatusCode, String, Option<u64>)> {
+    let (pool, pool_slugs) = {
+        let Ok(guard) = deps.pool_index() else {
+            return Err((StatusCode::SERVICE_UNAVAILABLE, "网关状态暂不可用".into(), None));
+        };
+        route::pool_snapshot_with_slugs(&deps.db, guard)
+    };
+    let settings_default = deps.gateway_default_connection();
+    let bare_lookup = |name: &str| -> Option<String> {
+        let conn = deps.db.lock().ok()?;
+        let catalog = crate::gateway::catalog::list(&conn).ok()?;
+        route::pick_bare(
+            catalog.iter().map(|e| (e.slug.as_str(), e.platform.as_deref(), e.kind.as_str(), e.model.as_str())),
+            name,
+            agent,
+        )
+    };
+    let default_slug = || -> Option<String> {
+        let def_id = settings_default.as_deref()?;
+        let entry = pool.iter().find(|e| e.connection_id == def_id)?;
+        Some(pool_slugs.get(&entry.connection_id).cloned().unwrap_or_else(|| entry.slug.clone()))
+    };
+
+    let candidate_pair = if !clean_id.contains('/') {
+        bare_lookup(clean_id).or_else(default_slug).map(|s| (s, clean_id.trim().to_string()))
+    } else if let Some((slug, rest)) = route::split_model_id(clean_id) {
+        let has_pool = pool.iter().any(|e| e.slug == slug || pool_slugs.get(&e.connection_id).is_some_and(|ps| ps == slug));
+        if has_pool {
+            Some((slug.to_string(), rest.to_string()))
+        } else {
+            let retired = deps.db.try_lock().ok().and_then(|conn| route::historical_slug_message(&conn, slug)).is_some();
+            if retired {
+                None
+            } else {
+                bare_lookup(clean_id).or_else(default_slug).map(|s| (s, clean_id.trim().to_string()))
+            }
+        }
+    } else {
+        None
+    };
+
+    if let Some((target_slug, bare_model)) = candidate_pair {
+        if let Some(cooldowns_lock) = deps.cooldowns.as_ref() {
+            if let Ok(cooldowns) = cooldowns_lock.lock() {
+                let now = chrono::Utc::now().timestamp_millis();
+                let (ready, cooling) = route::select_pool_candidates(&pool, &pool_slugs, &target_slug, None, &cooldowns, now);
+                if let Some(primary) = ready.first() {
+                    return Ok(((*primary).clone(), bare_model));
+                }
+                if !cooling.is_empty() {
+                    let min_rem = cooling.iter().map(|(_, rem)| *rem).min().unwrap_or(1_000);
+                    let seconds = (min_rem as u64) / 1000 + 1;
+                    return Err((
+                        StatusCode::TOO_MANY_REQUESTS,
+                        format!("来源「{target_slug}」正在限流，约 {seconds} 秒后恢复"),
+                        Some(seconds),
+                    ));
+                }
+            }
+        }
+    }
+
+    let history = |slug: &str| -> Option<String> {
+        deps.db.try_lock().ok().and_then(|conn| route::historical_slug_message(&conn, slug))
+    };
+    match route::decide(&pool, clean_id, settings_default.as_deref(), &history, &bare_lookup) {
+        RouteDecision::Direct(entry, upstream_model) => Ok((entry.clone(), upstream_model)),
+        RouteDecision::Subscription(entry) => {
+            let bare = route::split_model_id(clean_id).map(|(_, m)| m.to_string()).unwrap_or_else(|| clean_id.to_string());
+            Ok((entry.clone(), bare))
         }
         RouteDecision::Reject { kind, message, retry_after } => {
             let status = match kind {
@@ -188,14 +255,7 @@ pub(crate) async fn handle(
                 route::RejectKind::TooManyRequests => StatusCode::TOO_MANY_REQUESTS,
                 route::RejectKind::ServiceUnavailable => StatusCode::SERVICE_UNAVAILABLE,
             };
-            crate::gateway::wire::record_route(&deps, request_id, &meta, None, None, Some(status.as_u16()), "rejected", started);
-            let mut response = error_response(status, &message);
-            if let Some(seconds) = retry_after {
-                if let Ok(value) = axum::http::HeaderValue::from_str(&seconds.to_string()) {
-                    response.headers_mut().insert(axum::http::header::RETRY_AFTER, value);
-                }
-            }
-            response
+            Err((status, message, retry_after))
         }
     }
 }
@@ -291,7 +351,7 @@ async fn forward_direct(
 
 fn chat_endpoint(base: &str) -> String {
     let base = base.trim_end_matches('/');
-    if base.ends_with("/v1") {
+    if crate::connections::base_has_version_prefix(base, "openai") {
         format!("{base}/chat/completions")
     } else {
         format!("{base}/v1/chat/completions")

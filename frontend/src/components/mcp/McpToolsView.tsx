@@ -295,7 +295,7 @@ export function McpToolsView({ active }: { active: boolean }) {
                 {hubOffline
                   ? "模型路由网关已停止，已接入汇聚的 MCP 暂不可调用；可一键启动网关或切回直连"
                   : hubEnabled
-                    ? "8 个 Agent 共用 1 个本地汇聚入口，改配置与屏蔽子工具秒生效；依赖目录的条目可保持直连"
+                    ? `${agents.length} 个 Agent 共用 1 个本地汇聚入口，改配置与屏蔽子工具秒生效；依赖目录的条目可保持直连`
                     : "开启后多 Agent 共用同一后台进程，改配置、启停与单工具屏蔽秒生效，无需反复重写文件"}
               </p>
             </div>
@@ -536,7 +536,7 @@ export function McpToolsView({ active }: { active: boolean }) {
               </span>
             </span>
             <span>
-              {hubEnabled ? "关闭汇聚可随时退回直连" : `支持 Claude Code、Codex 等 ${agents.length || 8} 个工具`}
+              {hubEnabled ? "关闭汇聚可随时退回直连" : `支持 Claude Code、Codex 等 ${agents.length} 个工具`}
               {!isTauri && " · 示例数据"}
             </span>
           </footer>

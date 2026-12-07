@@ -48,7 +48,7 @@
 | 容器与反馈 | 卡片 | — | `Card` | `.jolu-card` + 手写圆角边框 |
 | | 列表行 | state: default / hover / selected | `ListRow` | `.jolu-row-*` 与各列表行 |
 | | 表头 / 表格行 | stripe: on / off | `Table` / `TableRow` | `.jolu-table-head` 与两处表格 |
-| | 弹窗 | — | `Dialog` | `ConfirmDialog` 与 27 个文件里的 `Dialog.Root` |
+| | 弹窗 | width / placement / subheader | `Dialog` | `ConfirmDialog` 与各功能弹窗（防跳动与多级页签规范见 `2026-11-23-frontend-architecture.md` §4.1） |
 | | 通知 | tone: success / danger / info | `Toast` | `Toast.tsx` |
 | | 提示 | — | `Tooltip` | `Tip.tsx` |
 | | 横幅 | tone: warning / info | `Banner` | 新增 |

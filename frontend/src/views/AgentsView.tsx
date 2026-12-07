@@ -6,6 +6,7 @@ import { useLatestGate } from "@/hooks/useLatestGate"
 import { gatewayApi, type AgentDiscoveryDto, type CatalogModelDto, type CustomAgentDto, type CustomAgentInputDto, type GatewayStatusDto, type ProfileDto, type WiringPreviewDto } from "@/lib/gatewayApi"
 import type { RoutingGroupDto } from "@/components/gateway/routingGroups"
 import { settingsApi, type AgentVersionRow } from "@/lib/settingsApi"
+import { canRunAgentUpdate, formatAgentUpdateToast, formatVersionTag } from "@/lib/opsSettings"
 import { buildAgentRows, customAgentRow, isCustomAgent, readHidden, writeHidden, type AgentFilter, type AgentRow } from "@/lib/agentPage"
 import { wiredCount } from "@/lib/gatewayPage"
 import { isPortBindError, portChangeSuccessText } from "@/lib/gatewayPort"
@@ -56,6 +57,8 @@ export function AgentsView({ onNavigate, onOpenPool }: { onNavigate: (page: Main
   const [profiles, setProfiles] = useState<ProfileDto[]>([])
   const [routesByAgent, setRoutesByAgent] = useState<Record<string, number> | null>(null)
   const [longContext, setLongContext] = useState("")
+  const [effortLevel, setEffortLevel] = useState("")
+  const [updatingAgent, setUpdatingAgent] = useState<string | null>(null)
   const [selected, setSelected] = useState<string | null>(null)
   const [filter, setFilter] = useState<AgentFilter>("all")
   const [search, setSearch] = useState("")
@@ -94,7 +97,8 @@ export function AgentsView({ onNavigate, onOpenPool }: { onNavigate: (page: Main
           return next
         }),
         gatewayApi.catalog(), gatewayApi.groupList().catch(() => [] as RoutingGroupDto[]), gatewayApi.profilesList().catch(() => []),
-        gatewayApi.dayOverview().catch(() => null), invoke<{ claude_long_context?: string }>("get_settings").catch(() => null),
+        gatewayApi.dayOverview().catch(() => null),
+        invoke<{ claude_long_context?: string; claude_effort_level?: string }>("get_settings").catch(() => null),
       ])
       if (!isLatest()) return
       setCatalog(nextCatalog)
@@ -102,6 +106,7 @@ export function AgentsView({ onNavigate, onOpenPool }: { onNavigate: (page: Main
       setProfiles(nextProfiles)
       setRoutesByAgent(overview?.by_agent ?? null)
       setLongContext(settings?.claude_long_context ?? "")
+      setEffortLevel(settings?.claude_effort_level ?? "")
     } catch (error) {
       if (isLatest()) toast.danger("读取 Agent 状态失败", String(error))
     }
@@ -117,7 +122,7 @@ export function AgentsView({ onNavigate, onOpenPool }: { onNavigate: (page: Main
       lastDiscovery = next
       setDiscovery(next)
     })
-    const versioned = settingsApi.agentVersions().catch(() => [] as AgentVersionRow[]).then((next) => {
+    const versioned = settingsApi.agentVersions({ checkLatest: true, force }).catch(() => [] as AgentVersionRow[]).then((next) => {
       if (!isLatest()) return
       lastVersions = next
       setVersions(next)
@@ -360,6 +365,42 @@ export function AgentsView({ onNavigate, onOpenPool }: { onNavigate: (page: Main
   const profileSave = (name: string) => void run(async () => { await gatewayApi.profilesSave(name); return `已保存方案「${name}」` }, "已保存")
 
   const saveLongContext = (value: string) => void run(() => gatewayApi.longContextSet(value), "已保存")
+  const saveEffortLevel = (value: string) => void run(() => gatewayApi.effortLevelSet(value), "已保存")
+
+  const executeAgentUpdate = async (agent: string) => {
+    if (updatingAgent) return
+    setUpdatingAgent(agent)
+    try {
+      const result = await settingsApi.agentUpdate(agent)
+      toast.success(formatAgentUpdateToast(result))
+      await Promise.all([detect(true), loadCore()])
+    } catch (error) {
+      toast.danger("更新 Agent 失败", String(error))
+    } finally {
+      setUpdatingAgent(null)
+    }
+  }
+
+  const requestUpdateAgent = (agent: string) => {
+    if (updatingAgent) return
+    const info = versions.find((entry) => entry.agent === agent)
+    if (!info || !canRunAgentUpdate(info)) {
+      toast.info(info?.update_note || "该工具暂不支持在 Jolu 内自动更新")
+      return
+    }
+    const latestTag = formatVersionTag(info.latest_version)
+    const currentTag = formatVersionTag(info.version)
+    const versionDesc = currentTag && latestTag ? `（${currentTag} → ${latestTag}）` : latestTag ? `（${latestTag}）` : ""
+    const tailTip = info.install_via === "winget"
+      ? "升级前建议先关闭正在运行的该桌面客户端，过程中系统可能弹出安装确认窗口。"
+      : "升级期间请勿同时使用该工具终端。"
+    setConfirm({
+      title: `更新 ${info.name}${versionDesc}？`,
+      description: `将按当前安装方式（${info.update_note}）执行命令：${info.update_command}。${tailTip}`,
+      label: "立即更新",
+      work: () => executeAgentUpdate(agent),
+    })
+  }
 
   const toggleHidden = () => {
     if (!selected) return
@@ -426,6 +467,8 @@ export function AgentsView({ onNavigate, onOpenPool }: { onNavigate: (page: Main
     },
     onRewire: (agent) => rewireAgent(agent),
     onOpenAdd: () => setAdding(true),
+    updatingAgent,
+    onUpdateAgent: requestUpdateAgent,
   }
 
   const overlay = typeof document === "undefined" ? null : createPortal(
@@ -487,6 +530,10 @@ export function AgentsView({ onNavigate, onOpenPool }: { onNavigate: (page: Main
                 onDraft={setDraft}
                 longContext={longContext}
                 onLongContext={saveLongContext}
+                effortLevel={effortLevel}
+                onEffortLevel={saveEffortLevel}
+                updatingAgent={updatingAgent}
+                onUpdateAgent={requestUpdateAgent}
                 profiles={profiles}
                 hidden={hidden.includes(detailRow.agent)}
                 busy={busy}

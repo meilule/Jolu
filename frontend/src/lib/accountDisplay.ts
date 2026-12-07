@@ -91,6 +91,7 @@ export function formatMoney(amount: number, currency: string): string {
 export interface AccountLike {
   id?: string
   edition?: string | null
+  baseUrl?: string | null
   accountEmail?: string | null
   platformId: string
   baseName: string

@@ -505,6 +505,8 @@ pub(crate) fn run_column_migrations(conn: &Connection) -> rusqlite::Result<()> {
     let _ = conn.execute("ALTER TABLE connections ADD COLUMN pool_rank INTEGER NOT NULL DEFAULT 0", []);
     let _ = conn.execute("ALTER TABLE connections ADD COLUMN auto_checkin INTEGER NOT NULL DEFAULT 1", []);
     let _ = conn.execute("ALTER TABLE connections ADD COLUMN unredacted INTEGER NOT NULL DEFAULT 0", []);
+    let _ = conn.execute("ALTER TABLE connections ADD COLUMN quota_extras TEXT", []);
+    let _ = conn.execute("ALTER TABLE connections ADD COLUMN edition TEXT", []);
     let _ = conn.execute("ALTER TABLE gateway_route_log ADD COLUMN masked_count INTEGER NOT NULL DEFAULT 0", []);
     let _ = conn.execute("ALTER TABLE gateway_route_log ADD COLUMN warned_count INTEGER NOT NULL DEFAULT 0", []);
     let _ = conn.execute("ALTER TABLE gateway_route_log ADD COLUMN mask_record_id INTEGER", []);

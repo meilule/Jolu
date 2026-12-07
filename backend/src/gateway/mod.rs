@@ -18,6 +18,8 @@ pub mod allow;
 pub mod base64_input;
 pub mod budget;
 pub mod key_slots;
+pub(crate) mod chat_compat;
+pub(crate) mod model_name;
 pub mod member_effort;
 pub mod catalog;
 pub mod pools;
@@ -37,6 +39,9 @@ pub mod middleware;
 pub(crate) mod js_hooks;
 pub mod identity;
 pub mod import_sources;
+pub(crate) mod magpie_handover;
+pub(crate) mod magpie_import;
+pub(crate) mod magpie_subscriptions;
 /// 隐私脱敏（P5）：网关中转的请求出机前换占位符、响应回来再换回（参照 magpie masking）。
 pub mod mask;
 /// 无签名 thinking 块过滤：跨模型分组切回 Claude 时，外来 thinking 块会让 Claude 连续 400

@@ -28,6 +28,10 @@ export interface AgentSceneProps {
   onToggle: (row: AgentRow) => void
   onRewire: (agent: string) => void
   onOpenAdd: () => void
+  /** 当前正在执行内置更新的 Agent id */
+  updatingAgent?: string | null
+  /** 触发指定 Agent CLI 的内置更新 */
+  onUpdateAgent?: (agent: string) => void
 }
 
 /** 未来插件市场注册替代视图（如 3D 星系）的最小扩展点。无插件安装时列表为空，不渲染任何切换 UI。 */

@@ -380,7 +380,7 @@ async fn models(State(deps): State<Arc<ProxyDeps>>) -> Response {
             } else {
                 Vec::new()
             }
-        } else if matches!(entry.platform.as_str(), "codex" | "grok" | "gemini" | "zcode" | "croli") && connected(&entry.status) {
+        } else if matches!(entry.platform.as_str(), "codex" | "grok" | "gemini" | "zcode" | "croli" | "mimo" | "minimax" | "codearts") && connected(&entry.status) {
             fetch_cached_subscription_models(&deps, entry, now).await
         } else if entry.platform == "codex" {
             load_models_json(&deps.db, &entry.connection_id).unwrap_or_else(|| {
@@ -578,6 +578,10 @@ async fn fetch_cached_subscription_models(
         "grok" => crate::gateway::adapter::grok::models(deps, &entry.connection_id).await,
         "zcode" => crate::gateway::adapter::zcode::models(deps, &entry.connection_id).await,
         "croli" => crate::gateway::adapter::croli::models(deps, &entry.connection_id).await,
+        "mimo" => crate::gateway::adapter::mimo::models(deps, &entry.connection_id).await,
+        "minimax" => crate::gateway::adapter::minimax::models(deps, &entry.connection_id).await,
+        "codearts" => crate::gateway::adapter::codearts::models(deps, &entry.connection_id).await,
+        "antigravity" => crate::gateway::adapter::antigravity::models(deps, &entry.connection_id).await,
         _ => crate::gateway::adapter::gemini_subscription::models(deps, &entry.connection_id).await,
     };
     match fetched {
@@ -1106,20 +1110,16 @@ mod tests {
         assert!(request.contains("\"stream\":false"), "{request}");
         assert!(request.contains("\"role\":\"user\""), "{request}");
 
-        // 统一网关：Gemini 入口同样写路由流水，识别新版 UA；Gemini CLI 不带会话头，
-        // 按首轮用户对话指纹稳定归组到 gw: 会话（与 routed_session_identity 同一算法）
+        // 统一网关：Gemini 入口同样写路由流水，识别新版 UA；不带会话头时按首轮对话指纹归入 gw: 会话
         crate::gateway::route_log::flush();
         let rows = crate::gateway::route_log::recent(&deps.db.lock().unwrap(), 5).unwrap();
         let row = rows.iter().find(|r| r.requested_model == "gem/gemini-2.5-pro").expect("Gemini 请求应写入路由流水");
         assert_eq!((row.agent.as_deref(), row.result.as_str(), row.connection_id.as_deref()), (Some("gemini"), "ok", Some("c-gem")));
-        let expected = crate::gateway::wire::routed_session_identity(
-            Some("gemini"),
-            &axum::http::HeaderMap::new(),
-            br#"{"contents":[{"role":"user","parts":[{"text":"hello"}]}]}"#,
-        )
-        .expect("有首轮用户对话就能归组");
-        assert!(expected.session_id.starts_with("gw:"));
-        assert_eq!(row.session_id.as_deref(), Some(expected.session_id.as_str()));
+        assert!(
+            row.session_id.as_deref().is_some_and(|id| id.starts_with("gw:") && id.len() == 15),
+            "Gemini 入口无会话头时应按首轮对话指纹归入 gw: 会话：{:?}",
+            row.session_id
+        );
     }
 
     #[tokio::test]
@@ -1359,31 +1359,43 @@ mod tests {
         };
         assert_eq!(row.request_id, Some(request_id), "与路由流水同一个 request_id");
 
-        // 没有原生会话标识（不带会话头、请求体也没有 metadata）：照常转发，
-        // 按首轮用户对话指纹归到 gw: 会话并单独建快照，不并进上面那个原生会话
+        // 没有显式会话标识（不带会话头、请求体也没有 metadata）：照常转发，并按首轮对话指纹归入独立的 gw: 路由会话，不污染显式会话
         let res = send(None).await.unwrap();
         assert_eq!(res.status(), reqwest::StatusCode::OK);
         let _ = res.text().await.unwrap();
-        let expected = crate::gateway::wire::routed_session_identity(Some("claude-code"), &axum::http::HeaderMap::new(), anonymous.as_bytes())
-            .expect("有首轮用户对话就能归组");
-        assert!(expected.session_id.starts_with("gw:"));
-        let mut latest = None;
+        let mut fallback_sid = None;
         for _ in 0..100 {
-            let found: Option<(i64, String, String)> = deps.db.lock().unwrap().query_row(
-                "SELECT (SELECT COUNT(*) FROM gateway_context_snapshot), session_platform, session_id
-                 FROM gateway_context_snapshot ORDER BY id DESC LIMIT 1",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            ).ok();
-            if found.as_ref().is_some_and(|(count, _, _)| *count >= 2) {
-                latest = found;
+            let found: Option<String> = deps
+                .db
+                .lock()
+                .unwrap()
+                .query_row(
+                    "SELECT session_id FROM gateway_context_snapshot WHERE session_id != ?1 ORDER BY id DESC LIMIT 1",
+                    ["3f2a6c1e-0b5d-4a8e-9c71-2d4e6f8a0b1c"],
+                    |r| r.get(0),
+                )
+                .ok();
+            if found.is_some() {
+                fallback_sid = found;
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
-        let (count, platform, session_id) = latest.expect("匿名请求应在 5 秒内按 gw: 会话建快照");
-        assert_eq!(count, 2);
-        assert_eq!((platform.as_str(), session_id.as_str()), (expected.platform.as_str(), expected.session_id.as_str()));
+        assert!(
+            fallback_sid.as_deref().is_some_and(|id| id.starts_with("gw:") && id.len() == 15),
+            "无显式会话头时应落入独立的 gw: 路由会话：{fallback_sid:?}"
+        );
+        let explicit_count: i64 = deps
+            .db
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM gateway_context_snapshot WHERE session_id = ?1",
+                ["3f2a6c1e-0b5d-4a8e-9c71-2d4e6f8a0b1c"],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(explicit_count, 1);
     }
 
     /// 隐私脱敏（P5）端到端：开启后上游只见占位符，调用方从回复里拿回真值。

@@ -171,6 +171,8 @@ export function routeCommand(cmd: string, args: Args): unknown {
     case "privacy_records": return demoPrivacyRecords()
     case "privacy_records_clear": return null
     case "connection_unredacted_set": return null
+    case "connection_set_quota_extras": return { has_quota_extras: true, quota_extras_hint: "示例已配置" }
+    case "stepfun_plan_bookmarklet": return "javascript:void(0)"
     case "zcode_free_first_set":
     case "zcode_set_channel": return state.settings
     case "search_vendors": return demoSearchVendors()
@@ -203,6 +205,21 @@ export function routeCommand(cmd: string, args: Args): unknown {
     case "warmup_last_outcome": return DEMO_WARMUP_OUTCOME
     case "otlp_export_usage": return DEMO_OTLP_RESULT
     case "agent_versions": return demoAgentVersions()
+    case "agent_update": {
+      const target = str(args.agent)
+      const hit = demoAgentVersions().find((item) => item.agent === target)
+      return {
+        agent: target,
+        name: hit?.name ?? target,
+        before_version: hit?.version ?? null,
+        after_version: hit?.latest_version ?? hit?.version ?? null,
+        latest_version: hit?.latest_version ?? null,
+        updated: Boolean(hit?.has_update),
+        via: hit?.install_via ?? "npm",
+        command: hit?.update_command ?? "",
+        output: "已模拟完成升级",
+      }
+    }
     case "wsl_probe_agents": return demoWslProbe()
     case "wsl_wiring_state": return demoWslWiringState()
     case "wsl_wire": return "已接入"
@@ -246,12 +263,23 @@ export function routeCommand(cmd: string, args: Args): unknown {
     case "detect_local_login": return demoLoginDetection(str(args.platform))
     case "providers_import_scan": return {
       drafts: [
-        { reference: "cc-switch:1", source: "cc-switch", from: "settings.json · env", name: "工作账号", baseUrl: "https://api.anthropic.com", protocol: "anthropic", keyMasked: "sk-…4d1e" },
-        { reference: "claude-code:1", source: "claude-code", from: "~/.claude/settings.json", name: "个人账号", baseUrl: "https://api.anthropic.com", protocol: "anthropic", keyMasked: "sk-…9b20" },
-        { source: "codex", error: "配置文件被其他程序占用" },
+        { reference: "magpie:default:deepseek:0:0", source: "magpie", from: "Magpie", name: "DeepSeek · 主号", baseUrl: "https://api.deepseek.com/v1", protocol: "openai", keyMasked: "••••••••a8f2", alreadyExists: false, kind: "api" },
+        { reference: "magpie:default:openrouter:1:0", source: "magpie", from: "Magpie", name: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1", protocol: "openai", keyMasked: "••••••••31cc", alreadyExists: true, kind: "api" },
+        { reference: "magpie-sub:default:plugin:qoder", source: "magpie", from: "Magpie", name: "Qoder 国际版 · demo@example.com", baseUrl: "", protocol: "openai", keyMasked: "••••••••5678", alreadyExists: false, kind: "auth", platform: "qoder", edition: "global", account: "demo@example.com", handoverWarning: "接管式迁入：将验证或刷新当前订阅会话；导入后建议在 Magpie 停用对应账号，避免双开失效。" },
+        { reference: "magpie-sub:default:plugin:qoder-cn", source: "magpie", from: "Magpie", name: "Qoder 国内版 · 01a1d7e9-cn", baseUrl: "", protocol: "openai", keyMasked: "••••••••8888", alreadyExists: false, kind: "auth", platform: "qoder", edition: "cn", account: "01a1d7e9-cn", handoverWarning: "接管式迁入：将验证或刷新当前订阅会话；导入后建议在 Magpie 停用对应账号，避免双开失效。" },
+        { reference: "magpie-sub:default:plugin:zcode", source: "magpie", from: "Magpie", name: "ZCode · 本机客户端 · demo@example.com", baseUrl: "", protocol: "anthropic", keyMasked: "本机钥匙串", alreadyExists: false, kind: "auth", platform: "zcode", edition: "国际版", account: "demo@example.com", handoverWarning: null },
+        { reference: "cc-switch:1", source: "cc-switch", from: "CC Switch · claude", name: "工作账号", baseUrl: "https://relay-work.example.com/anthropic", protocol: "anthropic", keyMasked: "••••••••4d1e", alreadyExists: false, kind: "api" },
+        { reference: "cc-switch:2", source: "cc-switch", from: "CC Switch · codex", name: "备用中转", baseUrl: "https://relay-codex.example.com/v1", protocol: "openai", keyMasked: "••••••••92aa", alreadyExists: false, kind: "api" },
+        { reference: "claude-code:1", source: "claude-code", from: "Claude Code", name: "Claude Code 上游", baseUrl: "https://api.anthropic.com", protocol: "anthropic", keyMasked: "••••••••9b20", alreadyExists: false, kind: "api" },
+        { source: "codex", error: "Codex 当前没有可导入的用户上游（由 Jolu 接线或未配置）" },
+      ],
+      skipped: [
+        { source: "magpie", name: "插件账号 · trae（demo@example.com）", reason: "Trae 登录态绑定本机设备指纹，无法跨工具复用，请在 Jolu 供应商页一键授权" },
       ],
     }
-    case "providers_import_apply": return ["工作账号", "个人账号"]
+    case "providers_import_pick_magpie": return null
+    case "providers_import_scan_magpie": return { drafts: [], skipped: [], needsPassphrase: false, fromLabel: "Magpie" }
+    case "providers_import_apply": return { created: ["DeepSeek · 主号", "工作账号"], failed: [] }
     case "fetch_credentials": return { ok: true, masked: "sk-…4d1e", message: "已更新本机配置里的 Key", scanned: ["~/.claude/settings.json"], changed: true }
     case "replace_api_key": return null
     case "rename_connection": return null
@@ -390,6 +418,7 @@ export function routeCommand(cmd: string, args: Args): unknown {
     case "gateway_wiring_preview": return demoWiringPreview("wire")
     case "gateway_wiring_preflight": return []
     case "gateway_wiring_accept": return null
+    case "gateway_effort_level_set": return "已保存，并已更新 Claude Code 的配置"
     case "gateway_escape": return "已还原全部接线并停止模型路由"
     case "gateway_catalog": return demoCatalog()
     case "gateway_pools": return demoPools()
@@ -465,6 +494,8 @@ export function routeCommand(cmd: string, args: Args): unknown {
       requests_per_day: (args.requestsPerDay as number | null) ?? null, expires_ms: (args.expiresMs as number | null) ?? null,
       models: (args.models as string[] | null) ?? null, read_only: Boolean(args.readOnly),
     }
+    case "gateway_client_key_reveal": return `jolu-client-demo-${str(args.name).slice(0, 8) || "key"}-8f27c1d4e9b0a3f6`
+    case "gateway_client_key_copy":
     case "gateway_client_key_revoke":
     case "gateway_client_key_limits_set":
     case "gateway_client_key_concurrency_set": return null
@@ -512,8 +543,9 @@ export function routeCommand(cmd: string, args: Args): unknown {
     case "menu_action":
     case "menu_show":
     case "menu_close":
-    case "menu_fit": return cmd === "menu_fit" ? { root_x: 0, root_y: 0, root_width: 240, sub_width: 240, side: "right" } : null
+    case "menu_fit": return cmd === "menu_fit" ? { root_x: 6, root_y: 6, root_width: 268, sub_width: 300, side: "right", max_root_height: 608 } : null
     case "menu_refreshing": return false
+    case "menu_source": return { island: false, clone: null, active: true }
     case "resize_island": return null
     case "set_main_context": return null
     case "main_context": return null

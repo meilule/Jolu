@@ -30,7 +30,7 @@ const RING_GREEN = "var(--pn-capsule-green)"
 
 test("registry 只填真有额度逻辑的平台", () => {
   assert.deepEqual(Object.keys(PROVIDERS).sort(), [
-    "claude", "codex", "croli", "custom", "gemini", "grok", "ollama", "opencode", "qoder", "trae", "workbuddy", "zcode",
+    "claude", "codearts", "codex", "croli", "custom", "gemini", "grok", "mimo", "minimax", "ollama", "opencode", "qoder", "trae", "workbuddy", "zcode",
   ])
   // 未接入的平台没有描述符，调用方各自兜底
   assert.equal(providerDescriptor("custom-unknown"), null)
@@ -50,7 +50,10 @@ const BEFORE = {
   workbuddy: { quotaSource: "connection", windowKinds: ["credit"], windows: ["credits"], placeholderWindows: true, ringGeometry: "arc" },
   ollama: { quotaSource: "connection", windowKinds: ["rolling-5h", "weekly-7d", "monthly", "credit"], windows: ["included", "session", "weekly", "credits"], placeholderWindows: false, ringGeometry: "arc" },
   croli: { quotaSource: "connection", windowKinds: ["daily", "credit"], windows: ["1d", "credits"], placeholderWindows: false, ringGeometry: "arc" },
-  custom: { quotaSource: "connection", windowKinds: ["rolling-5h", "daily", "weekly-7d", "monthly", "credit"], windows: ["5h", "1d", "7d", "30d", "quota"], placeholderWindows: true, ringGeometry: "arc" },
+  mimo: { quotaSource: "connection", windowKinds: ["weekly-7d", "credit"], windows: ["7d", "credits"], placeholderWindows: false, ringGeometry: "arc" },
+  minimax: { quotaSource: "connection", windowKinds: ["rolling-5h", "weekly-7d", "credit"], windows: ["5h", "7d", "credits"], placeholderWindows: false, ringGeometry: "arc" },
+  codearts: { quotaSource: "connection", windowKinds: ["daily", "credit"], windows: ["1d", "credits"], placeholderWindows: false, ringGeometry: "arc" },
+  custom: { quotaSource: "connection", windowKinds: ["rolling-5h", "daily", "weekly-7d", "monthly", "credit"], windows: ["5h", "1d", "7d", "30d", "credits", "quota"], placeholderWindows: true, ringGeometry: "arc" },
 }
 
 test("descriptor 的平台事实与改动前一致", () => {
@@ -333,5 +336,6 @@ test("同一窗口 key 在多家的声明必须逐字段一致", () => {
 test("Agent → 平台标识与改动前 CapsuleGateway 的写死映射一致", () => {
   assert.deepEqual({ ...AGENT_PLATFORMS }, {
     "claude-code": "claude", codex: "codex", gemini: "gemini", opencode: "opencode", zcode: "zcode",
+    qoder: "qoder", "qoder-cn": "qoder",
   })
 })

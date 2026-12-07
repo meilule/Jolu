@@ -2,6 +2,7 @@
   "name": "jolu",
   "private": true,
   "version": "0.1.0",
+  "license": "MIT",
   "scripts": {
     "dev": "pnpm --dir frontend dev",
     "build": "pnpm --dir frontend build",
@@ -9,6 +10,9 @@
     "installer-art": "node scripts/installer-art/build.mjs",
     "social-preview": "node scripts/social-preview/build.mjs",
     "promo-video": "node scripts/promo-video/build.mjs",
+    "promo:sync": "node scripts/promo-video/remotion/scripts/sync-assets.mjs",
+    "promo:studio": "pnpm --dir scripts/promo-video/remotion studio",
+    "promo:render": "pnpm --dir scripts/promo-video/remotion render",
     "snapshot": "pnpm --dir frontend snapshot"
   },
   "devDependencies": {

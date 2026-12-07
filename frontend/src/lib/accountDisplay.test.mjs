@@ -122,3 +122,17 @@ test("邮箱搜索独立于自定义连接名，错误脱敏保留诊断与金�
   assert.equal(filterAccounts(accounts, "claude", "person").length, 0)
   assert.equal(redactAccountMessage("person@example.test 请求 https://private.example.test/v1 失败，余额 $128.50"), "[账号已隐藏] 请求 [地址已隐藏] 失败，余额 $128.50")
 })
+
+test("ZCode 与华为云码道双版本（含订阅与 API Key）可按版本准确筛选", () => {
+  const accounts = [
+    { id: "browser:z1", platformId: "zcode", edition: "bigmodel", kind: "auth", baseName: "ZCode国内订阅", name: "ZCode国内订阅", label: "订阅" },
+    { id: "browser:z2", platformId: "zcode", edition: "zai", kind: "auth", baseName: "ZCode国际订阅", name: "ZCode国际订阅", label: "订阅" },
+    { id: "zcode-api-1", platformId: "zcode", kind: "api", baseUrl: "https://api.z.ai/api/anthropic", baseName: "ZCode国际Key", name: "ZCode国际Key", label: "API Key" },
+    { id: "codearts-cn-api", platformId: "codearts", kind: "api", baseUrl: "https://api.modelarts-maas.com/plan/v2", baseName: "码道国内Key", name: "码道国内Key", label: "API Key" },
+    { id: "codearts-intl-api", platformId: "codearts", edition: "global", kind: "api", baseUrl: "https://api-ap-southeast-1.modelarts-maas.com/v2", baseName: "码道国际Key", name: "码道国际Key", label: "API Key" },
+  ]
+  assert.deepEqual(filterAccounts(accounts, "zcode-bigmodel", "").map((a) => a.id), ["browser:z1"])
+  assert.deepEqual(filterAccounts(accounts, "zcode", "").map((a) => a.id), ["browser:z2", "zcode-api-1"])
+  assert.deepEqual(filterAccounts(accounts, "codearts", "").map((a) => a.id), ["codearts-cn-api"])
+  assert.deepEqual(filterAccounts(accounts, "codearts-global", "").map((a) => a.id), ["codearts-intl-api"])
+})

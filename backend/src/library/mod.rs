@@ -101,7 +101,9 @@ pub const LIBRARY_AGENTS: &[&str] = &["claude-code", "codex", "gemini", "opencod
 /// 参照 magpie `mcp.go::key()`。
 pub(crate) fn agent_key(agent: &str) -> Option<&'static str> {
     match agent {
-        "claude-code" | "gemini" | "qoder" | "qoder-cn" | "workbuddy" => Some("mcpServers"),
+        "claude-code" | "gemini" | "qoder" | "qoder-cn" | "workbuddy" | "qwen" | "kimi" | "pi" | "antigravity" => {
+            Some("mcpServers")
+        }
         "codex" => Some("mcp_servers"),
         "opencode" => Some("mcp"),
         "zcode" => Some("mcp.servers"),
@@ -123,6 +125,10 @@ pub fn install_note(agent: &str) -> Option<&'static str> {
     match agent {
         "workbuddy" => Some("WorkBuddy 只连接批准过的 server：装好后在 WorkBuddy 的 MCP 设置里打开一次"),
         "qoder" | "qoder-cn" => Some("写入的是 Qoder CLI 的配置（qodercli / qoderclicn）"),
+        "qwen" => Some("写入 Qwen Code 的 settings.json；在未信任的目录里 Qwen Code 会跳过全部 MCP"),
+        "kimi" => Some("新版 Kimi Code 读 ~/.kimi-code/mcp.json，旧版 kimi-cli 读 ~/.kimi/mcp.json；新建会话后生效"),
+        "pi" => Some("需要 Pi 0.99 及以上（自带 MCP）；装了 pi-mcp-adapter 等接管 /mcp 的扩展时，Pi 不再读这个文件"),
+        "antigravity" => Some("写入 ~/.gemini/config/mcp_config.json，Antigravity CLI、App 与 IDE 共用"),
         _ => None,
     }
 }
@@ -142,6 +148,12 @@ pub fn mcp_config_path(agent: &str) -> Option<std::path::PathBuf> {
         "qoder" => env_dir("QODER_CONFIG_DIR").unwrap_or_else(|| home.join(".qoder")).join("settings.json"),
         "qoder-cn" => env_dir("QODERCN_CONFIG_DIR").unwrap_or_else(|| home.join(".qoder-cn")).join("settings.json"),
         "workbuddy" => env_dir("WORKBUDDY_CONFIG_DIR").unwrap_or_else(|| home.join(".workbuddy")).join("mcp.json"),
+        // 下面四家的目录与接线共用同一个函数，避免探测、接线和 MCP 各认一个目录
+        "qwen" => crate::gateway::wiring::qwen::qwen_dir(&home).join("settings.json"),
+        "kimi" => crate::gateway::wiring::kimi::kimi_dir(&home).0.join("mcp.json"),
+        "pi" => crate::gateway::wiring::pi::pi_dir(&home).join("mcp.json"),
+        // Antigravity CLI 1.2 起读 ~/.gemini/config，不读 IDE 旧的 ~/.gemini/antigravity（magpie targets.go）
+        "antigravity" => home.join(".gemini").join("config").join("mcp_config.json"),
         _ => return None,
     })
 }
