@@ -6,6 +6,8 @@
   "scripts": {
     "dev": "pnpm --dir frontend dev",
     "build": "pnpm --dir frontend build",
+    "check:i18n": "node scripts/dev/check-i18n.mjs",
+    "check": "node scripts/dev/check-frontend-architecture.mjs && node scripts/dev/check-backend-architecture.mjs && node scripts/dev/check-i18n.mjs && pnpm --dir frontend typecheck",
     "tauri": "node scripts/dev/tauri.mjs",
     "installer-art": "node scripts/installer-art/build.mjs",
     "social-preview": "node scripts/social-preview/build.mjs",

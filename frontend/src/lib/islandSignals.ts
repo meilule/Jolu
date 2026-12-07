@@ -12,6 +12,8 @@
  * 每个信号显示 1.5 秒。免打扰或减少动效时界面只改颜色、不播动画（由调用方决定）。
  */
 
+import { i18nKey } from "../i18n/core.ts"
+
 export type SignalKind = "quota-80" | "quota-exhausted" | "rejected" | "new-session"
 
 export interface SignalInput {
@@ -40,10 +42,10 @@ export const SIGNAL_MERGE_MS = 5_000
 export const QUOTA_WARN = 80
 
 export const SIGNAL_LABEL: Record<SignalKind, string> = {
-  "quota-80": "额度已用 80%",
-  "quota-exhausted": "额度已用尽",
-  rejected: "网关被拒绝（限流或额度不足）",
-  "new-session": "新会话开始",
+  "quota-80": i18nKey("额度已用 80%"),
+  "quota-exhausted": i18nKey("额度已用尽"),
+  rejected: i18nKey("网关被拒绝（限流或额度不足）"),
+  "new-session": i18nKey("新会话开始"),
 }
 
 export const emptySignals = (): SignalState => ({ last: null, firedAt: {} })

@@ -589,16 +589,118 @@
         assert_eq!(result.files_scanned, 1);
         assert_eq!(result.records_inserted, 1);
         assert_eq!(crate::db::get_offset(&conn, &second.to_string_lossy()), 0);
-        let stored: (i64, i64, i64) = conn
-            .query_row("SELECT input_tokens, output_tokens, total_known FROM requests", [], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        let stored: (i64, i64, i64, i64, i64) = conn
+            .query_row("SELECT input_tokens, output_tokens, total_known, cache_read_known, cache_write_known FROM requests", [], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
             })
             .unwrap();
-        assert_eq!(stored, (1, 2, 0));
+        assert_eq!(stored, (1, 2, 1, 0, 0));
         let _ = std::fs::remove_file(first);
         let _ = std::fs::remove_file(second);
         drop(conn);
         let _ = std::fs::remove_file(database);
+    }
+
+    #[test]
+    fn third_party_anthropic_without_cache_fields_computes_total_and_keeps_cache_unknown() {
+        let path = temp_jsonl("thirdparty-no-cache");
+        std::fs::write(
+            &path,
+            b"{\"timestamp\":\"2026-09-16T00:00:00Z\",\"type\":\"assistant\",\"sessionId\":\"s-3p\",\"message\":{\"id\":\"m-3p\",\"model\":\"glm-5.3\",\"usage\":{\"input_tokens\":100,\"output_tokens\":50}}}\n",
+        )
+        .unwrap();
+        let mut conn = db::open(Path::new(":memory:")).unwrap();
+        let result = scan_files(&mut conn, vec![(path.clone(), "claude")]);
+        assert_eq!(result.records_inserted, 1);
+        let row: (i64, i64, i64, i64, i64, i64) = conn
+            .query_row(
+                "SELECT input_tokens, output_tokens, total_tokens, total_known, cache_read_known, cache_write_known FROM requests WHERE dedup_key = 'm-3p'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+            )
+            .unwrap();
+        assert_eq!(row, (100, 50, 150, 1, 0, 0));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn codex_event_msg_token_count_fallback_handles_deltas_duplicates_coexistence_and_archives() {
+        let dir = std::env::temp_dir().join(format!(
+            "jolu-codex-tc-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        let sessions = dir.join("sessions").join("2026").join("09").join("16");
+        let archived = dir.join("archived_sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::create_dir_all(&archived).unwrap();
+
+        // 1) 老版本仅有 event_msg (token_count)，含 info:null、重复快照与多轮递增
+        let legacy = sessions.join("rollout-legacy.jsonl");
+        std::fs::write(&legacy, concat!(
+            "{\"timestamp\":\"2026-09-16T00:00:00Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"ses-legacy\"}}\n",
+            "{\"timestamp\":\"2026-09-16T00:00:01Z\",\"type\":\"turn_context\",\"payload\":{\"model\":\"gpt-5-codex\"}}\n",
+            "{\"timestamp\":\"2026-09-16T00:00:02Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":null}}\n",
+            "{\"timestamp\":\"2026-09-16T00:00:03Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"total_token_usage\":{\"input_tokens\":100,\"cached_input_tokens\":40,\"output_tokens\":20,\"total_tokens\":120},\"last_token_usage\":{\"input_tokens\":100,\"cached_input_tokens\":40,\"output_tokens\":20,\"total_tokens\":120}}}}\n",
+            // 相同 total_token_usage 重复事件：不得重复计入
+            "{\"timestamp\":\"2026-09-16T00:00:04Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"total_token_usage\":{\"input_tokens\":100,\"cached_input_tokens\":40,\"output_tokens\":20,\"total_tokens\":120}}}}\n",
+        )).unwrap();
+
+        let mut conn = db::open(Path::new(":memory:")).unwrap();
+        let res1 = scan_files(&mut conn, vec![(legacy.clone(), "codex")]);
+        assert_eq!(res1.records_inserted, 1);
+
+        // 增量追加第二轮 cumulative +200 input, +100 cached, +30 output
+        {
+            let mut f = std::fs::OpenOptions::new().append(true).open(&legacy).unwrap();
+            writeln!(f, "{{\"timestamp\":\"2026-09-16T00:00:10Z\",\"type\":\"event_msg\",\"payload\":{{\"type\":\"token_count\",\"info\":{{\"total_token_usage\":{{\"input_tokens\":300,\"cached_input_tokens\":140,\"output_tokens\":50,\"total_tokens\":350}}}}}}}}").unwrap();
+        }
+        let res2 = scan_files(&mut conn, vec![(legacy.clone(), "codex")]);
+        assert_eq!(res2.records_inserted, 1);
+
+        let sums: (i64, i64, i64, i64) = conn
+            .query_row(
+                "SELECT SUM(input_tokens), SUM(cache_read_tokens), SUM(output_tokens), SUM(total_tokens) FROM requests WHERE session_id = 'ses-legacy'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(sums, (300, 140, 50, 350));
+
+        // 2) 文件归档移动到 archived_sessions 后，collect_codex_jsonl 能发现且去重不翻倍
+        let archived_file = archived.join("rollout-legacy.jsonl");
+        std::fs::rename(&legacy, &archived_file).unwrap();
+        let discovered = collect_codex_jsonl(&dir);
+        assert_eq!(discovered, vec![archived_file.clone()]);
+        let res_arch = scan_files(&mut conn, vec![(archived_file.clone(), "codex")]);
+        assert_eq!(res_arch.records_inserted, 0, "归档后不得重复入库");
+
+        // 3) 共存文件：同文件既有 token_usage_record 又有 token_count 时只记 token_usage_record；
+        //    即使首扫只有 token_count、后续追加了 token_usage_record，也会清掉临时 fallback 行。
+        let mixed = sessions.join("rollout-mixed.jsonl");
+        std::fs::write(&mixed, concat!(
+            "{\"timestamp\":\"2026-09-16T01:00:00Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"ses-mixed\"}}\n",
+            "{\"timestamp\":\"2026-09-16T01:00:01Z\",\"type\":\"turn_context\",\"payload\":{\"model\":\"gpt-5\"}}\n",
+            "{\"timestamp\":\"2026-09-16T01:00:02Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"total_token_usage\":{\"input_tokens\":500,\"cached_input_tokens\":0,\"output_tokens\":50,\"total_tokens\":550}}}}\n",
+        )).unwrap();
+        scan_files(&mut conn, vec![(mixed.clone(), "codex")]);
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM requests WHERE session_id='ses-mixed'", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+        {
+            let mut f = std::fs::OpenOptions::new().append(true).open(&mixed).unwrap();
+            writeln!(f, "{{\"timestamp\":\"2026-09-16T01:00:03Z\",\"type\":\"token_usage_record\",\"payload\":{{\"response_id\":\"resp_mix_1\",\"session_id\":\"ses-mixed\",\"usage\":{{\"input_tokens\":500,\"cached_input_tokens\":0,\"output_tokens\":50,\"total_tokens\":550}}}}}}").unwrap();
+            writeln!(f, "{{\"timestamp\":\"2026-09-16T01:00:04Z\",\"type\":\"event_msg\",\"payload\":{{\"type\":\"token_count\",\"info\":{{\"total_token_usage\":{{\"input_tokens\":800,\"cached_input_tokens\":0,\"output_tokens\":80,\"total_tokens\":880}}}}}}}}").unwrap();
+        }
+        scan_files(&mut conn, vec![(mixed.clone(), "codex")]);
+        let mixed_rows: Vec<(String, i64)> = conn
+            .prepare("SELECT dedup_key, input_tokens FROM requests WHERE session_id='ses-mixed'")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(mixed_rows, vec![("resp_mix_1".to_string(), 500)]);
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

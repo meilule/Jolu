@@ -1,5 +1,6 @@
 import { ContentTransition } from "@/components/ui/LoadingSurface"
 import { useEffect, useMemo, useState } from "react"
+import { i18nKey, useI18n } from "@/i18n"
 import { isTauri, type SessionItemDto } from "@/lib/api"
 import { automationApi, type RunFilterDto, type TaskAction, type TaskInputDto, type TaskItemDto } from "@/lib/automationApi"
 import { useConnections } from "@/hooks/useConnections"
@@ -31,12 +32,12 @@ export interface AutomationTarget {
 type Route = { kind: "list" } | { kind: "task"; id: number } | { kind: "run"; id: number; back: Route }
 
 const ACTION_DONE: Partial<Record<TaskAction, string>> = {
-  pause: "已暂停任务",
-  resume: "已恢复任务",
-  stop: "已发送停止请求",
-  run: "已加入执行队列",
-  retry: "已重新排队",
-  check: "已检查额度",
+  pause: i18nKey("已暂停任务"),
+  resume: i18nKey("已恢复任务"),
+  stop: i18nKey("已发送停止请求"),
+  run: i18nKey("已加入执行队列"),
+  retry: i18nKey("已重新排队"),
+  check: i18nKey("已检查额度"),
 }
 
 /**
@@ -52,6 +53,7 @@ export function AutomationView({ active, prefill, target, onTargetHandled, onOpe
   onOpenSession: (platform: string, sessionId: string) => void
   onOpenProviders: () => void
 }) {
+  const { t } = useI18n()
   const toast = useToast()
   const conn = useConnections()
   const [tab, setTab] = useState<"tasks" | "runs">("tasks")
@@ -105,16 +107,17 @@ export function AutomationView({ active, prefill, target, onTargetHandled, onOpe
   }
 
   const doAction = async (id: number, action: TaskAction) => {
+    const doneMessage = ACTION_DONE[action] ? t(ACTION_DONE[action]!) : t("已完成")
     if (!isTauri) {
-      toast.info(ACTION_DONE[action] ?? "已完成", "浏览器预览不执行实际操作")
+      toast.info(doneMessage, t("浏览器预览不执行实际操作"))
       return
     }
     try {
       await automationApi.action(id, action)
-      if (ACTION_DONE[action]) toast.success(ACTION_DONE[action]!)
+      if (ACTION_DONE[action]) toast.success(doneMessage)
       refreshAll()
     } catch (reason) {
-      toast.danger("操作失败", reason instanceof Error ? reason.message : String(reason))
+      toast.danger(t("操作失败"), reason instanceof Error ? reason.message : String(reason))
     }
   }
 
@@ -128,14 +131,17 @@ export function AutomationView({ active, prefill, target, onTargetHandled, onOpe
   const onSaved = (_id: number, launch: TaskInputDto["launch"]) => {
     const editing = dialog?.mode === "edit"
     setDialog(null)
-    toast.success(editing ? "已保存修改" : launch === "quota" ? "已创建任务，等待额度恢复" : launch === "schedule" ? "已创建定时任务" : "已创建任务，加入执行队列", editing ? "编辑仅影响后续执行" : undefined)
+    toast.success(
+      editing ? t("已保存修改") : launch === "quota" ? t("已创建任务，等待额度恢复") : launch === "schedule" ? t("已创建定时任务") : t("已创建任务，加入执行队列"),
+      editing ? t("编辑仅影响后续执行") : undefined,
+    )
     refreshAll()
   }
 
   let body: React.ReactNode
   if (route.kind === "task") {
     body = task.error && !task.data ? <ErrorNotice error={task.error} stale={false} onRetry={task.refresh} />
-      : !task.data ? <LoadingCard title="正在读取任务" layout="cards" />
+      : !task.data ? <LoadingCard title={t("正在读取任务")} layout="cards" />
       : (
         <TaskDetail
           detail={task.data}
@@ -154,7 +160,7 @@ export function AutomationView({ active, prefill, target, onTargetHandled, onOpe
   } else if (route.kind === "run") {
     const back = route.back
     body = run.error && !run.data ? <ErrorNotice error={run.error} stale={false} onRetry={run.refresh} />
-      : !run.data ? <LoadingCard title="正在读取运行记录" />
+      : !run.data ? <LoadingCard title={t("正在读取运行记录")} />
       : (
         <RunDetail
           detail={run.data}
@@ -188,8 +194,10 @@ export function AutomationView({ active, prefill, target, onTargetHandled, onOpe
                 onCancel={setCancelling}
                 onDelete={setDeleting}
               />
-            ) : !overview.error && <LoadingCard title="正在读取任务" layout="tasks" />}
-            <p className="text-[11px] text-jn-text-3">{isTauri ? "" : "示例数据 · "}后台关闭或电脑休眠时暂停调度，重新打开后会继续检查。</p>
+            ) : !overview.error && <LoadingCard title={t("正在读取任务")} layout="tasks" />}
+            <p className="text-[11px] text-jn-text-3">
+              {isTauri ? t("后台关闭或电脑休眠时暂停调度，重新打开后会继续检查。") : t("示例数据 · 后台关闭或电脑休眠时暂停调度，重新打开后会继续检查。")}
+            </p>
           </>
         ) : (
           <>
@@ -207,7 +215,7 @@ export function AutomationView({ active, prefill, target, onTargetHandled, onOpe
                 onRefresh={runs.refresh}
                 onOpen={(id) => setRoute({ kind: "run", id, back: { kind: "list" } })}
               />
-            ) : !runs.error && <LoadingCard title="正在读取运行记录" />}
+            ) : !runs.error && <LoadingCard title={t("正在读取运行记录")} />}
           </>
         )}
       </>
@@ -221,15 +229,15 @@ export function AutomationView({ active, prefill, target, onTargetHandled, onOpe
           value={tab}
           onChange={(next) => { setTab(next); setRoute({ kind: "list" }) }}
           items={[
-            { key: "tasks", label: "任务", icon: "listChecks" },
-            { key: "runs", label: "运行记录", icon: "clock" },
+            { key: "tasks", label: t("任务"), icon: "listChecks" },
+            { key: "runs", label: t("运行记录"), icon: "clock" },
           ]}
         />
       </PageTabs>
       {route.kind === "list" && (
         <PageActions>
           <Button kind="primary" size="sm" icon="add" onClick={() => setDialog({ mode: "create", nonce: Date.now() })}>
-            新建任务
+            {t("新建任务")}
           </Button>
         </PageActions>
       )}
@@ -253,7 +261,7 @@ export function AutomationView({ active, prefill, target, onTargetHandled, onOpe
           onClose={() => setCancelling(null)}
           onConfirm={async () => {
             if (isTauri) await automationApi.action(cancelling.id, "cancel")
-            toast.success("已取消任务", "保留运行记录和已经完成的文件修改")
+            toast.success(t("已取消任务"), t("保留运行记录和已经完成的文件修改"))
             refreshAll()
           }}
         />
@@ -264,7 +272,7 @@ export function AutomationView({ active, prefill, target, onTargetHandled, onOpe
           onClose={() => setDeleting(null)}
           onConfirm={async () => {
             if (!isTauri) {
-              toast.info("已删除任务", "浏览器预览不执行实际操作")
+              toast.info(t("已删除任务"), t("浏览器预览不执行实际操作"))
               return
             }
             // 失败时抛出，由弹窗显示原因；成功后关闭弹窗和任务详情并刷新列表（画板 68 第 10 格），不另弹提示

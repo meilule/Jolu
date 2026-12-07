@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { api, compactTokens, isTauri, listenLiveUsage, type AttributionDto, type LiveUsageDto } from "@/lib/api"
-import { useRef } from "react"
+import { useI18n } from "@/i18n"
 import { LiveTokenCounter } from "@/lib/liveTokenCounter"
 import { LiveCounts } from "@/lib/liveCounts"
 import type { DeltaPhase } from "@/components/island/TokenDelta"
@@ -66,6 +66,7 @@ const LIFECYCLE_PLATFORMS = new Set(["codex", "claude", "antigravity", "kimi", "
 /** 快照与最近活跃混合状态平台：保留最近窗口内的 running / done / failed */
 const TYPED_STATE_PLATFORMS = new Set(["zcode", "qwen", "gemini"])
 export function useLiveUsage(platform: string, enabled = true, dnd = false, paused = false): LiveUsage {
+  const { t } = useI18n()
   const [counts] = useState(() => new LiveCounts())
   const [deltaPositive, setDeltaPositive] = useState(false)
   const [phase, setPhase] = useState<DeltaPhase>("idle")
@@ -284,14 +285,15 @@ export function useLiveUsage(platform: string, enabled = true, dnd = false, paus
       const running = sessions.filter((session) => session.state === "running").length
       const failed = sessions.filter((session) => session.state === "failed").length
       if (TYPED_STATE_PLATFORMS.has(platform) && running === 0 && failed === 0) {
-        return `${sessions.length} 个最近活跃会话`
+        return sessions.length === 1 ? t("1 个最近活跃会话") : t("{count} 个最近活跃会话", { count: sessions.length })
       }
       if (!LIFECYCLE_PLATFORMS.has(platform) && !TYPED_STATE_PLATFORMS.has(platform)) {
-        return `${sessions.length} 个最近活跃会话`
+        return sessions.length === 1 ? t("1 个最近活跃会话") : t("{count} 个最近活跃会话", { count: sessions.length })
       }
       if (running === 0 && failed === 0) return null
-      if (running === 0) return `${failed} 个会话失败`
-      return failed > 0 ? `${running} 个会话运行中 · ${failed} 个失败` : `${running} 个会话运行中`
+      if (running === 0) return failed === 1 ? t("1 个会话失败") : t("{count} 个会话失败", { count: failed })
+      const runText = running === 1 ? t("1 个会话运行中") : t("{count} 个会话运行中", { count: running })
+      return failed > 0 ? t("{runText} · {failed} 个失败", { runText, failed }) : runText
     })(),
     activityKind: (LIFECYCLE_PLATFORMS.has(platform)
       || (TYPED_STATE_PLATFORMS.has(platform) && sessions.some((session) => session.state === "running")))

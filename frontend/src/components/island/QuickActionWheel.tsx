@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react"
+import { useI18n } from "@/i18n"
 import { Icon } from "@/icons"
 import type { QuickActionDockLayout, QuickActionId } from "@/lib/islandQuickActions"
 import { cn } from "@/lib/utils"
@@ -26,6 +27,7 @@ export function QuickActionWheel({
   onSelect: (id: QuickActionId) => void
   onCancel: () => void
 }) {
+  const { t } = useI18n()
   useEffect(() => {
     if (!open) return
     const onKey = (event: KeyboardEvent) => {
@@ -66,10 +68,10 @@ export function QuickActionWheel({
           : { x: "0px", y: "-8px" }
 
   const hintText = activeSlot
-    ? `${holding ? "松手执行" : "点击执行"} · ${activeSlot.item.label}`
+    ? (holding ? t("松手执行 · {label}", { label: activeSlot.item.label }) : t("点击执行 · {label}", { label: activeSlot.item.label }))
     : holding
-      ? "滑向动作松手执行 · 拖离取消"
-      : "点选快捷动作 · Esc 或点空白关闭"
+      ? t("滑向动作松手执行 · 拖离取消")
+      : t("点选快捷动作 · Esc 或点空白关闭")
 
   return (
     <>
@@ -87,7 +89,7 @@ export function QuickActionWheel({
 
       <div
         role="menu"
-        aria-label="快捷动作"
+        aria-label={t("快捷动作")}
         data-quick-wheel
         data-orientation={layout.orientation}
         data-side={layout.side}

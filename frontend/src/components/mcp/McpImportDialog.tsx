@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react"
+import { useI18n } from "@/i18n"
 import { mcpApi, type McpImportCandidateDto, type McpImportPreviewDto } from "@/lib/mcpApi"
 import { mcpAgentLabel, projectShortName, suggestEnvVarName } from "@/lib/mcpManager"
 import { useToast } from "@/components/ui/Toast"
@@ -24,6 +25,7 @@ export function McpImportDialog({
   onClose: () => void
   onImported: () => void
 }) {
+  const { t } = useI18n()
   const toast = useToast()
   const [preview, setPreview] = useState<McpImportPreviewDto | null>(null)
   const [loading, setLoading] = useState(false)
@@ -97,18 +99,21 @@ export function McpImportDialog({
       const outcome = await mcpApi.importApply(choices)
       if (outcome.imported.length > 0) {
         toast.success(
-          `已导入 ${outcome.imported.length} 项 MCP`,
+          t("已导入 {count} 项 MCP", { count: outcome.imported.length }),
           outcome.skipped.length > 0
-            ? `${outcome.skipped.length} 项未导入：${outcome.skipped.map(([n, r]) => `${n}（${r}）`).join("；")}`
-            : "仅收录到库，原配置文件未改动",
+            ? t("{count} 项未导入：{details}", {
+                count: outcome.skipped.length,
+                details: outcome.skipped.map(([n, r]) => t("{name}（{reason}）", { name: n, reason: r })).join(t("；")),
+              })
+            : t("仅收录到库，原配置文件未改动"),
         )
         onImported()
         onClose()
       } else if (outcome.skipped.length > 0) {
-        toast.warn("未能导入所选条目", outcome.skipped.map(([n, r]) => `${n}：${r}`).join("；"))
+        toast.warn(t("未能导入所选条目"), outcome.skipped.map(([n, r]) => t("{name}：{reason}", { name: n, reason: r })).join(t("；")))
       }
     } catch (err) {
-      toast.danger("导入失败", err instanceof Error ? err.message : String(err))
+      toast.danger(t("导入失败"), err instanceof Error ? err.message : String(err))
     } finally {
       setImporting(false)
     }
@@ -118,21 +123,21 @@ export function McpImportDialog({
     <Dialog
       open={open}
       onOpenChange={(next) => { if (!next) onClose() }}
-      title="从本机导入 MCP"
+      title={t("从本机导入 MCP")}
       description={
         preview
-          ? `扫描了 ${preview.scanned_agents} 个 Agent，发现 ${candidates.length} 项外部配置 · 仅收录到库，不修改原文件`
-          : "正在扫描已验证 Agent 的 MCP 配置文件…"
+          ? t("扫描了 {agents} 个 Agent，发现 {count} 项外部配置 · 仅收录到库，不修改原文件", { agents: preview.scanned_agents, count: candidates.length })
+          : t("正在扫描已验证 Agent 的 MCP 配置文件…")
       }
       width="md"
       placement="top"
       actions={
         <div className="flex w-full items-center justify-between gap-3">
           <span className="text-xs font-medium text-jn-text-3">
-            已选 {selectedCount} 项{skippedCount > 0 ? ` · 跳过 ${skippedCount} 项` : ""}
+            {skippedCount > 0 ? t("已选 {selected} 项 · 跳过 {skipped} 项", { selected: selectedCount, skipped: skippedCount }) : t("已选 {selected} 项", { selected: selectedCount })}
           </span>
           <div className="flex items-center gap-2">
-            <Button kind="ghost" size="md" onClick={onClose}>取消</Button>
+            <Button kind="ghost" size="md" onClick={onClose}>{t("取消")}</Button>
             <Button
               kind="primary"
               size="md"
@@ -141,7 +146,7 @@ export function McpImportDialog({
               disabled={selectedCount === 0 || importing}
               onClick={() => void handleImport()}
             >
-              导入 {selectedCount} 项
+              {t("导入 {count} 项", { count: selectedCount })}
             </Button>
           </div>
         </div>
@@ -150,17 +155,17 @@ export function McpImportDialog({
       <div className="flex flex-col gap-2.5">
         {error && (
           <div role="alert" className="rounded-[14px] bg-jn-danger-soft px-3.5 py-2.5 text-xs text-jn-danger">
-            扫描失败：{error}
+            {t("扫描失败：{error}", { error })}
           </div>
         )}
 
         {loading ? (
           <div className="rounded-[16px] bg-jn-well px-4 py-8 text-center text-xs text-jn-text-3">
-            正在读取各工具全局 MCP 配置…
+            {t("正在读取各工具全局 MCP 配置…")}
           </div>
         ) : candidates.length === 0 ? (
           <div className="rounded-[16px] bg-jn-well px-4 py-8 text-center text-xs text-jn-text-3">
-            没有发现新的外部 MCP 条目（或均已由 Jolu 管理）。
+            {t("没有发现新的外部 MCP 条目（或均已由 Jolu 管理）。")}
           </div>
         ) : (
           <div className="jn-scroll flex max-h-[380px] min-h-[200px] flex-col gap-2.5 overflow-y-auto pr-0.5 [scrollbar-gutter:stable]">
@@ -177,13 +182,13 @@ export function McpImportDialog({
 
         {!!preview?.failures.length && (
           <p className="text-[11px] text-jn-warning">
-            有 {preview.failures.length} 个工具的配置文件未能解析：{preview.failures.map(([a]) => mcpAgentLabel(a)).join("、")}
+            {t("有 {count} 个工具的配置文件未能解析：{agents}", { count: preview.failures.length, agents: preview.failures.map(([a]) => mcpAgentLabel(a)).join(t("、")) })}
           </p>
         )}
 
         <div className="flex items-center gap-1.5 px-1 pt-1 text-[11.5px] text-jn-text-3">
           <Icon name="info" size="xs" className="shrink-0" />
-          <span>导入后暂不接管原配置，需在列表中勾选下发目标后才同步。</span>
+          <span>{t("导入后暂不接管原配置，需在列表中勾选下发目标后才同步。")}</span>
         </div>
       </div>
     </Dialog>
@@ -199,21 +204,22 @@ function CandidateRow({
   selection: CandidateSelection
   onChange: (patch: Partial<CandidateSelection>) => void
 }) {
+  const { t } = useI18n()
   const hasPlaintext = candidate.plaintext_env_keys.length > 0 || candidate.plaintext_header_keys.length > 0
   const isConflict = candidate.status === "conflict"
   const needsAttention = isConflict || hasPlaintext
   const alreadySame = candidate.status === "exists_same"
 
-  const sourceNames = candidate.sources.map((s) => mcpAgentLabel(s.agent)).join("、")
-  const transportText = candidate.transport === "stdio" ? "本地命令 stdio" : `远程 ${candidate.transport.toUpperCase()}`
+  const sourceNames = candidate.sources.map((s) => mcpAgentLabel(s.agent)).join(t("、"))
+  const transportText = candidate.transport === "stdio" ? t("本地命令 stdio") : t("远程 {transport}", { transport: candidate.transport.toUpperCase() })
 
   const badge = candidate.status === "new"
-    ? { tone: "success" as const, label: "新增" }
+    ? { tone: "success" as const, label: t("新增") }
     : candidate.status === "merged"
-      ? { tone: "info" as const, label: `合并 ${candidate.sources.length} 处` }
+      ? { tone: "info" as const, label: t("合并 {count} 处", { count: candidate.sources.length }) }
       : alreadySame
-        ? { tone: "muted" as const, label: "已在库中" }
-        : { tone: "warning" as const, label: "需手动处理" }
+        ? { tone: "muted" as const, label: t("已在库中") }
+        : { tone: "warning" as const, label: t("需手动处理") }
 
   const canCheck = !alreadySame && (!hasPlaintext || selection.convertSecrets || !selection.checked)
 
@@ -224,7 +230,7 @@ function CandidateRow({
           <Checkbox
             checked={selection.checked}
             disabled={alreadySame}
-            label={`选择导入 ${candidate.name}`}
+            label={t("选择导入 {name}", { name: candidate.name })}
             onChange={(checked) => {
               if (!canCheck && checked) return
               onChange({ checked, convertSecrets: checked && hasPlaintext ? true : selection.convertSecrets })
@@ -235,16 +241,16 @@ function CandidateRow({
               <span className="truncate text-[13.5px] font-semibold text-jn-text">{candidate.name}</span>
               {candidate.scope === "project" && candidate.project_dir && (
                 <span className="shrink-0 rounded-full bg-jn-info-soft px-2 py-0.5 text-[10px] font-semibold text-jn-info">
-                  项目 · {projectShortName(candidate.project_dir)}
+                  {t("项目 · {name}", { name: projectShortName(candidate.project_dir) })}
                 </span>
               )}
             </div>
             <span className={needsAttention ? "truncate text-[11.5px] text-jn-warning" : "truncate text-[11.5px] text-jn-text-3"}>
               {needsAttention
-                ? candidate.conflict_reason ?? "存在冲突或明文密钥，已默认跳过"
+                ? candidate.conflict_reason ?? t("存在冲突或明文密钥，已默认跳过")
                 : candidate.status === "merged"
-                  ? `来自 ${sourceNames} · 配置一致已自动合并`
-                  : `来自 ${sourceNames} · ${transportText}`}
+                  ? t("来自 {sources} · 配置一致已自动合并", { sources: sourceNames })
+                  : t("来自 {sources} · {transport}", { sources: sourceNames, transport: transportText })}
             </span>
           </div>
         </div>
@@ -255,7 +261,7 @@ function CandidateRow({
         <div className="flex flex-col gap-2 border-t border-jn-line/70 pt-2.5 pl-8">
           {isConflict && (
             <div className="flex items-center gap-2">
-              <span className="shrink-0 text-[11px] text-jn-text-2">导入后改名</span>
+              <span className="shrink-0 text-[11px] text-jn-text-2">{t("导入后改名")}</span>
               <Input
                 size="md"
                 value={selection.targetName}
@@ -271,7 +277,9 @@ function CandidateRow({
                 onChange={(v) => onChange({ convertSecrets: v, checked: v ? true : selection.checked })}
               />
               <span>
-                将明文键（{[...candidate.plaintext_env_keys, ...candidate.plaintext_header_keys].map(suggestEnvVarName).join("、")}）替换为环境变量引用后导入
+                {t("将明文键（{vars}）替换为环境变量引用后导入", {
+                  vars: [...candidate.plaintext_env_keys, ...candidate.plaintext_header_keys].map(suggestEnvVarName).join(t("、")),
+                })}
               </span>
             </label>
           )}

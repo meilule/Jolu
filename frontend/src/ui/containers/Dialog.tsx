@@ -21,6 +21,7 @@
 import type { ReactNode, Ref } from "react"
 import * as DialogPrimitive from "@radix-ui/react-dialog"
 import { cn } from "@/lib/utils"
+import { useI18n } from "@/i18n"
 import { DialogBackdrop, DialogPanel, Presence } from "@/motion"
 import { IconButton } from "@/ui/actions/IconButton"
 import { Button, type ButtonKind } from "@/ui/actions/Button"
@@ -85,6 +86,7 @@ export function Dialog({
   closable = true,
   preventClose = false,
 }: DialogProps) {
+  const { t } = useI18n()
   const resolvedPlacement = placement ?? (width === "lg" || width === "xl" ? "top" : "center")
   return (
     <DialogPrimitive.Root open={open} onOpenChange={(next) => { if (!next && preventClose) return; onOpenChange(next) }}>
@@ -135,7 +137,7 @@ export function Dialog({
                     </div>
                     {closable && (
                       <DialogPrimitive.Close asChild>
-                        <IconButton icon="close" label="关闭" size="sm" disabled={preventClose} />
+                        <IconButton icon="close" label={t("关闭")} size="sm" disabled={preventClose} />
                       </DialogPrimitive.Close>
                     )}
                   </div>
@@ -177,8 +179,8 @@ export function ConfirmDialog({
   onOpenChange,
   title,
   description,
-  confirmText = "确认",
-  cancelText = "取消",
+  confirmText,
+  cancelText,
   onConfirm,
   /** 主按钮语气。删除类用 danger，普通确认用 primary */
   kind = "danger",
@@ -196,6 +198,7 @@ export function ConfirmDialog({
   loading?: boolean
   children?: ReactNode
 }) {
+  const { t } = useI18n()
   return (
     <Dialog
       open={open}
@@ -207,10 +210,10 @@ export function ConfirmDialog({
       actions={
         <>
           <Button kind="ghost" disabled={loading} onClick={() => onOpenChange(false)}>
-            {cancelText}
+            {cancelText ?? t("取消")}
           </Button>
           <Button kind={kind} onClick={onConfirm} loading={loading} disabled={loading}>
-            {confirmText}
+            {confirmText ?? t("确认")}
           </Button>
         </>
       }

@@ -1,4 +1,5 @@
 import { useRef, type KeyboardEvent } from "react"
+import { useI18n } from "@/i18n"
 import { cn } from "@/lib/utils"
 import { listTime, sessionKey, sessionTitle, statusLabel, visibleRows, type ProjectGroup } from "@/lib/sessionThreads"
 import { PlatformLogo } from "@/components/brand/PlatformLogo"
@@ -22,6 +23,7 @@ export function SessionTree({ groups, expanded, selected, searching, total, onTo
   onSelect: (key: string) => void
   onClear: () => void
 }) {
+  const { t } = useI18n()
   const listRef = useRef<HTMLDivElement>(null)
   const rows = visibleRows(groups, expanded)
   const shown = rows.filter((r) => r.kind === "session").length
@@ -57,10 +59,10 @@ export function SessionTree({ groups, expanded, selected, searching, total, onTo
   return (
     <Card className="flex h-full w-[320px] shrink-0 flex-col gap-1.5 p-3">
       <div className="flex items-center justify-between px-1 pb-1">
-        <h3 className="text-sm font-semibold text-jn-text">{searching ? "匹配的项目与会话" : "项目与会话"}</h3>
-        <span className="tnum text-[11px] text-jn-text-3">{groups.length} 项目 · {total} 条</span>
+        <h3 className="text-sm font-semibold text-jn-text">{searching ? t("匹配的项目与会话") : t("项目与会话")}</h3>
+        <span className="tnum text-[11px] text-jn-text-3">{t("{projects} 项目 · {total} 条", { projects: groups.length, total })}</span>
       </div>
-      <div ref={listRef} role="tree" aria-label="项目与会话" onKeyDown={onKeyDown} className="-mx-1 flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-1">
+      <div ref={listRef} role="tree" aria-label={t("项目与会话")} onKeyDown={onKeyDown} className="-mx-1 flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-1">
         {groups.map((g) => {
           const open = expanded.has(g.key)
           return (
@@ -116,11 +118,11 @@ export function SessionTree({ groups, expanded, selected, searching, total, onTo
       </div>
       {searching ? (
         <div className="flex flex-col items-start gap-2 pt-1">
-          <span className="text-[11px] text-jn-text-3">仅显示匹配会话，自动展开对应项目。</span>
-          <Button kind="ghost" size="sm" icon="retry" onClick={onClear}>清除搜索与筛选</Button>
+          <span className="text-[11px] text-jn-text-3">{t("仅显示匹配会话，自动展开对应项目。")}</span>
+          <Button kind="ghost" size="sm" icon="retry" onClick={onClear}>{t("清除搜索与筛选")}</Button>
         </div>
       ) : (
-        <span className="px-1 pt-1 text-[10.5px] text-jn-text-3">已展开 {shown} 条会话 · 点击项目展开更多</span>
+        <span className="px-1 pt-1 text-[10.5px] text-jn-text-3">{t("已展开 {shown} 条会话 · 点击项目展开更多", { shown })}</span>
       )}
     </Card>
   )

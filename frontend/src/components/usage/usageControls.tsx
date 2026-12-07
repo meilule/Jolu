@@ -1,3 +1,4 @@
+import { t, useI18n } from "@/i18n"
 import { LoadingSurface, type SkeletonLayout } from "@/components/ui/LoadingSurface"
 import * as Menu from "@radix-ui/react-dropdown-menu"
 import { forwardRef, type ReactNode } from "react"
@@ -75,11 +76,13 @@ export function ToolButton({ icon, children, bordered, busy, className, ...props
 }
 
 export function RefreshButton({ loading, onClick }: { loading: boolean; onClick: () => void }) {
-  return <ToolButton bordered icon={<RefreshCw />} busy={loading} disabled={loading} onClick={onClick}>刷新</ToolButton>
+  const { t } = useI18n()
+  return <ToolButton bordered icon={<RefreshCw />} busy={loading} disabled={loading} onClick={onClick}>{t("刷新")}</ToolButton>
 }
 
 export function ResetButton({ onClick, disabled }: { onClick: () => void; disabled?: boolean }) {
-  return <ToolButton icon={<RotateCcw />} onClick={onClick} disabled={disabled}>重置</ToolButton>
+  const { t } = useI18n()
+  return <ToolButton icon={<RotateCcw />} onClick={onClick} disabled={disabled}>{t("重置")}</ToolButton>
 }
 
 const MENU_CLASS = "jn-popover z-[140] min-w-[var(--radix-dropdown-menu-trigger-width)] max-w-[320px] overflow-y-auto overscroll-contain rounded-[14px] border border-jn-line bg-jn-surface p-1.5 shadow-jn-surface"
@@ -147,12 +150,12 @@ export function providerOptions(counts?: ReadonlyMap<string, number>, totalCount
     base.sort((a, b) => (b.count > 0 ? 1 : 0) - (a.count > 0 ? 1 : 0) || b.count - a.count || a.index - b.index)
   }
   return [
-    { value: ALL, label: "全部供应商", meta: totalCount && totalCount > 0 ? `${totalCount} 次` : undefined },
+    { value: ALL, label: t("全部供应商"), meta: totalCount && totalCount > 0 ? t("{count} 次", { count: totalCount }) : undefined },
     ...base.map((option) => ({
       value: option.value,
       label: option.label,
       icon: <PlatformLogo platform={option.value as PlatformId} size={15} />,
-      meta: option.count > 0 ? `${option.count} 次` : undefined,
+      meta: option.count > 0 ? t("{count} 次", { count: option.count }) : undefined,
     })),
   ]
 }
@@ -163,6 +166,7 @@ export function AccountFilter({ accounts, value, onChange }: {
   value: readonly string[]
   onChange: (next: string[]) => void
 }) {
+  const { t } = useI18n()
   const glide = useGlidePill()
   const toggle = (id: string) => onChange(value.includes(id) ? value.filter((v) => v !== id) : [...value, id])
   const row = (id: string, label: string, checked: boolean, onSelect: () => void) => (
@@ -182,13 +186,13 @@ export function AccountFilter({ accounts, value, onChange }: {
   return (
     <Menu.Root modal={false}>
       <Menu.Trigger asChild>
-        <FilterTrigger aria-label="账号筛选">{accountsTriggerLabel(value, accounts)}</FilterTrigger>
+        <FilterTrigger aria-label={t("账号筛选")}>{accountsTriggerLabel(value, accounts)}</FilterTrigger>
       </Menu.Trigger>
       <Menu.Portal>
         <Menu.Content ref={glide} align="start" sideOffset={6} collisionPadding={12} className={cn(MENU_CLASS, "w-[260px]")} style={{ maxHeight: "min(360px, var(--radix-dropdown-menu-content-available-height))" }}>
-          {row("all", "全部账号", value.length === 0, () => onChange([]))}
+          {row("all", t("全部账号"), value.length === 0, () => onChange([]))}
           {accounts.map((account) => row(account.id, accountLabel(account), value.includes(account.id), () => toggle(account.id)))}
-          {row(UNATTRIBUTED_ACCOUNT, "未归属账号", value.includes(UNATTRIBUTED_ACCOUNT), () => toggle(UNATTRIBUTED_ACCOUNT))}
+          {row(UNATTRIBUTED_ACCOUNT, t("未归属账号"), value.includes(UNATTRIBUTED_ACCOUNT), () => toggle(UNATTRIBUTED_ACCOUNT))}
         </Menu.Content>
       </Menu.Portal>
     </Menu.Root>
@@ -199,28 +203,31 @@ export function AccountFilter({ accounts, value, onChange }: {
 // 放在组件目录里无法按项目规范配 .test.mjs；调用方一律从 lib 直接导入。
 
 /** 首次加载骨架（画板 38「正在读取本地用量」） */
-export function LoadingCard({ title = "正在读取本地用量", layout = "table" }: { title?: string; layout?: SkeletonLayout }) {
-  return <LoadingSurface label={title} layout={layout} />
+export function LoadingCard({ title, layout = "table" }: { title?: string; layout?: SkeletonLayout }) {
+  const { t } = useI18n()
+  return <LoadingSurface label={title ?? t("正在读取本地用量")} layout={layout} />
 }
 
 /** 筛选无结果（画板 38）；没有可清除的筛选时不显示按钮 */
 export function EmptyCard({ onClear }: { onClear?: () => void }) {
+  const { t } = useI18n()
   return (
     <Card className="flex flex-col items-start gap-3 p-4">
       <ChartNoAxesCombined aria-hidden className="size-[26px] text-jn-text-3" />
-      <span className="text-base font-semibold text-jn-text">这个范围内暂无用量</span>
-      <span className="text-xs text-jn-text-3">尝试扩大日期范围，或清除账号筛选。</span>
-      {onClear && <ToolButton icon={<RotateCcw />} onClick={onClear}>清除筛选</ToolButton>}
+      <span className="text-base font-semibold text-jn-text">{t("这个范围内暂无用量")}</span>
+      <span className="text-xs text-jn-text-3">{t("尝试扩大日期范围，或清除账号筛选。")}</span>
+      {onClear && <ToolButton icon={<RotateCcw />} onClick={onClear}>{t("清除筛选")}</ToolButton>}
     </Card>
   )
 }
 
 /** 读取失败：没有上次数据时整块显示；有上次数据时只在顶部提示并保留数据 */
 export function ErrorNotice({ error, onRetry, stale }: { error: string; onRetry: () => void; stale: boolean }) {
+  const { t } = useI18n()
   return (
     <div role="alert" className="flex items-center justify-between gap-3 rounded-[10px] bg-jn-danger-soft px-4 py-2.5 text-xs text-jn-danger">
-      <span className="min-w-0 truncate">{stale ? `刷新失败，暂时显示上次数据：${error}` : `本地用量读取失败：${error}`}</span>
-      <JoluButton size="sm" variant="danger-soft" onClick={onRetry}>重试</JoluButton>
+      <span className="min-w-0 truncate">{stale ? t("刷新失败，暂时显示上次数据：{error}", { error }) : t("本地用量读取失败：{error}", { error })}</span>
+      <JoluButton size="sm" variant="danger-soft" onClick={onRetry}>{t("重试")}</JoluButton>
     </div>
   )
 }

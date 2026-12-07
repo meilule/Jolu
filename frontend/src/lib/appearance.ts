@@ -1,3 +1,5 @@
+import { i18nKey, t } from "../i18n/core.ts"
+
 /**
  * 主窗口外观偏好（画板 88，D-21 / D-22 / D-23）：界面缩放、列表密度、减少动效。
  *
@@ -9,7 +11,7 @@ export const ZOOM_STEPS = [80, 90, 100, 110, 125, 150] as const
 export type ZoomStep = (typeof ZOOM_STEPS)[number]
 export type Density = "comfortable" | "compact"
 
-export const DENSITY_LABEL: Record<Density, string> = { comfortable: "舒适", compact: "紧凑" }
+export const DENSITY_LABEL: Record<Density, string> = { comfortable: i18nKey("舒适"), compact: i18nKey("紧凑") }
 export const DENSITY_CLASS = "density-compact"
 export const REDUCE_MOTION_CLASS = "reduce-motion"
 const ISLAND_WINDOW_CLASS = "island-window"
@@ -46,10 +48,10 @@ export function shouldReduceMotion(systemReduce: boolean, root: HTMLElement | Cl
  * 待确认：画板 88 未画此状态。
  */
 export function reduceMotionHint(systemReduce: boolean): string | null {
-  return systemReduce ? "系统已开启减少动画，主窗口会同时生效。" : null
+  return systemReduce ? t("系统已开启减少动画，主窗口会同时生效。") : null
 }
 
 /** 设置页预览区右侧的说明，如「100% · 舒适」 */
 export function appearancePreview(zoom: number, density: Density): string {
-  return `${zoom}% · ${DENSITY_LABEL[density]}`
+  return `${zoom}% · ${t(DENSITY_LABEL[density])}`
 }

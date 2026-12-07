@@ -1,5 +1,6 @@
 import type { GatewaySessionDto, LiveRequestDto, SessionTokensDto } from "./gatewayApi"
 import type { RouteEndEvent, RouteStartEvent } from "./gatewayActivity"
+import { i18nKey, intlLocale, t } from "../i18n/core.ts"
 
 /**
  * 统一网关「模型来源 → 最近会话」的纯逻辑（统一网关开发说明 §3.2–3.4；测试见 `gatewaySessions.test.mjs`）。
@@ -290,14 +291,14 @@ export const sourceTone = (index: number): SourceTone => SOURCE_TONES[((index % 
 
 /** 来源卡上的凭据类型 */
 export function credentialLabel(kind: string | null | undefined, platformId: string): string {
-  if (kind === "auth") return "官方订阅"
-  return platformId === "custom" ? "第三方 API Key" : "官方 API Key"
+  if (kind === "auth") return t("官方订阅")
+  return platformId === "custom" ? t("第三方 API Key") : t("官方 API Key")
 }
 
 /** 路由流水「路由到」后的类型标签 */
 export function routeTypeTag(kind: string | null | undefined, platformId: string): string {
-  if (kind === "auth") return "订阅"
-  return platformId === "custom" ? "第三方" : "官方 Key"
+  if (kind === "auth") return t("订阅")
+  return platformId === "custom" ? t("第三方") : t("官方 Key")
 }
 
 /* ───────────────────────── 显示文案 ───────────────────────── */
@@ -305,12 +306,15 @@ export function routeTypeTag(kind: string | null | undefined, platformId: string
 const TOOL_LABELS: Readonly<Record<string, string>> = {
   claude: "Claude Code", codex: "Codex", gemini: "Gemini CLI", opencode: "OpenCode", zcode: "ZCode",
   qoder: "Qoder", "qoder-cn": "Qoder CN", trae: "Trae", workbuddy: "WorkBuddy", grok: "Grok",
-  qwen: "Qwen Code", pencil: "Pencil", antigravity: "Antigravity", gateway: "模型路由",
+  qwen: "Qwen Code", pencil: "Pencil", antigravity: "Antigravity", gateway: i18nKey("模型路由"),
   // 这三家的会话来自本地会话文件（kimi_sessions / pi_sessions / dsh），也可经网关路由
   kimi: "Kimi CLI", pi: "Pi", dsh: "DeepSeek Harness",
 }
 
-export const toolLabel = (platform: string) => TOOL_LABELS[platform] ?? platform
+export const toolLabel = (platform: string) => {
+  const label = TOOL_LABELS[platform]
+  return label ? t(label) : platform
+}
 
 /** 项目名取 cwd 最后一段；没有 cwd 时为 null（界面显示「未识别项目」） */
 export function projectName(cwd: string | null): string | null {
@@ -322,28 +326,28 @@ export function projectName(cwd: string | null): string | null {
 /** 会话标题：没有标题时用原始会话 ID 前 8 位（去掉 `opencode:` 这类统计前缀），不编造标题 */
 export function sessionTitle(session: Pick<GatewaySessionDto, "title" | "session_id">): string {
   const raw = session.session_id.split(":").pop() || session.session_id
-  return session.title?.trim() || `会话 ${raw.slice(0, 8)}`
+  return session.title?.trim() || t("会话 {id}", { id: raw.slice(0, 8) })
 }
 
 export function relativeTime(ts: number, now: number): string {
   if (!ts) return "—"
   const diff = Math.max(0, now - ts)
-  if (diff < 60_000) return "刚刚"
-  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`
-  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`
-  if (diff < 7 * 86_400_000) return `${Math.floor(diff / 86_400_000)} 天前`
+  if (diff < 60_000) return t("刚刚")
+  if (diff < 3_600_000) return t("{n} 分钟前", { n: Math.floor(diff / 60_000) })
+  if (diff < 86_400_000) return t("{n} 小时前", { n: Math.floor(diff / 3_600_000) })
+  if (diff < 7 * 86_400_000) return t("{n} 天前", { n: Math.floor(diff / 86_400_000) })
   const d = new Date(ts)
-  return `${d.getMonth() + 1}月${d.getDate()}日`
+  return t("{month}月{day}日", { month: d.getMonth() + 1, day: d.getDate() })
 }
 
 export type SessionTone = "running" | "done" | "failed" | "recent"
 
 /** 会话状态：只有在途请求算「运行中」；没有阶段数据，不细分「思考 / 生成」；没有完成证据时保持「最近活跃」 */
 export function sessionStatus(running: boolean, threadStatus: string | null): { label: string; tone: SessionTone } {
-  if (running) return { label: "运行中", tone: "running" }
-  if (threadStatus === "done") return { label: "已完成", tone: "done" }
-  if (threadStatus === "failed") return { label: "失败", tone: "failed" }
-  return { label: "最近活跃", tone: "recent" }
+  if (running) return { label: t("运行中"), tone: "running" }
+  if (threadStatus === "done") return { label: t("已完成"), tone: "done" }
+  if (threadStatus === "failed") return { label: t("失败"), tone: "failed" }
+  return { label: t("最近活跃"), tone: "recent" }
 }
 
 /* ───────────────────────── Token ───────────────────────── */
@@ -373,15 +377,15 @@ export interface TokenDisplay {
 }
 
 export function tokenDisplay(tokens: SessionTokensDto | undefined, freshness: TokenFreshness): TokenDisplay {
-  const flag = freshness === "failed" ? "刷新失败，显示上次结果" : freshness === "stale" ? "数据可能已过期" : null
-  const badge = freshness === "failed" ? { kind: "failed" as const, label: "刷新失败" } : freshness === "stale" ? { kind: "stale" as const, label: "已过期" } : null
-  const scope = "会话累计（会话线程统计口径，可能包含经其他入口的消耗）"
+  const flag = freshness === "failed" ? t("刷新失败，显示上次结果") : freshness === "stale" ? t("数据可能已过期") : null
+  const badge = freshness === "failed" ? { kind: "failed" as const, label: t("刷新失败") } : freshness === "stale" ? { kind: "stale" as const, label: t("已过期", undefined, "stale") } : null
+  const scope = t("会话累计（会话线程统计口径，可能包含经其他入口的消耗）")
   if (!tokens || tokens.state === "missing") {
-    return { text: "—", title: `${scope}：会话统计尚未采集到这条会话`, known: false, flag, badge }
+    return { text: "—", title: t("{scope}：会话统计尚未采集到这条会话", { scope }), known: false, flag, badge }
   }
   if (tokens.state !== "known" || tokens.total === null) {
-    return { text: "—", title: `${scope}：部分 Token 分项缺失，无法给出可信合计`, known: false, flag, badge }
+    return { text: "—", title: t("{scope}：部分 Token 分项缺失，无法给出可信合计", { scope }), known: false, flag, badge }
   }
-  const full = `${tokens.total.toLocaleString("zh-CN")} Tokens`
+  const full = t("{total} Tokens", { total: tokens.total.toLocaleString(intlLocale()) })
   return { text: compactTokens(tokens.total), title: flag ? `${full} · ${flag}\n${scope}` : `${full}\n${scope}`, known: true, flag, badge }
 }

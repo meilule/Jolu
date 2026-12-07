@@ -19,7 +19,10 @@ use claude::{
     parse_claude_title, record_claude_timing_line, resolve_claude_start_ms, seed_claude_chain,
     ClaudeChainNode, ClaudeMsgTiming,
 };
-use codex::{apply_codex_file_state, is_codex_boundary, parse_codex_line};
+use codex::{
+    apply_codex_file_state, is_codex_boundary, parse_codex_line, parse_codex_token_count,
+    CodexTokenCountState,
+};
 #[cfg(test)]
 use claude::apply_claude_file_state;
 #[cfg(test)]
@@ -177,6 +180,29 @@ where
     result
 }
 
+fn glob_escape(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '*' => out.push_str("[*]"),
+            '?' => out.push_str("[?]"),
+            '[' => out.push_str("[[]"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+pub(crate) fn collect_codex_jsonl(codex_home: &Path) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    for dir in [codex_home.join("sessions"), codex_home.join("archived_sessions")] {
+        if dir.is_dir() {
+            collect_jsonl(&dir, &mut paths);
+        }
+    }
+    paths
+}
+
 pub(crate) const RECORD_BATCH_SIZE: usize = 256;
 pub(crate) const MIN_ESTIMATED_DURATION_MS: i64 = 100;
 pub(crate) const MAX_ESTIMATED_DURATION_MS: i64 = 60 * 60 * 1000;
@@ -229,6 +255,14 @@ pub(crate) fn scan_file(conn: &mut Connection, path: &Path, kind: &str) -> Resul
         SessionFileState::default()
     };
     let mut codex_boundary_ms: Option<i64> = if kind == "codex" && offset > 0 { parser.updated_at_ms } else { None };
+    let mut codex_tc_boundary_ms = codex_boundary_ms;
+    let file_stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("codex").to_string();
+    let mut codex_tc_state: CodexTokenCountState = if kind == "codex" && offset > 0 {
+        saved.parser_extra.as_deref().and_then(|raw| serde_json::from_str(raw).ok()).unwrap_or_default()
+    } else {
+        CodexTokenCountState::default()
+    };
+    let mut codex_tc_batch: Vec<(crate::db::RequestRecord, Option<i64>)> = Vec::new();
     let mut pending_durations: Vec<(String, String, i64)> = Vec::new();
     let tx = conn.transaction().map_err(|error| error.to_string())?;
     let mut batch = Vec::with_capacity(RECORD_BATCH_SIZE);
@@ -271,6 +305,7 @@ pub(crate) fn scan_file(conn: &mut Connection, path: &Path, kind: &str) -> Resul
             if is_codex_boundary(&value) {
                 if let Some(ts) = value.get("timestamp").and_then(Value::as_str).and_then(iso_to_millis) {
                     codex_boundary_ms = Some(ts);
+                    codex_tc_boundary_ms = Some(ts);
                 }
             }
         }
@@ -285,10 +320,14 @@ pub(crate) fn scan_file(conn: &mut Connection, path: &Path, kind: &str) -> Resul
         };
         if let Some(record) = record {
             if kind == "codex" {
+                clear_codex_tc_fallback(&tx, &mut codex_tc_state, parser.session_id.as_deref(), &file_stem)?;
+                codex_tc_state.has_usage_records = true;
+                codex_tc_batch.clear();
                 if let Some(dur) = codex_boundary_ms.and_then(|start| estimated_duration_ms(start, record.ts)) {
                     pending_durations.push((record.source.clone(), record.dedup_key.clone(), dur));
                 }
                 codex_boundary_ms = Some(record.ts);
+                codex_tc_boundary_ms = Some(record.ts);
             }
             let key_for_1h = claude_cw_1h.map(|tokens| (record.source.clone(), record.dedup_key.clone(), tokens));
             batch.push(record);
@@ -306,16 +345,101 @@ pub(crate) fn scan_file(conn: &mut Connection, path: &Path, kind: &str) -> Resul
                 db::set_cache_write_1h(&tx, &source, &dedup_key, tokens)
                     .map_err(|error| error.to_string())?;
             }
+        } else if kind == "codex" && !codex_tc_state.has_usage_records {
+            if let Some(tc_rec) = parse_codex_token_count(
+                &value,
+                &mut codex_tc_state,
+                &file_stem,
+                parser.session_id.as_deref(),
+                &parser.model,
+                &parser.effort,
+            ) {
+                let dur = codex_tc_boundary_ms.and_then(|start| estimated_duration_ms(start, tc_rec.ts));
+                codex_tc_boundary_ms = Some(tc_rec.ts);
+                codex_tc_batch.push((tc_rec, dur));
+            }
         }
     }
     if !batch.is_empty() {
         inserted += db::insert_scanned_records(&tx, &batch).map_err(|error| error.to_string())?;
     }
+    inserted += finalize_scan_tx(
+        &tx,
+        kind,
+        &mut codex_tc_state,
+        codex_tc_batch,
+        &claude_chain,
+        &claude_timings,
+        pending_durations,
+        &parser,
+    )?;
+    db::set_scan_checkpoint(&tx, &key, &db::ScanCheckpoint {
+        offset: offset + consumed,
+        mtime,
+        parser_model: parser.model,
+        parser_session_id: parser.session_id,
+        parser_activity_state: parser.activity_state,
+        parser_updated_at_ms: parser.updated_at_ms,
+        parser_initialized: matches!(kind, "codex" | "claude"),
+        parser_effort: parser.effort,
+        parser_extra: (kind == "codex")
+            .then(|| serde_json::to_string(&codex_tc_state).ok())
+            .flatten(),
+    }).map_err(|error| error.to_string())?;
+    tx.commit().map_err(|error| error.to_string())?;
+    Ok(inserted)
+}
+
+fn clear_codex_tc_fallback(
+    tx: &rusqlite::Transaction<'_>,
+    codex_tc_state: &mut CodexTokenCountState,
+    session_id: Option<&str>,
+    file_stem: &str,
+) -> Result<(), String> {
+    if !codex_tc_state.emitted_fallback {
+        return Ok(());
+    }
+    let sid = session_id.filter(|s| !s.is_empty()).unwrap_or(file_stem);
+    db::delete_requests_by_glob(tx, SOURCE_LOCAL, &format!("codex-tc:{}:*", glob_escape(sid)))
+        .map_err(|error| error.to_string())?;
+    if sid != file_stem {
+        db::delete_requests_by_glob(tx, SOURCE_LOCAL, &format!("codex-tc:{}:*", glob_escape(file_stem)))
+            .map_err(|error| error.to_string())?;
+    }
+    codex_tc_state.emitted_fallback = false;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finalize_scan_tx(
+    tx: &rusqlite::Transaction<'_>,
+    kind: &str,
+    codex_tc_state: &mut CodexTokenCountState,
+    codex_tc_batch: Vec<(crate::db::RequestRecord, Option<i64>)>,
+    claude_chain: &HashMap<String, ClaudeChainNode>,
+    claude_timings: &HashMap<String, ClaudeMsgTiming>,
+    mut pending_durations: Vec<(String, String, i64)>,
+    parser: &SessionFileState,
+) -> Result<usize, String> {
+    let mut inserted = 0usize;
+    if kind == "codex" && !codex_tc_state.has_usage_records && !codex_tc_batch.is_empty() {
+        let mut tc_records = Vec::with_capacity(codex_tc_batch.len());
+        for (tc_rec, dur) in codex_tc_batch {
+            if let Some(dur) = dur {
+                pending_durations.push((tc_rec.source.clone(), tc_rec.dedup_key.clone(), dur));
+            }
+            tc_records.push(tc_rec);
+        }
+        for chunk in tc_records.chunks(RECORD_BATCH_SIZE) {
+            inserted += db::insert_scanned_records(tx, chunk).map_err(|error| error.to_string())?;
+        }
+        codex_tc_state.emitted_fallback = true;
+    }
     if kind == "claude" {
-        for (msg_id, timing) in &claude_timings {
+        for (msg_id, timing) in claude_timings {
             if timing.completed && timing.starts_at_first_block {
                 if let (Some(start), Some(end)) = (
-                    resolve_claude_start_ms(&claude_chain, timing.first_parent.as_deref()),
+                    resolve_claude_start_ms(claude_chain, timing.first_parent.as_deref()),
                     timing.end_ms,
                 ) {
                     if let Some(dur) = estimated_duration_ms(start, end) {
@@ -326,7 +450,7 @@ pub(crate) fn scan_file(conn: &mut Connection, path: &Path, kind: &str) -> Resul
         }
     }
     for (source, dedup_key, dur) in pending_durations {
-        db::set_request_duration_if_missing(&tx, &source, &dedup_key, dur)
+        db::set_request_duration_if_missing(tx, &source, &dedup_key, dur)
             .map_err(|error| error.to_string())?;
     }
     if matches!(kind, "codex" | "claude") {
@@ -335,25 +459,14 @@ pub(crate) fn scan_file(conn: &mut Connection, path: &Path, kind: &str) -> Resul
             parser.activity_state.as_deref(),
             parser.updated_at_ms,
         ) {
-            db::set_session_activity(&tx, kind, session_id, state, updated_at_ms)
+            db::set_session_activity(tx, kind, session_id, state, updated_at_ms)
                 .map_err(|error| error.to_string())?;
             if let Some(started_at) = parser.turn_started_ms {
-                db::set_session_turn_start(&tx, kind, session_id, started_at)
+                db::set_session_turn_start(tx, kind, session_id, started_at)
                     .map_err(|error| error.to_string())?;
             }
         }
     }
-    db::set_scan_checkpoint(&tx, &key, &db::ScanCheckpoint {
-        offset: offset + consumed,
-        mtime,
-        parser_model: parser.model,
-        parser_session_id: parser.session_id,
-        parser_activity_state: parser.activity_state,
-        parser_updated_at_ms: parser.updated_at_ms,
-        parser_initialized: matches!(kind, "codex" | "claude"),
-        parser_effort: parser.effort,
-    }).map_err(|error| error.to_string())?;
-    tx.commit().map_err(|error| error.to_string())?;
     Ok(inserted)
 }
 
@@ -374,8 +487,9 @@ pub fn scan(db: &mut impl Store) -> ScanResult {
         result.failed_sources.push("codex".into());
     }
     let codex_dir = codex_home.join("sessions");
+    let codex_archived_dir = codex_home.join("archived_sessions");
     result.claude_found = claude_dir.is_dir();
-    result.codex_found = codex_dir.is_dir();
+    result.codex_found = codex_dir.is_dir() || codex_archived_dir.is_dir();
 
     let mut files: Vec<(PathBuf, &'static str)> = Vec::new();
     if result.claude_found {
@@ -384,8 +498,7 @@ pub fn scan(db: &mut impl Store) -> ScanResult {
         files.extend(paths.into_iter().map(|path| (path, "claude")));
     }
     if result.codex_found {
-        let mut paths = Vec::new();
-        collect_jsonl(&codex_dir, &mut paths);
+        let paths = collect_codex_jsonl(&codex_home);
         files.extend(paths.into_iter().map(|path| (path, "codex")));
     }
 
@@ -435,9 +548,10 @@ pub fn scan_paths(db: &mut impl Store, changed: impl IntoIterator<Item = PathBuf
     let claude_dir = claude_projects_dir(&home);
     let codex_home = crate::session_titles::codex_home().unwrap_or_else(|| home.join(".codex"));
     let codex_dir = codex_home.join("sessions");
+    let codex_archived_dir = codex_home.join("archived_sessions");
     let index = codex_home.join("session_index.jsonl");
     result.claude_found = claude_dir.is_dir();
-    result.codex_found = codex_dir.is_dir();
+    result.codex_found = codex_dir.is_dir() || codex_archived_dir.is_dir();
 
     let mut unique = HashSet::new();
     let mut files = Vec::new();
@@ -459,7 +573,8 @@ pub fn scan_paths(db: &mut impl Store, changed: impl IntoIterator<Item = PathBuf
         {
             files.push((path, "claude"));
         } else if is_jsonl
-            && crate::native_sources::path_under(&path, &codex_dir)
+            && (crate::native_sources::path_under(&path, &codex_dir)
+                || crate::native_sources::path_under(&path, &codex_archived_dir))
             && path.is_file()
         {
             files.push((path, "codex"));

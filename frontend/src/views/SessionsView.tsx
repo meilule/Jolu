@@ -1,4 +1,5 @@
 import { useContentMotion } from "@/lib/motion"
+import { useI18n } from "@/i18n"
 import { useCollectionStatus } from "@/hooks/useCollectionStatus"
 import { collectionWarning } from "@/lib/usageStats"
 import { LoadingSurface } from "@/components/ui/LoadingSurface"
@@ -45,6 +46,7 @@ export function SessionsView({ active, target, onDrillUsage, onCreateAutomation 
   onDrillUsage: (session: SessionItemDto) => void
   onCreateAutomation: (session: SessionItemDto) => void
 }) {
+  const { t, locale } = useI18n()
   const toast = useToast()
   const conn = useConnections()
   const [platform, setPlatform] = useState<PlatformId | null>(null)
@@ -83,9 +85,9 @@ export function SessionsView({ active, target, onDrillUsage, onCreateAutomation 
     const seen = new Map<string, string>()
     for (const s of all) if (!seen.has(projectKey(s.cwd))) seen.set(projectKey(s.cwd), projectName(s.cwd))
     return [...seen.entries()].sort((a, b) => (!a[0] !== !b[0] ? (a[0] ? -1 : 1) : a[1].localeCompare(b[1])))
-  }, [all])
+  }, [all, locale])
   const sessions = useMemo(() => (project === null ? all : all.filter((s) => projectKey(s.cwd) === project)), [all, project])
-  const groups = useMemo(() => groupByProject(sessions, sort), [sessions, sort])
+  const groups = useMemo(() => groupByProject(sessions, sort), [sessions, sort, locale])
   const totals = sessionTotals(sessions)
   /** 列表尚未读到时统计未知，显示「—」而不是 0 */
   const known = query.data !== null
@@ -105,7 +107,7 @@ export function SessionsView({ active, target, onDrillUsage, onCreateAutomation 
       }
       if (query.loading) return
       setPending(null)
-      toast.info("没有找到这条会话", "可能已被清理或不在本机记录中")
+      toast.info(t("没有找到这条会话"), t("可能已被清理或不在本机记录中"))
     }
     if (!groups.length) return
     if (searching) setExpanded(new Set(groups.map((g) => g.key)))
@@ -154,7 +156,7 @@ export function SessionsView({ active, target, onDrillUsage, onCreateAutomation 
     try {
       await api.scanLocalSessions()
     } catch (reason) {
-      toast.danger("重新扫描失败", reason instanceof Error ? reason.message : String(reason))
+      toast.danger(t("重新扫描失败"), reason instanceof Error ? reason.message : String(reason))
     } finally {
       setScanning(false)
       query.refresh()
@@ -162,9 +164,9 @@ export function SessionsView({ active, target, onDrillUsage, onCreateAutomation 
   }
 
   const accountOptions = [
-    { value: ALL, label: "全部账号" },
+    { value: ALL, label: t("全部账号") },
     ...accountsFor(conn.connections, platform).map((c) => ({ value: c.id, label: accountLabel(c) })),
-    { value: UNATTRIBUTED_ACCOUNT, label: "未归属账号" },
+    { value: UNATTRIBUTED_ACCOUNT, label: t("未归属账号") },
   ]
   const minutes = Math.floor((Date.now() - syncedAt) / 60_000)
 
@@ -172,10 +174,10 @@ export function SessionsView({ active, target, onDrillUsage, onCreateAutomation 
     <div className="relative flex w-full flex-col gap-3.5">
       {/* 同步状态与刷新进页头操作槽（R1-05） */}
       <PageActions>
-        <span className="whitespace-nowrap text-xs text-jn-text-3">{minutes < 1 ? "刚刚同步" : `${minutes} 分钟前同步`}</span>
+        <span className="whitespace-nowrap text-xs text-jn-text-3">{minutes < 1 ? t("刚刚同步") : t("{minutes} 分钟前同步", { minutes })}</span>
         <IconButton
           icon={scanning || query.refreshing ? "loading" : "refresh"}
-          label="刷新会话"
+          label={t("刷新会话")}
           kind="surface"
           size="md"
           disabled={scanning || query.refreshing}
@@ -195,49 +197,49 @@ export function SessionsView({ active, target, onDrillUsage, onCreateAutomation 
             if (!event.target.value) setSearch("")
           }}
           onKeyDown={(event) => event.key === "Enter" && setSearch(searchDraft)}
-          placeholder="搜索标题、会话 ID 或可用正文"
-          aria-label="搜索会话"
+          placeholder={t("搜索标题、会话 ID 或可用正文")}
+          aria-label={t("搜索会话")}
           className="w-[240px] shrink-0 bg-jn-surface shadow-jn-surface"
         />
-        <MenuFilter trailingChevron label="供应商筛选" value={platform ?? ALL} options={providerOptions()} onChange={(v) => {
+        <MenuFilter trailingChevron label={t("供应商筛选")} value={platform ?? ALL} options={providerOptions()} onChange={(v) => {
           const next = v === ALL ? null : (v as PlatformId)
           setPlatform(next)
           if (account && account !== UNATTRIBUTED_ACCOUNT && !accountsFor(conn.connections, next).some((c) => c.id === account)) setAccount(null)
         }} />
-        <MenuFilter trailingChevron label="账号筛选" value={account ?? ALL} options={accountOptions} onChange={(v) => setAccount(v === ALL ? null : v)} />
+        <MenuFilter trailingChevron label={t("账号筛选")} value={account ?? ALL} options={accountOptions} onChange={(v) => setAccount(v === ALL ? null : v)} />
         <MenuFilter
           trailingChevron
-          label="项目筛选"
+          label={t("项目筛选")}
           value={project === null ? ALL : project || "__unknown__"}
-          options={[{ value: ALL, label: "全部项目" }, ...projects.map(([key, name]) => ({ value: key || "__unknown__", label: key ? name : UNKNOWN_PROJECT }))]}
+          options={[{ value: ALL, label: t("全部项目") }, ...projects.map(([key, name]) => ({ value: key || "__unknown__", label: key ? name : t(UNKNOWN_PROJECT) }))]}
           onChange={(v) => setProject(v === ALL ? null : v === "__unknown__" ? "" : v)}
         />
-        <MenuFilter trailingChevron label="时间筛选" value={time} options={TIME_PRESETS} onChange={(v) => setTime(v as TimePreset)} />
+        <MenuFilter trailingChevron label={t("时间筛选")} value={time} options={TIME_PRESETS.map((p) => ({ value: p.value, label: t(p.label) }))} onChange={(v) => setTime(v as TimePreset)} />
         <span className="min-w-0 flex-1" />
         <MenuFilter
           trailingChevron
-          label="排序"
+          label={t("排序")}
           value={sort}
-          options={[{ value: "recent", label: "最近更新", icon: <Icon name="filter" size="xs" className="text-jn-text-3" /> }, { value: "tokens", label: "消耗最多", icon: <Icon name="filter" size="xs" className="text-jn-text-3" /> }]}
+          options={[{ value: "recent", label: t("最近更新"), icon: <Icon name="filter" size="xs" className="text-jn-text-3" /> }, { value: "tokens", label: t("消耗最多"), icon: <Icon name="filter" size="xs" className="text-jn-text-3" /> }]}
           onChange={(v) => setSort(v as SessionSort)}
         />
       </div>
 
       {/* 汇总条（R1-05：圆角 20 白卡一行汇总，窄屏可折行） */}
       <div className="flex flex-wrap items-center gap-2 rounded-[20px] border border-jn-line bg-jn-surface px-4 py-3 shadow-jn-surface">
-        <Stat selected icon="navSessions" label="线程" value={known ? String(totals.threads) : "—"} note="去重会话" />
+        <Stat selected icon="navSessions" label={t("线程")} value={known ? String(totals.threads) : "—"} note={t("去重会话")} />
         <span className="h-9 w-px bg-jn-line" />
-        <Stat icon="layers" label="消耗 Token" value={known ? formatTokens(totals.consumption) : "—"} note={totals.unknown ? `${totals.unknown} 条未知` : "输入 + 输出"} />
+        <Stat icon="layers" label={t("消耗 Token")} value={known ? formatTokens(totals.consumption) : "—"} note={totals.unknown ? t("{count} 条未知", { count: totals.unknown }) : t("输入 + 输出")} />
         <span className="h-9 w-px bg-jn-line" />
-        <Stat icon="spark" label="缓存命中" value={known ? formatPercent(totals.hitRate) : "—"} note="缓存占输入" />
+        <Stat icon="spark" label={t("缓存命中")} value={known ? formatPercent(totals.hitRate) : "—"} note={t("缓存占输入")} />
         <span className="h-9 w-px bg-jn-line" />
-        <Stat icon="download" label="输入" value={known ? formatTokens(totals.input) : "—"} note="含缓存" />
+        <Stat icon="download" label={t("输入")} value={known ? formatTokens(totals.input) : "—"} note={t("含缓存")} />
         <span className="h-9 w-px bg-jn-line" />
-        <Stat icon="database" label="缓存输入" value={known ? formatTokens(totals.cache) : "—"} note="已复用" />
+        <Stat icon="database" label={t("缓存输入")} value={known ? formatTokens(totals.cache) : "—"} note={t("已复用")} />
         <span className="h-9 w-px bg-jn-line" />
-        <Stat icon="upload" label="输出" value={known ? formatTokens(totals.output) : "—"} note="生成" />
+        <Stat icon="upload" label={t("输出")} value={known ? formatTokens(totals.output) : "—"} note={t("生成")} />
         <span className="h-9 w-px bg-jn-line" />
-        <Stat icon="fileText" label="来源文件" value={query.data ? String(query.data.files) : "—"} note="去重文件" />
+        <Stat icon="fileText" label={t("来源文件")} value={query.data ? String(query.data.files) : "—"} note={t("去重文件")} />
       </div>
 
       {query.error && <ErrorNotice error={query.error} stale={query.data !== null} onRetry={query.refresh} />}
@@ -246,23 +248,23 @@ export function SessionsView({ active, target, onDrillUsage, onCreateAutomation 
       {/* 详情面板最小宽 420：更窄的窗口整行横向滚动（列表 + 详情一起拖），内容不再被裁破版 */}
       <div ref={listMotion} className="flex h-[630px] gap-4 overflow-x-auto pb-1 [scrollbar-width:thin]">
         {!query.data ? (
-          !query.error && <LoadingSurface layout="sessions" label="正在读取本机会话" />
+          !query.error && <LoadingSurface layout="sessions" label={t("正在读取本机会话")} />
         ) : !all.length && !filtered ? (
           <div className="flex flex-1 items-center justify-center rounded-jn-card border border-jn-line bg-jn-surface p-8 shadow-jn-surface">
             <EmptyState
               icon="navSessions"
-              title="还没有本机会话"
-              reason="先在支持的工具中开始会话，再回来重新扫描。"
-              action={<Button kind="soft" size="sm" icon="refresh" loading={scanning} onClick={() => void rescan()}>重新扫描</Button>}
+              title={t("还没有本机会话")}
+              reason={t("先在支持的工具中开始会话，再回来重新扫描。")}
+              action={<Button kind="soft" size="sm" icon="refresh" loading={scanning} onClick={() => void rescan()}>{t("重新扫描")}</Button>}
             />
           </div>
         ) : !sessions.length ? (
           <div className="flex flex-1 items-center justify-center rounded-jn-card border border-jn-line bg-jn-surface p-8 shadow-jn-surface">
             <EmptyState
               icon="search"
-              title="没有找到匹配的会话"
-              reason="尝试缩短关键词，或清除供应商、项目与日期筛选。"
-              action={<Button kind="ghost" size="sm" icon="retry" onClick={clearAll}>清除筛选</Button>}
+              title={t("没有找到匹配的会话")}
+              reason={t("尝试缩短关键词，或清除供应商、项目与日期筛选。")}
+              action={<Button kind="ghost" size="sm" icon="retry" onClick={clearAll}>{t("清除筛选")}</Button>}
             />
           </div>
         ) : (
@@ -299,7 +301,7 @@ export function SessionsView({ active, target, onDrillUsage, onCreateAutomation 
           accountKnown={!!continuing.connection_id}
           onClose={() => setContinuing(null)}
           onDone={() => {
-            toast.success(`已在 ${providerName(continuing.platform)} 中打开`, "后续消息由原工具处理")
+            toast.success(t("已在 {provider} 中打开", { provider: providerName(continuing.platform) }), t("后续消息由原工具处理"))
             setContinuing(null)
           }}
         />

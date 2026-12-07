@@ -61,6 +61,7 @@ fn watch_targets() -> Vec<(PathBuf, RecursiveMode)> {
         (claude.join("projects"), RecursiveMode::Recursive),
         (claude.join("sessions"), RecursiveMode::NonRecursive),
         (codex_home.join("sessions"), RecursiveMode::Recursive),
+        (codex_home.join("archived_sessions"), RecursiveMode::Recursive),
         (codex_home.join("session_index.jsonl"), RecursiveMode::NonRecursive),
     ];
     targets.extend(crate::native_sources::watch_roots().into_iter().map(|path| (path, RecursiveMode::Recursive)));

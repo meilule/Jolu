@@ -1,12 +1,16 @@
 import { useEffect, useMemo, useState } from "react"
+import { t, translateDynamic, useI18n } from "@/i18n"
 import type { QuotaWindowDto } from "@/lib/api"
 import { quotaBucketView, type QuotaBucketView } from "@/lib/quotaBuckets"
 import { cn } from "@/lib/utils"
 
+/* i18n-ignore */
+const SOURCE_WAITING_UPDATE = "等待更新"
+
 /** `5h 12m` → `5h 12m 后重置`；已过期交给来源的 `等待更新`，不再拼「后重置」。 */
 function resetLabel(reset: string | null): string {
   if (!reset) return "—"
-  return reset === "等待更新" ? reset : `${reset} 后重置`
+  return reset === SOURCE_WAITING_UPDATE ? t("等待更新") : t("{reset} 后重置", { reset })
 }
 
 /**
@@ -101,6 +105,7 @@ export function ZcodeBucketQuota({
   columns?: number
   className?: string
 }) {
+  const { t } = useI18n()
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
     // 视图由调用方算好时，倒计时也跟着它的数据刷新走，这里不再自转定时器。
@@ -124,7 +129,7 @@ export function ZcodeBucketQuota({
     >
       <div className="flex min-w-0 items-baseline justify-between gap-2">
         <span className={cn("min-w-0 truncate font-medium text-jn-text", density.header)} title={plan ?? undefined}>
-          日额度{plan ? ` · ${plan}` : ""}
+          {t("日额度")}{plan ? ` · ${plan}` : ""}
         </span>
         <span className={cn("shrink-0 tabular-nums text-jn-text-3", density.headerReset)}>{resetLabel(view.reset)}</span>
       </div>
@@ -136,6 +141,7 @@ export function ZcodeBucketQuota({
           const value = size === "card"
             ? (bucket.percent !== null ? `${Math.round(100 - bucket.percent)}%` : bucket.usedTotal ?? "—")
             : bucket.value
+          const bucketName = translateDynamic(bucket.name)
           return (
             <div
               key={bucket.key}
@@ -143,7 +149,7 @@ export function ZcodeBucketQuota({
               className={cn("flex min-w-0 flex-col border border-jn-line bg-jn-surface", density.card)}
             >
               <div className="flex min-w-0 items-baseline justify-between gap-1.5">
-                <span className={cn("min-w-0 truncate text-jn-text-3", density.name)} title={bucket.name}>{bucket.name}</span>
+                <span className={cn("min-w-0 truncate text-jn-text-3", density.name)} title={bucketName}>{bucketName}</span>
                 <span className={cn("shrink-0 font-semibold tabular-nums", density.value, bucket.tone === "danger" ? "text-jn-danger" : "text-jn-text")}>
                   {value}
                 </span>
@@ -159,7 +165,9 @@ export function ZcodeBucketQuota({
                   />
                 </div>
               )}
-              <span className={cn("truncate tabular-nums text-jn-text-3", density.detail)}>{bucket.remaining ? `剩 ${bucket.remaining}` : "剩 —"}</span>
+              <span className={cn("truncate tabular-nums text-jn-text-3", density.detail)}>
+                {bucket.remaining ? t("剩 {remaining}", { remaining: bucket.remaining }) : t("剩 —")}
+              </span>
             </div>
           )
         })}

@@ -6,6 +6,7 @@
  */
 import type { IconName } from "@/icons"
 import type { DockEdge } from "@/types"
+import { t } from "../i18n/core.ts"
 
 export type QuickActionId = "checkin" | "refresh" | "toggle_relay" | "open_session" | "new_automation"
 
@@ -74,16 +75,16 @@ export function buildQuickActions(opts: {
   canToggleRelay: boolean
 }): QuickActionItem[] {
   return [
-    { id: "checkin", label: "全部签到", icon: "navCheckin" },
-    { id: "refresh", label: "刷新额度", icon: "refresh" },
+    { id: "checkin", label: t("全部签到"), icon: "navCheckin" },
+    { id: "refresh", label: t("刷新额度"), icon: "refresh" },
     {
       id: "toggle_relay",
-      label: opts.relayRunning ? "停止中转" : "开启中转",
+      label: opts.relayRunning ? t("停止中转") : t("开启中转"),
       icon: "power",
       disabled: !opts.canToggleRelay,
     },
-    { id: "open_session", label: "打开会话", icon: "navSessions" },
-    { id: "new_automation", label: "建自动化", icon: "bot" },
+    { id: "open_session", label: t("打开会话"), icon: "navSessions" },
+    { id: "new_automation", label: t("建自动化"), icon: "bot" },
   ]
 }
 

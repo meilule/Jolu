@@ -1,6 +1,6 @@
 import { useEffect, useRef, type RefObject } from "react"
 import { EVENTS } from "@/lib/events"
-import { gazeSpringStep, gazeTarget, sphereEyeTransform, type Vec } from "@/lib/botGaze"
+import { gazeSpringStep, gazeTarget, sphereEyeTransform, sphereGlassesTransform, type Vec } from "@/lib/botGaze"
 import { isTauri, listenEvent } from "@/lib/api"
 import { reducedMotion } from "@/lib/motion"
 
@@ -167,13 +167,19 @@ export function useGaze(
                   Math.abs(result.vel.x) < 0.0005 && Math.abs(result.vel.y) < 0.0005
       }
       if (settled) { current.current = { ...target }; vel.current = { x: 0, y: 0 } }
+      const glasses = face.closest(".cbot-wrap")?.parentElement?.querySelector<SVGGElement>(":scope > svg [data-gaze-follow='eyes']")
       if (spherical && eyePs) {
         const faceGeo = { gapPx: latest.current.gapPx ?? 0, cyPx: latest.current.cyPx ?? faceSize / 2, sizePx: faceSize }
         eyePs[0].setAttribute("transform", sphereEyeTransform(0, current.current, faceGeo))
         eyePs[1].setAttribute("transform", sphereEyeTransform(1, current.current, faceGeo))
+        glasses?.setAttribute("transform", sphereGlassesTransform(current.current, faceGeo))
         eyes.style.transform = ""
       } else {
         eyes.style.transform = `translate(${current.current.x * faceSize}px, ${current.current.y * faceSize}px)`
+        const dyOffset = (latest.current.cyPx ?? faceSize / 2) - faceSize / 2
+        const gx = Math.round(current.current.x * faceSize * 100) / 100
+        const gy = Math.round((current.current.y * faceSize + dyOffset) * 100) / 100
+        glasses?.setAttribute("transform", `translate(${gx} ${gy})`)
       }
       prev.current = settled ? 0 : now
       if (!settled) frame = requestAnimationFrame(step)

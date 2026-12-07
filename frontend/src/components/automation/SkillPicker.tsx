@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom"
 import { Check, ChevronDown, ChevronUp, Info, Search, X } from "lucide-react"
+import { useI18n } from "@/i18n"
 import { cn } from "@/lib/utils"
 import { isTauri } from "@/lib/api"
 import { MAX_SKILLS, projectOf, skillSummary, toolName, usableSkills } from "@/lib/automation"
@@ -26,6 +27,7 @@ export function SkillPicker({ platform, cwd, value, onChange, open, onOpenChange
   root: HTMLElement | null
   scroller: HTMLElement | null
 }) {
+  const { t } = useI18n()
   const [options, setOptions] = useState<SkillOptionDto[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [query, setQuery] = useState("")
@@ -105,44 +107,52 @@ export function SkillPicker({ platform, cwd, value, onChange, open, onOpenChange
 
   return (
     <div ref={ref} className="flex min-w-0 flex-col gap-[7px]">
-      <span className="text-[12px] text-jn-text-3">Skills（可选）</span>
+      <span className="text-[12px] text-jn-text-3">{t("Skills（可选）")}</span>
       <button
         ref={triggerRef}
         type="button"
-        aria-label="选择 Skills"
+        aria-label={t("选择 Skills")}
         aria-expanded={open}
         onClick={() => onOpenChange(!open)}
         className={cn(TRIGGER, open ? "border-jn-primary" : "border-jn-line", missing.length && "border-jn-danger")}
       >
-        <span className={cn("truncate", value.length ? "text-jn-text" : "text-jn-text-3")}>{value.length ? skillSummary(value) : "选择需要使用的 Skills（可选）"}</span>
+        <span className={cn("truncate", value.length ? "text-jn-text" : "text-jn-text-3")}>{value.length ? skillSummary(value) : t("选择需要使用的 Skills（可选）")}</span>
         {open ? <ChevronUp aria-hidden className="size-[15px] shrink-0 text-jn-text-3" /> : <ChevronDown aria-hidden className="size-[15px] shrink-0 text-jn-text-3" />}
       </button>
       {missing.length > 0 && (
-        <span role="alert" className="text-[11px] text-jn-danger">{missing.map((n) => `「${n}」`).join("、")}已停用或不存在，执行时会转为需要处理；可在列表中取消选择。</span>
+        <span role="alert" className="text-[11px] text-jn-danger">
+          {t("{names}已停用或不存在，执行时会转为需要处理；可在列表中取消选择。", {
+            names: missing.map((n) => t("「{name}」", { name: n })).join(t("、", undefined, "automation")),
+          })}
+        </span>
       )}
 
       {open && root && place && createPortal(
         <div
           ref={panelRef}
           role="dialog"
-          aria-label="选择 Skills"
+          aria-label={t("选择 Skills")}
           style={{ top: place.top, left: place.left, width: place.width, maxHeight: place.maxHeight }}
           className="motion-popover absolute z-10 flex flex-col gap-1.5 overflow-hidden rounded-xl border border-jn-line bg-jn-surface p-2 shadow-popover"
         >
           <label className="flex h-[38px] shrink-0 items-center gap-2 rounded-lg border border-jn-primary px-2.5">
             <Search aria-hidden className="size-4 text-jn-text-3" />
-            <input autoFocus value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜索 Skill 名称或说明" aria-label="搜索 Skills" className="min-w-0 flex-1 bg-transparent text-xs text-jn-text outline-none placeholder:text-jn-text-3" />
-            {query && <button type="button" aria-label="清除搜索" onClick={() => setQuery("")} className="text-jn-text-3 hover:text-jn-text"><X aria-hidden className="size-3.5" /></button>}
+            <input autoFocus value={query} onChange={(e) => setQuery(e.target.value)} placeholder={t("搜索 Skill 名称或说明")} aria-label={t("搜索 Skills")} className="min-w-0 flex-1 bg-transparent text-xs text-jn-text outline-none placeholder:text-jn-text-3" />
+            {query && <button type="button" aria-label={t("清除搜索")} onClick={() => setQuery("")} className="text-jn-text-3 hover:text-jn-text"><X aria-hidden className="size-3.5" /></button>}
           </label>
-          {error && <span role="alert" className="px-2.5 text-[12px] text-jn-danger">Skills 读取失败：{error}</span>}
-          {!error && options === null && <span className="px-2.5 text-[12px] text-jn-text-3">正在读取 Skills…</span>}
+          {error && <span role="alert" className="px-2.5 text-[12px] text-jn-danger">{t("Skills 读取失败：{error}", { error })}</span>}
+          {!error && options === null && <span className="px-2.5 text-[12px] text-jn-text-3">{t("正在读取 Skills…")}</span>}
           {options !== null && !options.length && !missing.length && (
-            <span className="px-2.5 text-[12px] text-jn-text-3">{toolName(platform)} 没有已启用的 Skills{dir ? "" : "；选择项目目录后会带出项目 Skills"}</span>
+            <span className="px-2.5 text-[12px] text-jn-text-3">
+              {dir
+                ? t("{tool} 没有已启用的 Skills", { tool: toolName(platform) })
+                : t("{tool} 没有已启用的 Skills；选择项目目录后会带出项目 Skills", { tool: toolName(platform) })}
+            </span>
           )}
-          {options !== null && !!options.length && !shown.length && <span className="px-2.5 text-[12px] text-jn-text-3">没有匹配的 Skills</span>}
+          {options !== null && !!options.length && !shown.length && <span className="px-2.5 text-[12px] text-jn-text-3">{t("没有匹配的 Skills")}</span>}
           <div role="group" aria-label="Skills" className="flex max-h-[240px] min-h-0 shrink flex-col gap-0.5 overflow-y-auto">
             {missing.map((name) => (
-              <SkillRow key={`missing-${name}`} name={name} note="已停用或不存在" checked danger onToggle={() => toggle(name)} />
+              <SkillRow key={`missing-${name}`} name={name} note={t("已停用或不存在")} checked danger onToggle={() => toggle(name)} />
             ))}
             {shown.map((o) => {
               const checked = value.includes(o.name)
@@ -160,7 +170,7 @@ export function SkillPicker({ platform, cwd, value, onChange, open, onOpenChange
             })}
           </div>
           <span className="border-t border-jn-line px-2.5 pt-2 text-[11px] text-jn-text-3">
-            {toolName(platform)}{dir ? ` · ${projectOf(dir)}` : ""} · 已选 {value.length} / {MAX_SKILLS}{full ? " · 已达上限" : ""}
+            {toolName(platform)}{dir ? ` · ${projectOf(dir)}` : ""} · {full ? t("已选 {count} / {max} · 已达上限", { count: value.length, max: MAX_SKILLS }) : t("已选 {count} / {max}", { count: value.length, max: MAX_SKILLS })}
           </span>
         </div>,
         root,
@@ -178,13 +188,14 @@ function SkillRow({ name, note, tag, checked, disabled, danger, onToggle }: {
   danger?: boolean
   onToggle: () => void
 }) {
+  const { t } = useI18n()
   return (
     <button
       type="button"
       role="checkbox"
       aria-checked={checked}
       disabled={disabled}
-      title={disabled ? `最多选择 ${MAX_SKILLS} 个 Skills` : undefined}
+      title={disabled ? t("最多选择 {max} 个 Skills", { max: MAX_SKILLS }) : undefined}
       onClick={onToggle}
       className={cn("flex min-h-[44px] shrink-0 items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left outline-none hover:bg-jn-surface focus-visible:bg-jn-surface disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent", checked && "bg-jn-primary-wash hover:bg-jn-primary-wash")}
     >

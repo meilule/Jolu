@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react"
+import { useI18n } from "@/i18n"
 import { api, isTauri, listenEvent, type AppSettings, type IslandLinkageDto, type IslandStyle } from "@/lib/api"
 import { EVENTS } from "@/lib/events"
 import { resolveSwitchSpotlight, type SwitchSpotlightInput } from "@/lib/islandDemoModel"
@@ -19,9 +20,10 @@ import {
 } from "@/components/island/demo"
 import { Icon } from "@/icons"
 import { Button, StatusPill, Tabs } from "@/ui"
+import { CapsuleOrbTab } from "./CapsuleOrbTab"
 import { CapsuleAppearanceTab, CapsuleFlowTab, CapsuleLinkageTab } from "./CapsuleStudioTabs"
 
-export type CapsuleTab = "appearance" | "flow" | "linkage"
+export type CapsuleTab = "appearance" | "flow" | "orb" | "linkage"
 
 export interface CapsuleStudioViewProps {
   settings: AppSettings
@@ -71,6 +73,7 @@ export function CapsuleStudioView({
   onLinkagePatch,
   onClearIgnored,
 }: CapsuleStudioViewProps) {
+  const { t } = useI18n()
   const toast = useToast()
   const linkageSaving = savingKey("island_linkage")
   const activePreset = detectCapsulePreset(linkage)
@@ -115,16 +118,16 @@ export function CapsuleStudioView({
     if (!isTauri) {
       const next = !orbActive
       setOrbActive(next)
-      toast.success(next ? "预览：已放出独立 Bot 圆球" : "预览：已召回独立 Bot 圆球")
+      toast.success(next ? t("预览：已放出独立 Bot 圆球") : t("预览：已召回独立 Bot 圆球"))
       return
     }
     setOrbBusy(true)
     try {
       const st = orbActive ? await api.botOrbRecall() : await api.botOrbDetach(null, null)
       setOrbActive(st.active)
-      toast.success(st.active ? "已放出独立 Bot 圆球" : "已召回独立 Bot 圆球")
+      toast.success(st.active ? t("已放出独立 Bot 圆球") : t("已召回独立 Bot 圆球"))
     } catch (reason) {
-      toast.danger("操作失败", String(reason))
+      toast.danger(t("操作失败"), String(reason))
     } finally {
       setOrbBusy(false)
     }
@@ -133,7 +136,7 @@ export function CapsuleStudioView({
   const applyPreset = (id: CapsulePresetId) => {
     onLinkagePatch(capsulePresetPatch(id))
     triggerSpotlight({ key: "preset", value: id })
-    toast.success(`已套用「${capsulePresetLabel(id)}」预设`)
+    toast.success(t("已套用「{name}」预设", { name: capsulePresetLabel(id) }))
   }
 
   return (
@@ -142,34 +145,35 @@ export function CapsuleStudioView({
       <header className="flex flex-wrap items-center gap-3">
         <button
           type="button"
-          aria-label="返回灵动岛"
+          aria-label={t("返回灵动岛")}
           onClick={onBack}
           className="jn-interactive inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-jn-line bg-jn-surface pl-2.5 pr-3.5 text-[12.5px] font-semibold text-jn-text-2 shadow-jn-surface hover:text-jn-text"
         >
           <Icon name="arrowLeft" size="sm" />
-          灵动岛
+          {t("灵动岛")}
         </button>
 
         <div className="flex items-center gap-2.5">
           <MiniCapsuleAvatar happy={tab === "flow"} />
-          <h1 className="text-[17px] font-bold text-jn-text">胶囊灵动岛</h1>
+          <h1 className="text-[17px] font-bold text-jn-text">{t("胶囊灵动岛")}</h1>
           <StatusPill tone={activeStyle === "capsule" ? "success" : "neutral"}>
-            {activeStyle === "capsule" ? "使用中" : "备选样式"}
+            {activeStyle === "capsule" ? t("使用中") : t("备选样式")}
           </StatusPill>
         </div>
 
         <span className="hidden flex-1 @[820px]:block" />
 
-        {/* 顶栏三段导航（复用全局 Tabs：弹簧滑动胶囊 + 悬停跟随） */}
+        {/* 顶栏四段导航（复用全局 Tabs：弹簧滑动胶囊 + 悬停跟随） */}
         <Tabs
           value={tab}
           onChange={onSwitchTab}
-          ariaLabel="胶囊灵动岛设置分组"
+          ariaLabel={t("胶囊灵动岛设置分组")}
           className="border border-jn-line"
           items={[
-            { key: "appearance", icon: "palette", label: "外观与预设" },
-            { key: "flow", icon: "spark", label: "流向与互动" },
-            { key: "linkage", icon: "navProviders", label: "联动与分身" },
+            { key: "appearance", icon: "palette", label: t("外观与预设") },
+            { key: "flow", icon: "spark", label: t("流向与互动") },
+            { key: "orb", icon: "bot", label: t("独立圆球") },
+            { key: "linkage", icon: "navProviders", label: t("联动与分身") },
           ]}
         />
 
@@ -183,7 +187,7 @@ export function CapsuleStudioView({
             disabled={disabled || savingKey("island_style")}
             onClick={onActivateCapsule}
           >
-            切换为胶囊样式
+            {t("切换为胶囊样式")}
           </Button>
         ) : (
           <button
@@ -192,19 +196,21 @@ export function CapsuleStudioView({
             className="jn-interactive inline-flex h-[34px] cursor-pointer items-center gap-1.5 rounded-full bg-jn-well px-3 text-xs font-medium text-jn-text-2 hover:bg-jn-track/70 hover:text-jn-text"
           >
             <Icon name="panelTop" size="xs" />
-            经典卡片
+            {t("经典卡片")}
           </button>
         )}
       </header>
 
-      {/* 顶部宽幅沉浸胶囊舞台 */}
-      <CapsuleStudioStage
-        settings={settings}
-        linkage={linkage}
-        previewState={previewState}
-        onPreviewStateChange={onPreviewStateChange}
-        spotlight={spotlight}
-      />
+      {/* 顶部宽幅沉浸胶囊舞台（切至「独立圆球」工坊时收起通用舞台，把视口留给 360° 轮盘编排） */}
+      {tab !== "orb" && (
+        <CapsuleStudioStage
+          settings={settings}
+          linkage={linkage}
+          previewState={previewState}
+          onPreviewStateChange={onPreviewStateChange}
+          spotlight={spotlight}
+        />
+      )}
 
       {/* 下方按分段切换的模块化 Bento 调音台 */}
       <ContentTransition identity={tab}>
@@ -236,7 +242,20 @@ export function CapsuleStudioView({
             linkageSaving={linkageSaving}
             onLinkagePatch={onLinkagePatch}
             onToggleBotOrb={() => void toggleBotOrb()}
+            onOpenOrbStudio={() => onSwitchTab("orb")}
             onSpotlight={triggerSpotlight}
+          />
+        ) : tab === "orb" ? (
+          <CapsuleOrbTab
+            settings={settings}
+            linkage={linkage}
+            activeStyle={activeStyle}
+            orbActive={orbActive}
+            orbBusy={orbBusy}
+            disabled={disabled}
+            linkageSaving={linkageSaving}
+            onLinkagePatch={onLinkagePatch}
+            onToggleBotOrb={() => void toggleBotOrb()}
           />
         ) : (
           <CapsuleLinkageTab

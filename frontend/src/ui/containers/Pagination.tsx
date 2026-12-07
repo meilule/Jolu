@@ -18,6 +18,7 @@
  * 各算一遍，且很容易算出「只有 3 个页码没有省略号」这种不一致的结果。
  */
 import { cn } from "@/lib/utils"
+import { useI18n } from "@/i18n"
 import { Icon } from "@/icons"
 import { TactileButton } from "@/motion"
 import { pageItems } from "./pageItems"
@@ -37,6 +38,7 @@ export interface PaginationProps {
 }
 
 export function Pagination({ page, pageCount, onChange, summary, className }: PaginationProps) {
+  const { t } = useI18n()
   if (pageCount <= 1) return null
   const go = (next: number) => {
     if (next < 1 || next > pageCount || next === page) return
@@ -49,7 +51,7 @@ export function Pagination({ page, pageCount, onChange, summary, className }: Pa
       <TactileButton
         variant="icon"
         type="button"
-        aria-label="上一页"
+        aria-label={t("上一页")}
         disabled={page <= 1}
         onClick={() => go(page - 1)}
         className={cn(CELL, "jn-interactive bg-jn-well text-jn-text-2 disabled:pointer-events-none disabled:opacity-45")}
@@ -65,7 +67,7 @@ export function Pagination({ page, pageCount, onChange, summary, className }: Pa
           <button
             key={item}
             type="button"
-            aria-label={`第 ${item} 页`}
+            aria-label={t("第 {page} 页", { page: item })}
             aria-current="page"
             onClick={() => go(item)}
             className={cn(CELL, "jn-interactive jn-no-press bg-jn-primary text-jn-on-primary")}
@@ -77,7 +79,7 @@ export function Pagination({ page, pageCount, onChange, summary, className }: Pa
             key={item}
             variant="icon"
             type="button"
-            aria-label={`第 ${item} 页`}
+            aria-label={t("第 {page} 页", { page: item })}
             onClick={() => go(item)}
             className={cn(CELL, "jn-interactive bg-jn-well text-jn-text-2")}
           >
@@ -88,7 +90,7 @@ export function Pagination({ page, pageCount, onChange, summary, className }: Pa
       <TactileButton
         variant="icon"
         type="button"
-        aria-label="下一页"
+        aria-label={t("下一页")}
         disabled={page >= pageCount}
         onClick={() => go(page + 1)}
         className={cn(CELL, "jn-interactive bg-jn-well text-jn-text-2 disabled:pointer-events-none disabled:opacity-45")}

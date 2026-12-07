@@ -1,11 +1,15 @@
+import { t } from "../i18n/core.ts"
+
 /** 仅用本轮任务开始时间计算耗时，不用日志更新时间代替。 */
 export function sessionElapsed(startedAtMs: number | undefined, now: number): string {
-  if (startedAtMs == null || !Number.isFinite(startedAtMs)) return "耗时未知"
+  if (startedAtMs == null || !Number.isFinite(startedAtMs)) return t("耗时未知")
   const seconds = Math.max(0, Math.floor((now - startedAtMs) / 1000))
   const hours = Math.floor(seconds / 3600)
   const minutes = Math.floor(seconds % 3600 / 60)
   const remainder = seconds % 60
+  const mm = String(minutes).padStart(2, "0")
+  const ss = String(remainder).padStart(2, "0")
   return hours > 0
-    ? `${hours}时${String(minutes).padStart(2, "0")}分${String(remainder).padStart(2, "0")}秒`
-    : `${minutes}分${String(remainder).padStart(2, "0")}秒`
+    ? t("{hours}时{mm}分{ss}秒", { hours, mm, ss })
+    : t("{minutes}分{ss}秒", { minutes, ss })
 }

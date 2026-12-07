@@ -1,3 +1,4 @@
+import { useI18n } from "@/i18n"
 import { cn } from "@/lib/utils"
 import type { IslandLinkageDto } from "@/lib/api"
 import type { BotExpr } from "@/lib/botExpression"
@@ -29,6 +30,7 @@ export function TutorialSceneWarn({
   manualSwitched: boolean
   onSwitch: () => void
 }) {
+  const { t } = useI18n()
   const fallbackOn = Boolean(linkage.quota_suggest_fallback)
   const feedbackOn = Boolean(linkage.route_feedback)
   const risingPct = subPhase === 0 ? Math.max(45, warnAt - 22) : subPhase === 1 ? Math.max(58, warnAt - 6) : warnAt
@@ -68,13 +70,13 @@ export function TutorialSceneWarn({
             <div className="flex items-center gap-2 whitespace-nowrap">
               <Icon name="check" size="sm" className="text-jn-primary" />
               <PlatformLogo platform="codex" size={16} className="!text-white" />
-              <span className="text-[13px] font-bold text-jn-primary">已改用 Codex · 余量 76%</span>
+              <span className="text-[13px] font-bold text-jn-primary">{t("已改用 Codex · 余量 76%")}</span>
             </div>
           ) : (
             <div className="flex items-center gap-2 whitespace-nowrap">
               <AnimatedNumber
                 value={currentPct}
-                format={(v) => `5h 额度 ${Math.round(v)}%`}
+                format={(v) => t("5h 额度 {percent}%", { percent: Math.round(v) })}
                 className={cn(
                   "tnum font-mono text-[13px] font-bold",
                   isOverThreshold ? "text-jn-warning" : "text-white",
@@ -88,7 +90,7 @@ export function TutorialSceneWarn({
                     : "bg-jn-primary/20 text-jn-primary",
                 )}
               >
-                {isOverThreshold ? (feedbackOn ? "已达预警阈值" : "静态水位提醒") : "用量上升中"}
+                {isOverThreshold ? (feedbackOn ? t("已达预警阈值") : t("静态水位提醒")) : t("用量上升中")}
               </span>
             </div>
           )}
@@ -109,9 +111,9 @@ export function TutorialSceneWarn({
               className="flex h-[42px] cursor-pointer items-center gap-2 border border-jn-warning/55 pl-3.5 pr-2 text-xs font-semibold"
             >
               <Icon name="shuffle" size="sm" className="text-jn-warning" />
-              <span className="whitespace-nowrap">同分组推荐 Codex · 余 76%</span>
+              <span className="whitespace-nowrap">{t("同分组推荐 Codex · 余 76%")}</span>
               <span className="inline-flex h-6 items-center rounded-full bg-jn-primary px-2.5 text-[11px] font-bold text-jn-on-primary">
-                改用
+                {t("改用")}
               </span>
             </m.button>
           )}
@@ -124,7 +126,7 @@ export function TutorialSceneWarn({
         y={subPhase === 1 ? 8 : 14}
         pressing={subPhase === 1}
         rippleKey={subPhase === 1 ? 1 : 0}
-        label={subPhase === 1 ? "点击「改用」" : "已切至余量来源"}
+        label={subPhase === 1 ? t("点击「改用」") : t("已切至余量来源")}
         reduced={reduced}
       />
     </div>

@@ -1,5 +1,6 @@
 import type { AppSettings, IslandLinkageDto } from "./api.ts"
 import type { CapsulePresetId } from "./islandPresets.ts"
+import { t } from "../i18n/core.ts"
 
 export type CapsuleStudioState = "route" | "warn" | "dock" | "theater" | "orb"
 export type ClassicStudioState = "collapsed" | "expanded" | "docked"
@@ -120,34 +121,34 @@ export function buildEnabledCapsuleScenes(
   const raw: Omit<EnabledCapsuleScene, "num">[] = [
     {
       id: "route",
-      label: linkage.show_route_flow ? "路由流向" : "极简 Token",
+      label: linkage.show_route_flow ? t("路由流向") : t("极简 Token"),
       summary: linkage.show_route_flow
         ? linkage.multi_tool_stack
-          ? "多工具流向与实时增量"
-          : "实时流向与 Token 增量"
-        : "仅保留账号名与今日用量",
+          ? t("多工具流向与实时增量")
+          : t("实时流向与 Token 增量")
+        : t("仅保留账号名与今日用量"),
     },
   ]
 
   if (linkage.route_feedback || linkage.quota_suggest_fallback) {
     raw.push({
       id: "warn",
-      label: "额度预警",
+      label: t("额度预警"),
       summary: linkage.quota_suggest_fallback
-        ? `达 ${linkage.quota_warn_percent ?? 80}% 预警并推荐接替来源`
-        : `达 ${linkage.quota_warn_percent ?? 80}% 触发水位提醒`,
+        ? t("达 {percent}% 预警并推荐接替来源", { percent: linkage.quota_warn_percent ?? 80 })
+        : t("达 {percent}% 触发水位提醒", { percent: linkage.quota_warn_percent ?? 80 }),
     })
   }
 
   if (settings.dock_enabled || linkage.automation_bubble) {
     raw.push({
       id: "dock",
-      label: settings.dock_enabled ? "贴边停靠" : "任务气泡",
+      label: settings.dock_enabled ? t("贴边停靠") : t("任务气泡"),
       summary: settings.dock_enabled
         ? settings.island_horizontal_dock_full !== false
-          ? "顶底贴边常显完整胶囊"
-          : "贴边自动收起为小耳"
-        : "自动化等额度分离气泡",
+          ? t("顶底贴边常显完整胶囊")
+          : t("贴边自动收起为小耳")
+        : t("自动化等额度分离气泡"),
     })
   }
 
@@ -159,22 +160,22 @@ export function buildEnabledCapsuleScenes(
   ) {
     raw.push({
       id: "theater",
-      label: "小剧场",
+      label: t("小剧场"),
       summary: linkage.props_theater
-        ? "道具登场与里程碑彩蛋"
+        ? t("道具登场与里程碑彩蛋")
         : linkage.daily_recap
-          ? "傍晚回顾与互动反馈"
-          : "Bot 互动彩蛋",
+          ? t("傍晚回顾与互动反馈")
+          : t("Bot 互动彩蛋"),
     })
   }
 
   if (linkage.bot_orb_enabled) {
     raw.push({
       id: "orb",
-      label: "独立圆球",
+      label: t("独立圆球"),
       summary: linkage.bot_orb_auto_hide
-        ? "拖出悬浮桌宠 · 360° 轮盘与半隐"
-        : "拖出悬浮桌宠 · 360° 三盘轮盘",
+        ? t("拖出悬浮桌宠 · 360° 轮盘与半隐")
+        : t("拖出悬浮桌宠 · 360° 三盘轮盘"),
     })
   }
 
@@ -200,33 +201,33 @@ export function buildSceneTutorialBeats(
       {
         id: "stream",
         stepNum: "01",
-        title: flowOn ? "实时请求流向" : "极简 Token 常驻",
-        gesture: "触发：AI 工具发起对话",
+        title: flowOn ? t("实时请求流向") : t("极简 Token 常驻"),
+        gesture: t("触发：AI 工具发起对话"),
         detail: flowOn
-          ? "胶囊即时展开「工具 → 分组 · 账号 + Token 增量」，Bot 绿眼同步扫视数据流"
-          : "已关闭流向图：胶囊保持最短宽幅，仅静默展示账号名与今日累计用量",
+          ? t("胶囊即时展开「工具 → 分组 · 账号 + Token 增量」，Bot 绿眼同步扫视数据流")
+          : t("已关闭流向图：胶囊保持最短宽幅，仅静默展示账号名与今日累计用量"),
         active: flowOn,
         durationMs: 3600,
       },
       {
         id: "stack",
         stepNum: "02",
-        title: "多工具并发叠放",
-        gesture: "触发：Claude 与 Codex 同时写入",
+        title: t("多工具并发叠放"),
+        gesture: t("触发：Claude 与 Codex 同时写入"),
         detail: stackOn
-          ? "多个 AI 工具同时工作时，左侧自动叠放最多 3 枚工具图标，一眼看清并发状态"
-          : "已关闭多工具叠放：并发写入时只展示当前主工具图标，界面更安静",
+          ? t("多个 AI 工具同时工作时，左侧自动叠放最多 3 枚工具图标，一眼看清并发状态")
+          : t("已关闭多工具叠放：并发写入时只展示当前主工具图标，界面更安静"),
         active: stackOn,
         durationMs: 3600,
       },
       {
         id: "reroute",
         stepNum: "03",
-        title: "上游限流改道提示",
-        gesture: "触发：上游 429 拒绝或自动改道",
+        title: t("上游限流改道提示"),
+        gesture: t("触发：上游 429 拒绝或自动改道"),
         detail: feedbackOn
-          ? "上游异常时胶囊橙色变形 1.5 秒提示「已自动改道 Codex」，随后自动恢复绿态"
-          : "已关闭改道变形：中转仍会默默切换备用路线，但胶囊不再弹出 1.5 秒提示",
+          ? t("上游异常时胶囊橙色变形 1.5 秒提示「已自动改道 Codex」，随后自动恢复绿态")
+          : t("已关闭改道变形：中转仍会默默切换备用路线，但胶囊不再弹出 1.5 秒提示"),
         active: feedbackOn,
         durationMs: 4000,
       },
@@ -240,31 +241,31 @@ export function buildSceneTutorialBeats(
       {
         id: "rising",
         stepNum: "01",
-        title: `水位逼近 ${warnAt}% 阈值`,
-        gesture: `规则：5h 用量达到 ${warnAt}% 自动警戒`,
-        detail: `Bot 外圈 5 小时进度环随消耗平滑推进，到达 ${warnAt}% 时从薄荷绿转为琥珀橙`,
+        title: t("水位逼近 {percent}% 阈值", { percent: warnAt }),
+        gesture: t("规则：5h 用量达到 {percent}% 自动警戒", { percent: warnAt }),
+        detail: t("Bot 外圈 5 小时进度环随消耗平滑推进，到达 {percent}% 时从薄荷绿转为琥珀橙", { percent: warnAt }),
         active: true,
         durationMs: 3400,
       },
       {
         id: "alert",
         stepNum: "02",
-        title: "高水位告警微表情",
-        gesture: "自动状态：免打扰下自动降噪",
+        title: t("高水位告警微表情"),
+        gesture: t("自动状态：免打扰下自动降噪"),
         detail: feedbackOn
-          ? `Bot 切为担忧表情并点亮琥珀光晕，胶囊提示「5h 额度 ${warnAt}% · 高水位」`
-          : "改道与提醒动画已关闭：仅以静态琥珀数字提醒水位，不触发告警微动画",
+          ? t("Bot 切为担忧表情并点亮琥珀光晕，胶囊提示「5h 额度 {percent}% · 高水位」", { percent: warnAt })
+          : t("改道与提醒动画已关闭：仅以静态琥珀数字提醒水位，不触发告警微动画"),
         active: feedbackOn,
         durationMs: 3400,
       },
       {
         id: "fallback",
         stepNum: "03",
-        title: "推荐接替来源 · 一键改用",
-        gesture: "操作：点击右侧气泡「改用」",
+        title: t("推荐接替来源 · 一键改用"),
+        gesture: t("操作：点击右侧气泡「改用」"),
         detail: fallbackOn
-          ? "右侧弹出同分组有余量的接替账号气泡，点一下立即优先切往 Codex 继续写码"
-          : "已关闭接替推荐：触发预警时不弹出右侧接替气泡，保持单胶囊紧凑形态",
+          ? t("右侧弹出同分组有余量的接替账号气泡，点一下立即优先切往 Codex 继续写码")
+          : t("已关闭接替推荐：触发预警时不弹出右侧接替气泡，保持单胶囊紧凑形态"),
         active: fallbackOn,
         durationMs: 4000,
       },
@@ -279,35 +280,35 @@ export function buildSceneTutorialBeats(
       {
         id: "drag_to_edge",
         stepNum: "01",
-        title: dockOn ? "拖至边缘自动磁吸" : "仅自由悬浮定位",
-        gesture: "操作：按住胶囊空白处拖向屏幕顶/侧边",
+        title: dockOn ? t("拖至边缘自动磁吸") : t("仅自由悬浮定位"),
+        gesture: t("操作：按住胶囊空白处拖向屏幕顶/侧边"),
         detail: dockOn
-          ? "靠近屏幕顶边、底边或左右边缘时亮起磁吸导轨，松手即贴边对齐不遮代码"
-          : "已关闭贴边停靠：胶囊可停留在桌面任意位置，拖到边缘不会自动吸附",
+          ? t("靠近屏幕顶边、底边或左右边缘时亮起磁吸导轨，松手即贴边对齐不遮代码")
+          : t("已关闭贴边停靠：胶囊可停留在桌面任意位置，拖到边缘不会自动吸附"),
         active: dockOn,
         durationMs: 3800,
       },
       {
         id: "dock_state",
         stepNum: "02",
-        title: fullOn ? "上下贴边保持完整" : "贴边收起小耳 · 悬停探出",
-        gesture: fullOn ? "当前策略：顶/底贴边常显完整胶囊" : "操作：鼠标移至边缘小耳 150ms",
+        title: fullOn ? t("上下贴边保持完整") : t("贴边收起小耳 · 悬停探出"),
+        gesture: fullOn ? t("当前策略：顶/底贴边常显完整胶囊") : t("操作：鼠标移至边缘小耳 150ms"),
         detail: !dockOn
-          ? "请先开启「贴边停靠」后再调整上下贴边形态"
+          ? t("请先开启「贴边停靠」后再调整上下贴边形态")
           : fullOn
-            ? "停靠屏幕顶部或底部时保持完整信息条（左右贴边仍自动缩成迷你小耳）"
-            : "停靠后自动收成 48px 极小贴边耳，光标轻轻悬停即弹簧滑出完整胶囊",
+            ? t("停靠屏幕顶部或底部时保持完整信息条（左右贴边仍自动缩成迷你小耳）")
+            : t("停靠后自动收成 48px 极小贴边耳，光标轻轻悬停即弹簧滑出完整胶囊"),
         active: dockOn,
         durationMs: 3800,
       },
       {
         id: "automation",
         stepNum: "03",
-        title: "自动化等额度气泡",
-        gesture: "触发：定时自动化任务排队等待恢复",
+        title: t("自动化等额度气泡"),
+        gesture: t("触发：定时自动化任务排队等待恢复"),
         detail: autoOn
-          ? "定时任务因额度不足暂停时，胶囊旁弹分离气泡提醒等待倒计时，恢复后自动续跑"
-          : "已关闭自动化气泡：任务仍在后台静默等待续跑，但不再在胶囊旁弹出分离气泡",
+          ? t("定时任务因额度不足暂停时，胶囊旁弹分离气泡提醒等待倒计时，恢复后自动续跑")
+          : t("已关闭自动化气泡：任务仍在后台静默等待续跑，但不再在胶囊旁弹出分离气泡"),
         active: autoOn,
         durationMs: 3600,
       },
@@ -323,44 +324,44 @@ export function buildSceneTutorialBeats(
       {
         id: "props",
         stepNum: "01",
-        title: "Bot 道具与小剧场",
-        gesture: "触发：签到、额度重置或深夜加班",
+        title: t("Bot 道具与小剧场"),
+        gesture: t("触发：签到、额度重置或深夜加班"),
         detail: propsOn
-          ? "特殊时刻 Bot 会拿出热咖啡等小道具并弹出暖心气泡，每次只轻柔登场一次"
-          : "已关闭道具小剧场：Bot 不再佩戴咖啡等场景道具，也不弹出剧场气泡",
+          ? t("特殊时刻 Bot 会拿出热咖啡等小道具并弹出暖心气泡，每次只轻柔登场一次")
+          : t("已关闭道具小剧场：Bot 不再佩戴咖啡等场景道具，也不弹出剧场气泡"),
         active: propsOn,
         durationMs: 3600,
       },
       {
         id: "confetti",
         stepNum: "02",
-        title: "里程碑彩带庆祝",
-        gesture: "触发：今日 Token 首次越过 1M / 10M",
+        title: t("里程碑彩带庆祝"),
+        gesture: t("触发：今日 Token 首次越过 1M / 10M"),
         detail: confettiOn
-          ? "累计用量突破百万级里程碑时，胶囊上方撒出轻量彩带并点亮突破勋章"
-          : "已关闭里程碑彩带：达到 1M / 10M 时仅安静累计数字，不触发庆祝粒子",
+          ? t("累计用量突破百万级里程碑时，胶囊上方撒出轻量彩带并点亮突破勋章")
+          : t("已关闭里程碑彩带：达到 1M / 10M 时仅安静累计数字，不触发庆祝粒子"),
         active: confettiOn,
         durationMs: 3600,
       },
       {
         id: "poke",
         stepNum: "03",
-        title: "戳一戳眨眼 / 连戳挤眼",
-        gesture: "操作：单击 Bot 眨眼 · 连戳 3 次挤眼 > <",
+        title: t("戳一戳眨眼 / 连戳挤眼"),
+        gesture: t("操作：单击 Bot 眨眼 · 连戳 3 次挤眼 > <"),
         detail: pokeOn
-          ? "空闲时轻点 Bot 头部会开心眨眼跳动，连续戳 3 次会害羞挤眼（告警期自动静音）"
-          : "已关闭戳一戳反应：点击 Bot 仅做常规交互，不触发眨眼与挤眼彩蛋",
+          ? t("空闲时轻点 Bot 头部会开心眨眼跳动，连续戳 3 次会害羞挤眼（告警期自动静音）")
+          : t("已关闭戳一戳反应：点击 Bot 仅做常规交互，不触发眨眼与挤眼彩蛋"),
         active: pokeOn,
         durationMs: 4000,
       },
       {
         id: "recap",
         stepNum: "04",
-        title: "傍晚今日回顾与成就",
-        gesture: "触发：18:00 后空闲满 30 分钟",
+        title: t("傍晚今日回顾与成就"),
+        gesture: t("触发：18:00 后空闲满 30 分钟"),
         detail: recapOn
-          ? "结束一天编码稍作休息时，轻巧弹出今日 Token 总结与已解锁成就卡"
-          : "已关闭今日回顾：傍晚空闲时不主动弹出总结卡片",
+          ? t("结束一天编码稍作休息时，轻巧弹出今日 Token 总结与已解锁成就卡")
+          : t("已关闭今日回顾：傍晚空闲时不主动弹出总结卡片"),
         active: recapOn,
         durationMs: 3600,
       },
@@ -376,50 +377,50 @@ export function buildSceneTutorialBeats(
     {
       id: "pull_out",
       stepNum: "01",
-      title: orbOn ? "按住 Bot 拉丝拖出圆球" : "独立圆球总开关已关闭",
-      gesture: orbOn ? "操作：按住胶囊左侧 Bot 拖动 ≥ 36px" : "开启下方「允许拖出独立圆球」体验",
+      title: orbOn ? t("按住 Bot 拉丝拖出圆球") : t("独立圆球总开关已关闭"),
+      gesture: orbOn ? t("操作：按住胶囊左侧 Bot 拖动 ≥ 36px") : t("开启下方「允许拖出独立圆球」体验"),
       detail: orbOn
         ? soundOn
-          ? "拉开弹性牵引丝达到阈值后「啵！」一声脱壳，化作 1:1 独立圆形悬浮桌宠（含轻音效）"
-          : "拉开弹性牵引丝达到阈值后平滑脱壳，化作 1:1 独立圆形悬浮桌宠（当前为静音）"
-        : "关闭总开关后无法从胶囊拖出，已外出的独立圆球也会立刻自动召回主胶囊",
+          ? t("拉开弹性牵引丝达到阈值后「啵！」一声脱壳，化作 1:1 独立圆形悬浮桌宠（含轻音效）")
+          : t("拉开弹性牵引丝达到阈值后平滑脱壳，化作 1:1 独立圆形悬浮桌宠（当前为静音）")
+        : t("关闭总开关后无法从胶囊拖出，已外出的独立圆球也会立刻自动召回主胶囊"),
       active: orbOn,
       durationMs: 4200,
     },
     {
       id: "wheel_360",
       stepNum: "02",
-      title: "长按呼出 360° 三盘轮盘",
-      gesture: "操作：长按圆球 380ms · 滚轮切 3 盘 · 点中心关闭",
+      title: t("长按呼出 360° 三盘轮盘"),
+      gesture: t("操作：长按圆球 380ms · 滚轮切 3 盘 · 点中心关闭"),
       detail: orbOn
-        ? "6 枚圆形图标沿 360° 展开（AI 效能 / 桌宠互动 / 轻工具），松手即触发，点中心或失焦秒关"
-        : "需先开启「允许拖出独立圆球」后，才能在独立圆球上呼出 360° 三盘轮盘",
+        ? t("6 枚圆形图标沿 360° 展开（AI 效能 / 桌宠互动 / 轻工具），松手即触发，点中心或失焦秒关")
+        : t("需先开启「允许拖出独立圆球」后，才能在独立圆球上呼出 360° 三盘轮盘"),
       active: orbOn,
       durationMs: 4400,
     },
     {
       id: "touch_play",
       stepNum: "03",
-      title: "桌宠触摸彩蛋",
-      gesture: "操作：轻揉 600ms 摸头杀 · 连戳 3 次 360° 翻滚",
+      title: t("桌宠触摸彩蛋"),
+      gesture: t("操作：轻揉 600ms 摸头杀 · 连戳 3 次 360° 翻滚"),
       detail: !orbOn
-        ? "需先开启「允许拖出独立圆球」"
+        ? t("需先开启「允许拖出独立圆球」")
         : touchOn
-          ? "轻揉圆球触发弯月眼「摸头杀」，快速来回摇晃会摇晕，连点 3 次原地 360° 翻滚"
-          : "已关闭触摸彩蛋：不再触发摸头、摇晕与翻滚，但完整保留自由拖动与 360° 轮盘",
+          ? t("轻揉圆球触发弯月眼「摸头杀」，快速来回摇晃会摇晕，连点 3 次原地 360° 翻滚")
+          : t("已关闭触摸彩蛋：不再触发摸头、摇晕与翻滚，但完整保留自由拖动与 360° 轮盘"),
       active: touchOn,
       durationMs: 4200,
     },
     {
       id: "edge_and_recall",
       stepNum: "04",
-      title: autoHideOn ? "靠边半隐与 60px 磁吸回巢" : "60px 磁吸回巢（半隐已关）",
-      gesture: "操作：拖近屏幕边缘避让 · 拖回主胶囊 60px 内吸回",
+      title: autoHideOn ? t("靠边半隐与 60px 磁吸回巢") : t("60px 磁吸回巢（半隐已关）"),
+      gesture: t("操作：拖近屏幕边缘避让 · 拖回主胶囊 60px 内吸回"),
       detail: !orbOn
-        ? "需先开启「允许拖出独立圆球」"
+        ? t("需先开启「允许拖出独立圆球」")
         : autoHideOn
-          ? "贴近屏边或全屏游戏/视频时自动侧身半隐；拖回主胶囊 60px 内即「咻」地磁吸回巢"
-          : "已关闭靠边半隐（圆球始终完整显示）；拖回主胶囊 60px 内仍可一键磁吸回巢",
+          ? t("贴近屏边或全屏游戏/视频时自动侧身半隐；拖回主胶囊 60px 内即「咻」地磁吸回巢")
+          : t("已关闭靠边半隐（圆球始终完整显示）；拖回主胶囊 60px 内仍可一键磁吸回巢"),
       active: orbOn,
       durationMs: 4400,
     },
@@ -434,52 +435,52 @@ export function buildSceneFeatureChips(
 ): SceneFeatureChip[] {
   if (state === "route") {
     return [
-      { key: "show_route_flow", label: "流向图", on: Boolean(linkage.show_route_flow) },
+      { key: "show_route_flow", label: t("流向图"), on: Boolean(linkage.show_route_flow) },
       {
         key: "multi_tool_stack",
-        label: "多工具叠放",
+        label: t("多工具叠放"),
         on: Boolean(linkage.show_route_flow && linkage.multi_tool_stack),
       },
-      { key: "route_feedback", label: "改道提示", on: Boolean(linkage.route_feedback) },
+      { key: "route_feedback", label: t("改道提示"), on: Boolean(linkage.route_feedback) },
     ]
   }
   if (state === "warn") {
     return [
-      { key: "quota_warn_percent", label: `阈值 ${linkage.quota_warn_percent ?? 80}%`, on: true },
-      { key: "route_feedback", label: "改道变形", on: Boolean(linkage.route_feedback) },
-      { key: "quota_suggest_fallback", label: "接替推荐", on: Boolean(linkage.quota_suggest_fallback) },
+      { key: "quota_warn_percent", label: t("阈值 {percent}%", { percent: linkage.quota_warn_percent ?? 80 }), on: true },
+      { key: "route_feedback", label: t("改道变形"), on: Boolean(linkage.route_feedback) },
+      { key: "quota_suggest_fallback", label: t("接替推荐"), on: Boolean(linkage.quota_suggest_fallback) },
     ]
   }
   if (state === "dock") {
     return [
-      { key: "dock_enabled", label: "贴边吸附", on: Boolean(settings.dock_enabled) },
+      { key: "dock_enabled", label: t("贴边吸附"), on: Boolean(settings.dock_enabled) },
       {
         key: "island_horizontal_dock_full",
-        label: settings.island_horizontal_dock_full !== false ? "顶底常显" : "顶底收起",
+        label: settings.island_horizontal_dock_full !== false ? t("顶底常显") : t("顶底收起"),
         on: Boolean(settings.dock_enabled && settings.island_horizontal_dock_full !== false),
       },
-      { key: "automation_bubble", label: "自动化气泡", on: Boolean(linkage.automation_bubble) },
+      { key: "automation_bubble", label: t("自动化气泡"), on: Boolean(linkage.automation_bubble) },
     ]
   }
   if (state === "theater") {
     return [
-      { key: "props_theater", label: "道具剧场", on: Boolean(linkage.props_theater) },
-      { key: "milestone_confetti", label: "里程碑彩带", on: Boolean(linkage.milestone_confetti) },
-      { key: "poke_reaction", label: "戳一戳", on: Boolean(linkage.poke_reaction) },
-      { key: "daily_recap", label: "今日回顾", on: Boolean(linkage.daily_recap) },
+      { key: "props_theater", label: t("道具剧场"), on: Boolean(linkage.props_theater) },
+      { key: "milestone_confetti", label: t("里程碑彩带"), on: Boolean(linkage.milestone_confetti) },
+      { key: "poke_reaction", label: t("戳一戳"), on: Boolean(linkage.poke_reaction) },
+      { key: "daily_recap", label: t("今日回顾"), on: Boolean(linkage.daily_recap) },
     ]
   }
   const orbOn = Boolean(linkage.bot_orb_enabled)
   const soundMutedByDnd = orbOn && Boolean(linkage.bot_orb_sound) && Boolean(settings.dnd)
   return [
-    { key: "bot_orb_enabled", label: "拖出圆球", on: orbOn },
+    { key: "bot_orb_enabled", label: t("拖出圆球"), on: orbOn },
     {
       key: "bot_orb_sound",
-      label: soundMutedByDnd ? "免打扰静音" : "互动音效",
+      label: soundMutedByDnd ? t("免打扰静音") : t("互动音效"),
       on: orbOn && Boolean(linkage.bot_orb_sound) && !settings.dnd,
     },
-    { key: "bot_orb_touch_play", label: "触摸彩蛋", on: orbOn && Boolean(linkage.bot_orb_touch_play) },
-    { key: "bot_orb_auto_hide", label: "靠边半隐", on: orbOn && Boolean(linkage.bot_orb_auto_hide) },
+    { key: "bot_orb_touch_play", label: t("触摸彩蛋"), on: orbOn && Boolean(linkage.bot_orb_touch_play) },
+    { key: "bot_orb_auto_hide", label: t("靠边半隐"), on: orbOn && Boolean(linkage.bot_orb_auto_hide) },
   ]
 }
 
@@ -491,7 +492,7 @@ export function resolveSwitchSpotlight(input: SwitchSpotlightInput): DemoSpotlig
         state: "route",
         beatId: "stream",
         action: "route_flow",
-        badge: input.value ? "已开启 · 实时路由流向" : "已关闭 · 切换极简 Token 态",
+        badge: input.value ? t("已开启 · 实时路由流向") : t("已关闭 · 切换极简 Token 态"),
         enabled: input.value,
       }
     case "route_feedback":
@@ -499,7 +500,7 @@ export function resolveSwitchSpotlight(input: SwitchSpotlightInput): DemoSpotlig
         state: "route",
         beatId: "reroute",
         action: "reroute_flash",
-        badge: input.value ? "已开启 · 改道自动变形提示" : "已关闭 · 改道保持静默",
+        badge: input.value ? t("已开启 · 改道自动变形提示") : t("已关闭 · 改道保持静默"),
         enabled: input.value,
       }
     case "multi_tool_stack":
@@ -507,7 +508,7 @@ export function resolveSwitchSpotlight(input: SwitchSpotlightInput): DemoSpotlig
         state: "route",
         beatId: "stack",
         action: "multi_stack",
-        badge: input.value ? "已开启 · 多工具叠放" : "已关闭 · 仅显示单工具",
+        badge: input.value ? t("已开启 · 多工具叠放") : t("已关闭 · 仅显示单工具"),
         enabled: input.value,
       }
     case "quota_warn_percent":
@@ -515,7 +516,7 @@ export function resolveSwitchSpotlight(input: SwitchSpotlightInput): DemoSpotlig
         state: "warn",
         beatId: "alert",
         action: "warn_fallback",
-        badge: `预警阈值已设为 ${input.value}%`,
+        badge: t("预警阈值已设为 {percent}%", { percent: input.value }),
         enabled: true,
       }
     case "quota_suggest_fallback":
@@ -523,7 +524,7 @@ export function resolveSwitchSpotlight(input: SwitchSpotlightInput): DemoSpotlig
         state: "warn",
         beatId: "fallback",
         action: "warn_fallback",
-        badge: input.value ? "已开启 · 预警推荐接替来源" : "已关闭 · 预警不弹接替泡",
+        badge: input.value ? t("已开启 · 预警推荐接替来源") : t("已关闭 · 预警不弹接替泡"),
         enabled: input.value,
       }
     case "dock_enabled":
@@ -531,7 +532,7 @@ export function resolveSwitchSpotlight(input: SwitchSpotlightInput): DemoSpotlig
         state: "dock",
         beatId: "drag_to_edge",
         action: "dock_snap",
-        badge: input.value ? "已开启 · 拖至边缘磁吸停靠" : "已关闭 · 仅自由悬浮",
+        badge: input.value ? t("已开启 · 拖至边缘磁吸停靠") : t("已关闭 · 仅自由悬浮"),
         enabled: input.value,
       }
     case "island_horizontal_dock_full":
@@ -539,7 +540,7 @@ export function resolveSwitchSpotlight(input: SwitchSpotlightInput): DemoSpotlig
         state: "dock",
         beatId: "dock_state",
         action: "dock_snap",
-        badge: input.value ? "顶底贴边 · 保持完整胶囊" : "顶底贴边 · 自动收起小图标",
+        badge: input.value ? t("顶底贴边 · 保持完整胶囊") : t("顶底贴边 · 自动收起小图标"),
         enabled: input.value,
       }
     case "automation_bubble":
@@ -547,7 +548,7 @@ export function resolveSwitchSpotlight(input: SwitchSpotlightInput): DemoSpotlig
         state: "dock",
         beatId: "automation",
         action: "automation_bubble",
-        badge: input.value ? "已开启 · 自动化等额度气泡" : "已关闭 · 隐藏等待气泡",
+        badge: input.value ? t("已开启 · 自动化等额度气泡") : t("已关闭 · 隐藏等待气泡"),
         enabled: input.value,
       }
     case "props_theater":
@@ -555,7 +556,7 @@ export function resolveSwitchSpotlight(input: SwitchSpotlightInput): DemoSpotlig
         state: "theater",
         beatId: "props",
         action: "props_coffee",
-        badge: input.value ? "已开启 · Bot 道具小剧场" : "已关闭 · 隐藏道具与剧场泡",
+        badge: input.value ? t("已开启 · Bot 道具小剧场") : t("已关闭 · 隐藏道具与剧场泡"),
         enabled: input.value,
       }
     case "milestone_confetti":
@@ -563,7 +564,7 @@ export function resolveSwitchSpotlight(input: SwitchSpotlightInput): DemoSpotlig
         state: "theater",
         beatId: "confetti",
         action: "confetti_burst",
-        badge: input.value ? "已开启 · 里程碑彩带" : "已关闭 · 突破不撒彩带",
+        badge: input.value ? t("已开启 · 里程碑彩带") : t("已关闭 · 突破不撒彩带"),
         enabled: input.value,
       }
     case "poke_reaction":
@@ -571,7 +572,7 @@ export function resolveSwitchSpotlight(input: SwitchSpotlightInput): DemoSpotlig
         state: "theater",
         beatId: "poke",
         action: "poke_demo",
-        badge: input.value ? "已开启 · 戳一戳眨眼反应" : "已关闭 · 点击 Bot 静默",
+        badge: input.value ? t("已开启 · 戳一戳眨眼反应") : t("已关闭 · 点击 Bot 静默"),
         enabled: input.value,
       }
     case "daily_recap":
@@ -579,7 +580,7 @@ export function resolveSwitchSpotlight(input: SwitchSpotlightInput): DemoSpotlig
         state: "theater",
         beatId: "recap",
         action: "daily_recap",
-        badge: input.value ? "已开启 · 今日回顾与成就" : "已关闭 · 不弹今日回顾卡",
+        badge: input.value ? t("已开启 · 今日回顾与成就") : t("已关闭 · 不弹今日回顾卡"),
         enabled: input.value,
       }
     case "bot_all":
@@ -587,7 +588,7 @@ export function resolveSwitchSpotlight(input: SwitchSpotlightInput): DemoSpotlig
         state: "theater",
         beatId: input.value ? "confetti" : "props",
         action: input.value ? "confetti_burst" : "props_coffee",
-        badge: input.value ? "已开启全部 Bot 互动彩蛋" : "已静默全部 Bot 互动彩蛋",
+        badge: input.value ? t("已开启全部 Bot 互动彩蛋") : t("已静默全部 Bot 互动彩蛋"),
         enabled: input.value,
       }
     case "bot_orb_enabled":
@@ -595,7 +596,7 @@ export function resolveSwitchSpotlight(input: SwitchSpotlightInput): DemoSpotlig
         state: "orb",
         beatId: "pull_out",
         action: input.value ? "orb_detach" : "orb_recall",
-        badge: input.value ? "已开启 · 拖出独立 Bot 圆球" : "已关闭 · 自动召回圆球",
+        badge: input.value ? t("已开启 · 拖出独立 Bot 圆球") : t("已关闭 · 自动召回圆球"),
         enabled: input.value,
       }
     case "bot_orb_sound":
@@ -603,7 +604,7 @@ export function resolveSwitchSpotlight(input: SwitchSpotlightInput): DemoSpotlig
         state: "orb",
         beatId: "pull_out",
         action: "orb_sound",
-        badge: input.value ? "已开启 · 圆球互动音效" : "已静音 · 圆球不再发声",
+        badge: input.value ? t("已开启 · 圆球互动音效") : t("已静音 · 圆球不再发声"),
         enabled: input.value,
       }
     case "bot_orb_touch_play":
@@ -611,7 +612,7 @@ export function resolveSwitchSpotlight(input: SwitchSpotlightInput): DemoSpotlig
         state: "orb",
         beatId: "touch_play",
         action: "orb_touch",
-        badge: input.value ? "已开启 · 摸头 / 翻滚彩蛋" : "已关闭 · 仅保留拖拽与轮盘",
+        badge: input.value ? t("已开启 · 摸头 / 翻滚彩蛋") : t("已关闭 · 仅保留拖拽与轮盘"),
         enabled: input.value,
       }
     case "bot_orb_auto_hide":
@@ -619,7 +620,7 @@ export function resolveSwitchSpotlight(input: SwitchSpotlightInput): DemoSpotlig
         state: "orb",
         beatId: "edge_and_recall",
         action: "orb_auto_hide",
-        badge: input.value ? "已开启 · 靠边半隐防打扰" : "已关闭 · 圆球始终完整可见",
+        badge: input.value ? t("已开启 · 靠边半隐防打扰") : t("已关闭 · 圆球始终完整可见"),
         enabled: input.value,
       }
     case "dnd":
@@ -627,7 +628,7 @@ export function resolveSwitchSpotlight(input: SwitchSpotlightInput): DemoSpotlig
         state: "route",
         beatId: "stream",
         action: "calm_dnd",
-        badge: input.value ? "免打扰已开 · 动效与音效自动降噪" : "免打扰已关 · 恢复实时提醒",
+        badge: input.value ? t("免打扰已开 · 动效与音效自动降噪") : t("免打扰已关 · 恢复实时提醒"),
         enabled: !input.value,
       }
     case "preset":
@@ -637,10 +638,10 @@ export function resolveSwitchSpotlight(input: SwitchSpotlightInput): DemoSpotlig
         action: "preset_applied",
         badge:
           input.value === "default"
-            ? "已套用「灵动默认」· 全功能开启"
+            ? t("已套用「灵动默认」· 全功能开启")
             : input.value === "focus"
-              ? "已套用「专注编码」· 留流向关彩蛋"
-              : "已套用「极简安静」· 仅留双环与 Token",
+              ? t("已套用「专注编码」· 留流向关彩蛋")
+              : t("已套用「极简安静」· 仅留双环与 Token"),
         enabled: true,
       }
   }

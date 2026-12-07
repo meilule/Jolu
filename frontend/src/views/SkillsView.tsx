@@ -2,6 +2,7 @@ import { queryCache } from "@/lib/queryCache"
 import { useContentMotion } from "@/lib/motion"
 import { LoadingSurface } from "@/components/ui/LoadingSurface"
 import { useCallback, useEffect, useMemo, useState } from "react"
+import { useI18n } from "@/i18n"
 import { cn } from "@/lib/utils"
 import { isTauri } from "@/lib/api"
 import { skillsApi, type SkillItemDto, type SkillsOverviewDto } from "@/lib/skillsApi"
@@ -30,6 +31,7 @@ function errorText(reason: unknown): string {
  * Skills 管理（R1-11 / R1-30 / R1-31）：按供应商浏览本机 Skills，查看详情与文件、新建 / 编辑、导入、复制、启停与移除。
  */
 export function SkillsView({ active }: { active: boolean }) {
+  const { t } = useI18n()
   const toast = useToast()
   const [platform, setPlatform] = useState("claude")
   const [data, setData] = useState<SkillsOverviewDto | null>(() => queryCache.get("skills:claude"))
@@ -108,11 +110,11 @@ export function SkillsView({ active }: { active: boolean }) {
     try {
       await skillsApi.setEnabled(item.path, enabled)
       const note = item.platform === "claude"
-        ? enabled ? "已从 Jolu 停用区移回原目录" : "已先备份，再移到 Jolu 停用区；同名副本不受影响"
-        : "按这份 SKILL.md 的路径写入 config.toml，修改前已备份"
-      toast.success(enabled ? `已启用 ${item.name}` : `已停用 ${item.name}`, note)
+        ? enabled ? t("已从 Jolu 停用区移回原目录") : t("已先备份，再移到 Jolu 停用区；同名副本不受影响")
+        : t("按这份 SKILL.md 的路径写入 config.toml，修改前已备份")
+      toast.success(enabled ? t("已启用 {name}", { name: item.name }) : t("已停用 {name}", { name: item.name }), note)
     } catch (reason) {
-      toast.danger(enabled ? "启用失败" : "停用失败", errorText(reason))
+      toast.danger(enabled ? t("启用失败") : t("停用失败"), errorText(reason))
     } finally {
       setBusy((b) => {
         const next = new Set(b)
@@ -132,24 +134,29 @@ export function SkillsView({ active }: { active: boolean }) {
       try {
         await skillsApi.setEnabled(item.path, enabled)
       } catch (reason) {
-        failed.push(`${item.name}：${errorText(reason)}`)
+        failed.push(t("{name}：{reason}", { name: item.name, reason: errorText(reason) }))
       }
     }
     if (!isTauri) {
       setData((d) => d && { ...d, items: d.items.map((i) => (targets.some((t) => skillKey(t) === skillKey(i)) ? { ...i, enabled, status: enabled ? "enabled" : "disabled" } : i)) })
     }
     const done = targets.length - failed.length
-    setBatch(`结果：${done} 项已${enabled ? "启用" : "停用"}${skipped ? `，${skipped} 项不可切换未修改` : ""}${failed.length ? `，${failed.length} 项失败` : ""}。`)
-    if (failed.length) toast.warn("部分项目未能修改", failed.join("；"))
+    const msg = [
+      enabled ? t("结果：{count} 项已启用", { count: done }) : t("结果：{count} 项已停用", { count: done }),
+      ...(skipped ? [t("{count} 项不可切换未修改", { count: skipped })] : []),
+      ...(failed.length ? [t("{count} 项失败", { count: failed.length })] : []),
+    ].join(t("，"))
+    setBatch(t("{msg}。", { msg }))
+    if (failed.length) toast.warn(t("部分项目未能修改"), failed.join(t("；")))
     refresh()
   }
 
   const openDir = async (item: SkillItemDto) => {
-    if (!isTauri) return toast.info("浏览器预览无法打开目录")
+    if (!isTauri) return toast.info(t("浏览器预览无法打开目录"))
     try {
       await skillsApi.openDir(item.path)
     } catch (reason) {
-      toast.danger("打开目录失败", errorText(reason))
+      toast.danger(t("打开目录失败"), errorText(reason))
     }
   }
 
@@ -162,7 +169,7 @@ export function SkillsView({ active }: { active: boolean }) {
       const detail = await skillsApi.detail(item.path)
       setMode({ kind: "editor", target: { mode: "edit", item: detail.item, detail }, back: null })
     } catch (reason) {
-      toast.danger("读取失败", errorText(reason))
+      toast.danger(t("读取失败"), errorText(reason))
     }
   }
 
@@ -224,20 +231,20 @@ export function SkillsView({ active }: { active: boolean }) {
     <div ref={contentMotion} className="flex w-full flex-col gap-3.5">
       <PageActions active={active}>
         <Button kind="ghost" size="sm" icon="refresh" loading={scanning} disabled={scanning} onClick={rescan}>
-          扫描目录
+          {t("扫描目录")}
         </Button>
         <Button kind="ghost" size="sm" icon="download" onClick={() => setDialog({ kind: "import" })}>
-          导入 Skill
+          {t("导入 Skill")}
         </Button>
         <Button kind="primary" size="sm" icon="add" onClick={() => setMode({ kind: "editor", target: { mode: "new", platform }, back: null })}>
-          新建 Skill
+          {t("新建 Skill")}
         </Button>
       </PageActions>
 
       <div className="flex flex-wrap items-center gap-2">
         <ProviderMenu value={platform} platforms={data?.platforms ?? []} onChange={changePlatform} />
-        <MenuFilter trailingChevron label="作用范围筛选" value={filters.scope} options={scopeOptions(items, scanned)} onChange={(v) => setFilters((f) => ({ ...f, scope: v as ScopeFilter }))} />
-        <MenuFilter trailingChevron label="状态筛选" value={filters.status} options={STATUS_OPTIONS} onChange={(v) => setFilters((f) => ({ ...f, status: v as StatusFilter }))} />
+        <MenuFilter trailingChevron label={t("作用范围筛选")} value={filters.scope} options={scopeOptions(items, scanned)} onChange={(v) => setFilters((f) => ({ ...f, scope: v as ScopeFilter }))} />
+        <MenuFilter trailingChevron label={t("状态筛选")} value={filters.status} options={STATUS_OPTIONS.map((o) => ({ ...o, label: t(o.label) }))} onChange={(v) => setFilters((f) => ({ ...f, status: v as StatusFilter }))} />
         <div className="relative min-w-[200px] flex-1">
           <Input
             size="md"
@@ -247,14 +254,14 @@ export function SkillsView({ active }: { active: boolean }) {
               setSearchDraft(e.target.value)
               setFilters((f) => ({ ...f, search: e.target.value }))
             }}
-            placeholder="搜索名称、描述或路径"
-            aria-label="搜索 Skills"
+            placeholder={t("搜索名称、描述或路径")}
+            aria-label={t("搜索 Skills")}
             className="bg-jn-surface shadow-jn-surface"
           />
           {searchDraft && (
             <button
               type="button"
-              aria-label="清除搜索"
+              aria-label={t("清除搜索")}
               onClick={() => { setSearchDraft(""); setFilters((f) => ({ ...f, search: "" })) }}
               className="absolute top-1/2 right-2.5 grid size-5 -translate-y-1/2 place-items-center rounded-full text-jn-text-3 hover:bg-jn-well hover:text-jn-text"
             >
@@ -263,62 +270,62 @@ export function SkillsView({ active }: { active: boolean }) {
           )}
         </div>
         <Button kind="ghost" size="sm" icon="folderConfig" disabled={!data} onClick={() => setDialog({ kind: "dirs" })}>
-          目录设置
+          {t("目录设置")}
         </Button>
       </div>
 
       <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
-        <Stat icon="blocks" value={data ? stats.installed : null} label="已安装" note={platform === "all" ? "全部供应商 · 已检测目录" : "当前供应商 · 已检测目录"} />
-        <Stat icon="success" value={data ? stats.enabled : null} label="已启用" note="新会话可用 · 依工具加载规则" />
-        <Stat icon="warning" value={data ? stats.conflicts + stats.invalid : null} label="待处理" note={data ? `${stats.conflicts} 项同名冲突 · ${stats.invalid} 项配置异常` : "扫描完成后显示"} warn={Boolean(data && stats.conflicts + stats.invalid > 0)} />
+        <Stat icon="blocks" value={data ? stats.installed : null} label={t("已安装")} note={platform === "all" ? t("全部供应商 · 已检测目录") : t("当前供应商 · 已检测目录")} />
+        <Stat icon="success" value={data ? stats.enabled : null} label={t("已启用")} note={t("新会话可用 · 依工具加载规则")} />
+        <Stat icon="warning" value={data ? stats.conflicts + stats.invalid : null} label={t("待处理")} note={data ? t("{conflicts} 项同名冲突 · {invalid} 项配置异常", { conflicts: stats.conflicts, invalid: stats.invalid }) : t("扫描完成后显示")} warn={Boolean(data && stats.conflicts + stats.invalid > 0)} />
       </div>
 
       <div className="flex min-h-10 items-center gap-2 rounded-[14px] border border-jn-line bg-jn-surface px-3.5 shadow-jn-surface">
         <Icon name="openFolder" size="sm" className="shrink-0 text-jn-text-3" />
-        <span className="min-w-0 truncate text-xs text-jn-text">{data ? scanLocation(scanned) : "正在读取目录…"}</span>
-        {!!data?.errors.length && <span className="shrink-0 text-xs text-jn-danger" title={data.errors.map((e) => `${e.path}：${e.reason}`).join("\n")}>· {data.errors.length} 个目录扫描失败</span>}
+        <span className="min-w-0 truncate text-xs text-jn-text">{data ? scanLocation(scanned) : t("正在读取目录…")}</span>
+        {!!data?.errors.length && <span className="shrink-0 text-xs text-jn-danger" title={data.errors.map((e) => t("{path}：{reason}", { path: e.path, reason: e.reason })).join("\n")}>{t("· {count} 个目录扫描失败", { count: data.errors.length })}</span>}
         <span className="flex-1" />
-        <span className="shrink-0 text-[11px] text-jn-text-3">{data ? scannedLabel(data.scanned_at, now) : ""}{!isTauri && " · 示例数据"}</span>
+        <span className="shrink-0 text-[11px] text-jn-text-3">{data ? scannedLabel(data.scanned_at, now) : ""}{!isTauri && ` · ${t("示例数据")}`}</span>
       </div>
 
       {error && (
         <div role="alert" className="flex items-center justify-between gap-3 rounded-[14px] bg-jn-danger-soft px-4 py-2.5 text-xs text-jn-danger">
-          <span className="min-w-0 truncate">{data ? `扫描失败，暂时显示上次结果：${error}` : `扫描失败：${error}`}</span>
-          <Button size="sm" kind="danger" onClick={refresh}>重试</Button>
+          <span className="min-w-0 truncate">{data ? t("扫描失败，暂时显示上次结果：{error}", { error }) : t("扫描失败：{error}", { error })}</span>
+          <Button size="sm" kind="danger" onClick={refresh}>{t("重试")}</Button>
         </div>
       )}
 
       {selectedItems.length > 0 && (
         <BatchBar
-          summary={`已选 ${selectedItems.length} 项`}
+          summary={t("已选 {count} 项", { count: selectedItems.length })}
           note={batch ?? undefined}
           onClose={() => { setSelected(new Set()); setBatch(null) }}
           actions={
             <>
-              <BatchAction icon="check" onClick={() => void batchToggle(true)}>启用</BatchAction>
-              <BatchAction icon="pause" onClick={() => void batchToggle(false)}>停用</BatchAction>
-              <BatchAction icon="copy" onClick={() => setDialog({ kind: "copy", items: selectedItems })}>复制</BatchAction>
+              <BatchAction icon="check" onClick={() => void batchToggle(true)}>{t("启用")}</BatchAction>
+              <BatchAction icon="pause" onClick={() => void batchToggle(false)}>{t("停用")}</BatchAction>
+              <BatchAction icon="copy" onClick={() => setDialog({ kind: "copy", items: selectedItems })}>{t("复制")}</BatchAction>
             </>
           }
         />
       )}
 
       {!data && loading ? (
-        <LoadingSurface layout="table" label="正在扫描 Skills 目录" />
+        <LoadingSurface layout="table" label={t("正在扫描 Skills 目录")} />
       ) : nothingDetected ? (
         <section className="flex flex-col items-start gap-3 rounded-jn-card border border-jn-line bg-jn-surface p-5 shadow-jn-surface">
-          <span className="text-[13px] font-semibold text-jn-text">没有检测到 Skills 目录</span>
-          <span className="text-xs text-jn-text-3">可以添加项目目录，或新建 / 导入一个 Skill；未检测到目录不代表工具不支持 Skills。</span>
+          <span className="text-[13px] font-semibold text-jn-text">{t("没有检测到 Skills 目录")}</span>
+          <span className="text-xs text-jn-text-3">{t("可以添加项目目录，或新建 / 导入一个 Skill；未检测到目录不代表工具不支持 Skills。")}</span>
           <div className="flex gap-2">
-            <Button kind="soft" size="sm" icon="openFolder" onClick={() => setDialog({ kind: "dirs" })}>选择目录</Button>
-            <Button kind="ghost" size="sm" icon="refresh" onClick={refresh}>重新扫描</Button>
+            <Button kind="soft" size="sm" icon="openFolder" onClick={() => setDialog({ kind: "dirs" })}>{t("选择目录")}</Button>
+            <Button kind="ghost" size="sm" icon="refresh" onClick={refresh}>{t("重新扫描")}</Button>
           </div>
         </section>
       ) : visible.length === 0 && data ? (
         <section className="flex flex-col items-start gap-3 rounded-jn-card border border-jn-line bg-jn-surface p-5 shadow-jn-surface">
-          <span className="text-[13px] font-semibold text-jn-text">{filtered ? "没有匹配的 Skill" : "这个供应商还没有 Skill"}</span>
-          <span className="text-xs text-jn-text-3">{filtered ? "调整范围、状态或搜索条件后再试。" : "新建或导入一个 Skill 开始使用。"}</span>
-          {filtered && <Button kind="ghost" size="sm" icon="retry" onClick={clearFilters}>清空筛选</Button>}
+          <span className="text-[13px] font-semibold text-jn-text">{filtered ? t("没有匹配的 Skill") : t("这个供应商还没有 Skill")}</span>
+          <span className="text-xs text-jn-text-3">{filtered ? t("调整范围、状态或搜索条件后再试。") : t("新建或导入一个 Skill 开始使用。")}</span>
+          {filtered && <Button kind="ghost" size="sm" icon="retry" onClick={clearFilters}>{t("清空筛选")}</Button>}
         </section>
       ) : (
         <SkillsTable
@@ -344,7 +351,7 @@ export function SkillsView({ active }: { active: boolean }) {
         />
       )}
 
-      <p className="text-xs text-jn-text-3">启用仅控制工具是否加载 Skill，不会立即执行；操作能力以所选工具适配结果为准。</p>
+      <p className="text-xs text-jn-text-3">{t("启用仅控制工具是否加载 Skill，不会立即执行；操作能力以所选工具适配结果为准。")}</p>
       {dialogs}
     </div>
   )

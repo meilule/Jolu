@@ -1,20 +1,27 @@
 import { useId } from "react"
+import { useI18n } from "@/i18n"
 import { cn } from "@/lib/utils"
 import { SlideIndicator, useGlidePill } from "@/motion"
 import type { SelectOption } from "@/ui"
 
-export const WARN_OPTIONS: SelectOption[] = [
-  { value: "70", label: "预警 70%" },
-  { value: "75", label: "预警 75%" },
-  { value: "80", label: "预警 80%" },
-  { value: "85", label: "预警 85%" },
-  { value: "90", label: "预警 90%" },
-]
+const WARN_PERCENT_VALUES = [70, 75, 80, 85, 90] as const
+const REFRESH_MINUTE_VALUES = [1, 5, 15, 30] as const
 
-export const REFRESH_OPTIONS: SelectOption[] = [1, 5, 15, 30].map((n) => ({
-  value: String(n),
-  label: `${n} 分钟`,
-}))
+export function useWarnOptions(): SelectOption[] {
+  const { t } = useI18n()
+  return WARN_PERCENT_VALUES.map((pct) => ({
+    value: String(pct),
+    label: t("预警 {percent}%", { percent: pct }),
+  }))
+}
+
+export function useRefreshOptions(): SelectOption[] {
+  const { t } = useI18n()
+  return REFRESH_MINUTE_VALUES.map((n) => ({
+    value: String(n),
+    label: t("{n} 分钟", { n }),
+  }))
+}
 
 /** 经典卡片百分比分段选择（统一 SlideIndicator 弹簧滑块 + useGlidePill 悬停跟随） */
 export function ScaleSegmentedBar({

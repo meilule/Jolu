@@ -1,4 +1,5 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react"
+import { t, useI18n } from "@/i18n"
 import "../capsule.css"
 import { cn } from "@/lib/utils"
 import type { CapsuleStudioState } from "@/lib/islandDemoModel"
@@ -50,13 +51,13 @@ export function demoRings(warn: boolean, p5 = 38, p7 = 62): BotRing[] {
       geometry: "arc",
       color: warn ? "var(--pn-capsule-orange)" : "var(--pn-capsule-green)",
       warn,
-      aria: "5 小时额度",
+      aria: t("5 小时额度"),
     },
     {
       p: p7,
       geometry: "arc",
       color: "var(--pn-capsule-blue)",
-      aria: "7 天额度",
+      aria: t("7 天额度"),
     },
   ]
 }
@@ -316,6 +317,7 @@ export function DemoTimeline({
 }
 
 export function MiniCapsuleAvatar({ happy = false }: { happy?: boolean }) {
+  useI18n()
   return (
     <span
       style={CAPSULE_SHELL_STYLE}

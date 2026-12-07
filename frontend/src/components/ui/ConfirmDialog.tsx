@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react"
+import { useI18n } from "@/i18n"
 import { Banner, Button, Dialog } from "@/ui"
 
 /** 共用确认弹窗（R1-38）：统一走 `@/ui` `Dialog`，确认前不执行，成功才关闭；失败与执行中保留上下文。 */
@@ -6,8 +7,8 @@ export function ConfirmDialog({
   title,
   description,
   confirmLabel,
-  cancelLabel = "取消",
-  busyLabel = "正在处理…",
+  cancelLabel,
+  busyLabel,
   width = 480,
   returnFocusTo,
   danger = false,
@@ -28,6 +29,7 @@ export function ConfirmDialog({
   onConfirm: () => void | boolean | Promise<void | boolean>
   onClose: () => void
 }) {
+  const { t } = useI18n()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const running = useRef(false)
@@ -50,7 +52,7 @@ export function ConfirmDialog({
     setError(null)
     try {
       const result = await onConfirm()
-      if (result === false) throw new Error("操作未完成，请检查原因后重试。")
+      if (result === false) throw new Error(t("操作未完成，请检查原因后重试。"))
       onClose()
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason))
@@ -69,10 +71,10 @@ export function ConfirmDialog({
       actions={
         <>
           <Button kind="ghost" size="md" disabled={busy} onClick={dismiss}>
-            {cancelLabel}
+            {cancelLabel ?? t("取消")}
           </Button>
           <Button kind={danger ? "danger" : "primary"} size="md" loading={busy} disabled={busy} onClick={() => void confirm()}>
-            {busy ? busyLabel : confirmLabel}
+            {busy ? (busyLabel ?? t("正在处理…")) : confirmLabel}
           </Button>
         </>
       }

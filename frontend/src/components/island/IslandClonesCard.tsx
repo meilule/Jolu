@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react"
 import * as Menu from "@radix-ui/react-dropdown-menu"
+import { i18nKey, useI18n } from "@/i18n"
 import { api, isTauri, resolveIslandLinkage, type AppSettings, type DockEdgeDto } from "@/lib/api"
 import { buildIslandConnectionOptions } from "@/lib/islandConnections"
 import { cn } from "@/lib/utils"
@@ -12,20 +13,20 @@ import { Button, Card, CardTitle, ConfirmDialog, IconButton, Select, Tag, type S
 
 export const MAX_ISLANDS = 8
 
-const POSITION_OPTIONS: SelectOption[] = [
-  { value: "free", label: "自由移动" },
-  { value: "top", label: "顶部停靠" },
-  { value: "bottom", label: "底部停靠" },
-  { value: "left", label: "左侧停靠" },
-  { value: "right", label: "右侧停靠" },
+const POSITION_OPTIONS: readonly { value: string; label: string }[] = [
+  { value: "free", label: i18nKey("自由移动") },
+  { value: "top", label: i18nKey("顶部停靠") },
+  { value: "bottom", label: i18nKey("底部停靠") },
+  { value: "left", label: i18nKey("左侧停靠") },
+  { value: "right", label: i18nKey("右侧停靠") },
 ]
 
 const POSITION_LABELS: Record<string, string> = {
-  free: "自由移动",
-  top: "顶部停靠",
-  bottom: "底部停靠",
-  left: "左侧停靠",
-  right: "右侧停靠",
+  free: i18nKey("自由移动"),
+  top: i18nKey("顶部停靠"),
+  bottom: i18nKey("底部停靠"),
+  left: i18nKey("左侧停靠"),
+  right: i18nKey("右侧停靠"),
 }
 
 /** 立即刷新 / 重置位置按钮 */
@@ -42,6 +43,7 @@ export function IslandActionButton({
   done: string
   kind?: "ghost" | "soft"
 }) {
+  const { t } = useI18n()
   const toast = useToast()
   const [busy, setBusy] = useState(false)
   const run = () => {
@@ -50,7 +52,7 @@ export function IslandActionButton({
       .islandAction(action)
       .then(() => toast.success(done))
       .catch((reason) =>
-        toast.show({ tone: "danger", title: `${label}失败`, detail: String(reason), action: { label: "重试", onClick: run } }),
+        toast.show({ tone: "danger", title: t("{label}失败", { label }), detail: String(reason), action: { label: t("重试"), onClick: run } }),
       )
       .finally(() => setBusy(false))
   }
@@ -71,6 +73,7 @@ export function IslandClonesStrip({
   ready: boolean
   onManage: () => void
 }) {
+  const { t, locale } = useI18n()
   const toast = useToast()
   const [creating, setCreating] = useState(false)
   const linkage = resolveIslandLinkage(settings.island_linkage)
@@ -78,32 +81,32 @@ export function IslandClonesStrip({
 
   const summaryChips = useMemo(() => {
     const primaryLabel = linkage.follow_active
-      ? `自动跟随 · ${settings.island_connection_name ?? "活跃账号"}`
-      : settings.island_connection_name ?? "未选连接"
+      ? t("自动跟随 · {name}", { name: settings.island_connection_name ?? t("活跃账号") })
+      : settings.island_connection_name ?? t("未选连接")
     return [
       {
         id: "primary",
-        name: "本体",
+        name: t("本体"),
         conn: primaryLabel,
-        edge: POSITION_LABELS[settings.dock.edge ?? "free"] ?? "自由移动",
+        edge: t(POSITION_LABELS[settings.dock.edge ?? "free"] ?? i18nKey("自由移动")),
         primary: true,
       },
       ...settings.island_clones.slice(0, 2).map((clone, idx) => ({
         id: clone.id,
-        name: `分身 ${idx + 1}`,
-        conn: clone.connection_name ?? "沿用连接",
-        edge: POSITION_LABELS[clone.dock.edge ?? "free"] ?? "自由移动",
+        name: t("分身 {index}", { index: idx + 1 }),
+        conn: clone.connection_name ?? t("沿用连接"),
+        edge: t(POSITION_LABELS[clone.dock.edge ?? "free"] ?? i18nKey("自由移动")),
         primary: false,
       })),
     ]
-  }, [linkage.follow_active, settings.dock.edge, settings.island_clones, settings.island_connection_name])
+  }, [linkage.follow_active, settings.dock.edge, settings.island_clones, settings.island_connection_name, locale, t])
 
   const createClone = () => {
     setCreating(true)
     void api
       .islandAction("clone_create", null)
-      .then(() => toast.success("已开启分身", "沿用本体的连接"))
-      .catch((reason) => toast.danger("开启分身失败", String(reason)))
+      .then(() => toast.success(t("已开启分身"), t("沿用本体的连接")))
+      .catch((reason) => toast.danger(t("开启分身失败"), String(reason)))
       .finally(() => setCreating(false))
   }
 
@@ -114,12 +117,12 @@ export function IslandClonesStrip({
       </span>
       <div className="flex min-w-0 flex-col gap-0.5">
         <div className="flex items-center gap-2">
-          <h2 className="text-sm font-bold text-jn-text">连接与分身</h2>
+          <h2 className="text-sm font-bold text-jn-text">{t("连接与分身")}</h2>
           <span className="tnum font-mono text-xs font-semibold text-jn-text-3">
             {count} / {MAX_ISLANDS}
           </span>
         </div>
-        <span className="text-[11.5px] text-jn-text-3">两种样式共用同一份窗口与数据刷新周期</span>
+        <span className="text-[11.5px] text-jn-text-3">{t("两种样式共用同一份窗口与数据刷新周期")}</span>
       </div>
 
       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
@@ -142,7 +145,7 @@ export function IslandClonesStrip({
             onClick={onManage}
             className="jn-interactive inline-flex h-9 cursor-pointer items-center rounded-[14px] bg-jn-well px-2.5 text-xs font-medium text-jn-text-2 hover:bg-jn-track/70"
           >
-            +{settings.island_clones.length - 2} 个分身
+            {t("+{count} 个分身", { count: settings.island_clones.length - 2 })}
           </button>
         )}
       </div>
@@ -151,8 +154,8 @@ export function IslandClonesStrip({
         <IslandActionButton
           action="refresh"
           icon="refresh"
-          label={`刷新 · ${settings.refresh_minutes} 分钟`}
-          done="已开始刷新"
+          label={t("刷新 · {minutes} 分钟", { minutes: settings.refresh_minutes })}
+          done={t("已开始刷新")}
         />
         <Button
           kind="soft"
@@ -162,7 +165,7 @@ export function IslandClonesStrip({
           disabled={!ready || !isTauri || creating || count >= MAX_ISLANDS}
           onClick={createClone}
         >
-          开启分身
+          {t("开启分身")}
         </Button>
       </div>
     </section>
@@ -171,6 +174,7 @@ export function IslandClonesStrip({
 
 /** 二级页完整「连接与分身」管理表 */
 export function IslandClonesTable({ settings, ready }: { settings: AppSettings; ready: boolean }) {
+  const { t, locale } = useI18n()
   const conn = useConnections()
   const toast = useToast()
   const cfg = useSettings()
@@ -185,20 +189,20 @@ export function IslandClonesTable({ settings, ready }: { settings: AppSettings; 
     () => [
       {
         id: null as string | null,
-        name: "本体",
+        name: t("本体"),
         connectionId: settings.island_connection_id,
         connectionName: settings.island_connection_name,
         edge: settings.dock.edge,
       },
       ...settings.island_clones.map((clone, index) => ({
         id: clone.id as string | null,
-        name: `分身 ${index + 1}`,
+        name: t("分身 {index}", { index: index + 1 }),
         connectionId: clone.connection_id,
         connectionName: clone.connection_name,
         edge: clone.dock.edge,
       })),
     ],
-    [settings],
+    [settings, t],
   )
 
   const connectionOptions = useMemo<SelectOption[]>(
@@ -207,18 +211,23 @@ export function IslandClonesTable({ settings, ready }: { settings: AppSettings; 
         value: option.id,
         label: option.title,
       })),
-    [conn.connections],
+    [conn.connections, locale],
+  )
+
+  const positionOptions = useMemo<SelectOption[]>(
+    () => POSITION_OPTIONS.map((opt) => ({ ...opt, label: t(opt.label) })),
+    [t],
   )
 
   const sourceRow = rows.find((row) => (row.id ?? "") === source) ?? rows[0]
-  const sourceOptions: SelectOption[] = rows.map((row) => ({ value: row.id ?? "", label: `来源：${row.name}` }))
+  const sourceOptions: SelectOption[] = rows.map((row) => ({ value: row.id ?? "", label: t("来源：{name}", { name: row.name }) }))
 
   const create = () => {
     setCreating(true)
     void api
       .islandAction("clone_create", sourceRow.id)
-      .then(() => toast.success("已开启分身", `沿用${sourceRow.name}的连接`))
-      .catch((reason) => toast.danger("开启分身失败", String(reason)))
+      .then(() => toast.success(t("已开启分身"), t("沿用{name}的连接", { name: sourceRow.name })))
+      .catch((reason) => toast.danger(t("开启分身失败"), String(reason)))
       .finally(() => setCreating(false))
   }
 
@@ -227,10 +236,10 @@ export function IslandClonesTable({ settings, ready }: { settings: AppSettings; 
     setDestroyingBusy(true)
     try {
       await api.islandAction("clone_destroy", destroying.id)
-      toast.success(`已销毁${destroying.name}`)
+      toast.success(t("已销毁{name}", { name: destroying.name }))
       setDestroying(null)
     } catch (reason) {
-      toast.danger("销毁失败", String(reason))
+      toast.danger(t("销毁失败"), String(reason))
     } finally {
       setDestroyingBusy(false)
     }
@@ -244,7 +253,7 @@ export function IslandClonesTable({ settings, ready }: { settings: AppSettings; 
           <span className="grid size-8 shrink-0 place-items-center rounded-[10px] bg-jn-primary-wash text-jn-primary">
             <Icon name="copy" size="sm" />
           </span>
-          <CardTitle>连接与分身</CardTitle>
+          <CardTitle>{t("连接与分身")}</CardTitle>
           <span className="tnum font-mono text-xs text-jn-text-3">
             {count} / {MAX_ISLANDS}
           </span>
@@ -253,7 +262,7 @@ export function IslandClonesTable({ settings, ready }: { settings: AppSettings; 
             variant="filter"
             width="full"
             className="h-8 w-[124px]"
-            label="新分身来源"
+            label={t("新分身来源")}
             disabled={!ready}
             value={sourceRow.id ?? ""}
             options={sourceOptions}
@@ -267,21 +276,21 @@ export function IslandClonesTable({ settings, ready }: { settings: AppSettings; 
             disabled={!ready || !isTauri || creating || count >= MAX_ISLANDS}
             onClick={create}
           >
-            开启分身
+            {t("开启分身")}
           </Button>
         </>
       }
     >
-      <div role="table" aria-label="灵动岛窗口" className="flex flex-col gap-1">
+      <div role="table" aria-label={t("灵动岛窗口")} className="flex flex-col gap-1">
         <div
           role="row"
           className="grid h-[30px] grid-cols-[108px_minmax(0,1fr)_120px_36px] items-center gap-3 px-2.5 text-[11.5px] font-medium text-jn-text-3"
         >
-          <span role="columnheader">灵动岛窗口</span>
-          <span role="columnheader">显示连接</span>
-          <span role="columnheader">显示位置</span>
+          <span role="columnheader">{t("灵动岛窗口")}</span>
+          <span role="columnheader">{t("显示连接")}</span>
+          <span role="columnheader">{t("显示位置")}</span>
           <span role="columnheader" className="text-right">
-            操作
+            {t("操作")}
           </span>
         </div>
         {rows.map((row, index) => (
@@ -295,17 +304,17 @@ export function IslandClonesTable({ settings, ready }: { settings: AppSettings; 
           >
             <span role="cell" className="flex min-w-0 items-center gap-1.5">
               <span className="truncate text-[13px] font-semibold text-jn-text">{row.name}</span>
-              {row.id === null && <Tag>本体</Tag>}
+              {row.id === null && <Tag>{t("本体")}</Tag>}
             </span>
             <span role="cell" className="min-w-0">
               <Select
                 variant="field"
                 width="full"
                 className="h-9 bg-jn-surface"
-                label={`${row.name}的显示连接`}
+                label={t("{name}的显示连接", { name: row.name })}
                 disabled={!ready || hidden || conn.loading}
                 value={row.connectionId}
-                placeholder={row.connectionName ?? (conn.loading ? "读取连接中…" : "未选择连接")}
+                placeholder={row.connectionName ?? (conn.loading ? t("读取连接中…") : t("未选择连接"))}
                 options={connectionOptions}
                 onChange={(id) => void cfg.setIslandConnection(id, row.id)}
               />
@@ -315,14 +324,14 @@ export function IslandClonesTable({ settings, ready }: { settings: AppSettings; 
                 variant="field"
                 width="full"
                 className="h-9 bg-jn-surface"
-                label={`${row.name}的显示位置`}
+                label={t("{name}的显示位置", { name: row.name })}
                 disabled={!ready || hidden || !isTauri}
                 value={row.edge ?? "free"}
-                options={POSITION_OPTIONS}
+                options={positionOptions}
                 onChange={(value) => {
                   void api
                     .islandPosition(value === "free" ? null : (value as DockEdgeDto), row.id)
-                    .catch((reason) => toast.danger("调整显示位置失败", String(reason)))
+                    .catch((reason) => toast.danger(t("调整显示位置失败"), String(reason)))
                 }}
               />
             </span>
@@ -339,11 +348,11 @@ export function IslandClonesTable({ settings, ready }: { settings: AppSettings; 
 
       {conn.error && (
         <p role="status" className="px-1 text-xs text-jn-danger">
-          连接列表读取失败：{conn.error}
+          {t("连接列表读取失败：{error}", { error: conn.error })}
         </p>
       )}
       <p className="px-1 pt-1 text-[11.5px] text-jn-text-3">
-        新分身沿用来源窗口的连接；关闭显示时，连接与位置操作禁用。最多 {MAX_ISLANDS} 个，最后一个不可销毁。
+        {t("新分身沿用来源窗口的连接；关闭显示时，连接与位置操作禁用。最多 {max} 个，最后一个不可销毁。", { max: MAX_ISLANDS })}
       </p>
 
       <ConfirmDialog
@@ -351,9 +360,9 @@ export function IslandClonesTable({ settings, ready }: { settings: AppSettings; 
         onOpenChange={(open) => {
           if (!open && !destroyingBusy) setDestroying(null)
         }}
-        title={destroying ? `销毁「${destroying.name}」？` : ""}
-        description="将关闭这个灵动岛并移除它的窗口配置。账号连接和历史统计会保留。"
-        confirmText="销毁灵动岛"
+        title={destroying ? t("销毁「{name}」？", { name: destroying.name }) : ""}
+        description={t("将关闭这个灵动岛并移除它的窗口配置。账号连接和历史统计会保留。")}
+        confirmText={t("销毁灵动岛")}
         kind="danger"
         loading={destroyingBusy}
         onConfirm={() => void confirmDestroy()}
@@ -363,11 +372,12 @@ export function IslandClonesTable({ settings, ready }: { settings: AppSettings; 
 }
 
 function RowMenu({ name, canDestroy, onDestroy }: { name: string; canDestroy: boolean; onDestroy: () => void }) {
+  const { t } = useI18n()
   const glide = useGlidePill()
   return (
     <Menu.Root modal={false}>
       <Menu.Trigger asChild>
-        <IconButton icon="more" label={`${name}的更多操作`} size="sm" kind="ghost" />
+        <IconButton icon="more" label={t("{name}的更多操作", { name })} size="sm" kind="ghost" />
       </Menu.Trigger>
       <Menu.Portal>
         <Menu.Content
@@ -383,7 +393,7 @@ function RowMenu({ name, canDestroy, onDestroy }: { name: string; canDestroy: bo
             className="flex h-8 cursor-pointer select-none items-center gap-2 rounded-[10px] px-2.5 text-xs font-medium text-jn-danger outline-none data-[highlighted]:bg-jn-danger-soft data-[disabled]:pointer-events-none data-[disabled]:text-jn-text-3 data-[disabled]:opacity-50"
           >
             <Icon name="delete" size="sm" />
-            销毁此灵动岛
+            {t("销毁此灵动岛")}
           </Menu.Item>
         </Menu.Content>
       </Menu.Portal>

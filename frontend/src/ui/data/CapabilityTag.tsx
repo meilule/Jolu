@@ -25,14 +25,15 @@
  * 所以文案由组件固定，调用方只选等级，不能自填文字。
  */
 import { cn } from "@/lib/utils"
+import { i18nKey, useI18n } from "@/i18n"
 
 const LEVEL = {
-  verified: { label: "真实账号已验证", className: "bg-jn-primary-soft text-jn-primary-ink" },
-  partial: { label: "部分验证", className: "bg-jn-warning-soft text-jn-warning" },
-  synthetic: { label: "合成测试通过", className: "bg-jn-info-soft text-jn-info" },
-  pending: { label: "待验证", className: "bg-jn-warning-soft text-jn-warning" },
-  unknown: { label: "无记录", className: "bg-jn-well text-jn-text-2" },
-  unsupported: { label: "不支持", className: "bg-jn-well text-jn-text-3" },
+  verified: { label: i18nKey("真实账号已验证"), className: "bg-jn-primary-soft text-jn-primary-ink" },
+  partial: { label: i18nKey("部分验证"), className: "bg-jn-warning-soft text-jn-warning" },
+  synthetic: { label: i18nKey("合成测试通过"), className: "bg-jn-info-soft text-jn-info" },
+  pending: { label: i18nKey("待验证"), className: "bg-jn-warning-soft text-jn-warning" },
+  unknown: { label: i18nKey("无记录"), className: "bg-jn-well text-jn-text-2" },
+  unsupported: { label: i18nKey("不支持"), className: "bg-jn-well text-jn-text-3" },
 } as const
 
 export type CapabilityLevel = keyof typeof LEVEL
@@ -44,6 +45,7 @@ export function CapabilityTag({
   level: CapabilityLevel
   className?: string
 }) {
+  const { t } = useI18n()
   const spec = LEVEL[level]
   return (
     <span
@@ -53,7 +55,7 @@ export function CapabilityTag({
         className,
       )}
     >
-      {spec.label}
+      {t(spec.label)}
     </span>
   )
 }

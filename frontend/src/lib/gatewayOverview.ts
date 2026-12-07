@@ -6,6 +6,7 @@
  * 所以这些聚合都是「当前保留范围内可见的部分」，调用方要如实注明。
  */
 import type { RouteLogDto } from "./gatewayApi"
+import { i18nKey } from "../i18n/core.ts"
 
 /**
  * 活跃会话表格在窄容器下的三种呈现形态（配合 `@container` 的 `@max-[..]` 断点）。
@@ -178,10 +179,10 @@ export interface OverviewRange {
 
 export const OVERVIEW_RANGES: readonly OverviewRange[] = [
   // 截止到此刻的范围，后端上期只算到同一时段（route_log::Range::prior_end），文案随之写明
-  { id: "today", label: "今天", period: "今日请求", compare: "昨天同时段" },
-  { id: "yesterday", label: "昨天", period: "昨日请求", compare: "前一天" },
-  { id: "7d", label: "近 7 天", period: "近 7 天请求", compare: "前 7 天同时段" },
-  { id: "30d", label: "近 30 天", period: "近 30 天请求", compare: "前 30 天同时段" },
+  { id: "today", label: i18nKey("今天"), period: i18nKey("今日请求"), compare: i18nKey("昨天同时段") },
+  { id: "yesterday", label: i18nKey("昨天"), period: i18nKey("昨日请求"), compare: i18nKey("前一天") },
+  { id: "7d", label: i18nKey("近 7 天"), period: i18nKey("近 7 天请求"), compare: i18nKey("前 7 天同时段") },
+  { id: "30d", label: i18nKey("近 30 天"), period: i18nKey("近 30 天请求"), compare: i18nKey("前 30 天同时段") },
 ]
 
 export function overviewRange(id: string): OverviewRange {

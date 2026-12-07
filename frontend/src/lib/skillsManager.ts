@@ -1,4 +1,5 @@
 import type { SkillItemDto, SkillPlatformDto, SkillProjectDto, SkillRootDto, SkillScope, SkillSource, SkillStatus } from "./skillsApi"
+import { i18nKey, t } from "../i18n/core.ts"
 
 /** 模块 F · Skills 管理的纯逻辑：筛选、统计、文案、frontmatter 与 Markdown 预览 */
 
@@ -9,43 +10,43 @@ export const SKILL_PLATFORMS = ["claude", "codex", "gemini", "opencode", "qoder"
 export const PENDING_SKILL_PROVIDERS: { id: string; name: string }[] = [{ id: "grok", name: "Grok" }]
 
 export function projectLabel(path: string | null): string {
-  if (!path) return "项目"
+  if (!path) return t("项目")
   const parts = path.split(/[\\/]+/).filter(Boolean)
   return parts[parts.length - 1] ?? path
 }
 
 export function scopeLabel(item: Pick<SkillItemDto, "scope" | "project">): string {
   switch (item.scope) {
-    case "global": return "全局"
+    case "global": return t("全局")
     case "project": return projectLabel(item.project)
-    case "system": return "系统内置"
-    case "synced": return "claude.ai 同步"
+    case "system": return t("系统内置")
+    case "synced": return t("claude.ai 同步")
   }
 }
 
 const SOURCE_LABELS: Record<SkillSource, string> = {
-  local: "本地",
-  git: "Git 仓库",
-  project: "项目",
-  imported: "导入",
+  local: i18nKey("本地"),
+  git: i18nKey("Git 仓库"),
+  project: i18nKey("项目"),
+  imported: i18nKey("导入"),
   synced: "claude.ai",
-  system: "系统内置",
+  system: i18nKey("系统内置"),
 }
 
 export function sourceLabel(source: SkillSource): string {
-  return SOURCE_LABELS[source]
+  return t(SOURCE_LABELS[source])
 }
 
 const STATUS_LABELS: Record<SkillStatus, string> = {
-  unknown: "启停待核对",
-  enabled: "已启用",
-  disabled: "已停用",
-  conflict: "同名待确认",
-  invalid: "格式异常",
+  unknown: i18nKey("启停待核对"),
+  enabled: i18nKey("已启用"),
+  disabled: i18nKey("已停用"),
+  conflict: i18nKey("同名待确认"),
+  invalid: i18nKey("格式异常"),
 }
 
 export function statusLabel(status: SkillStatus): string {
-  return STATUS_LABELS[status]
+  return t(STATUS_LABELS[status])
 }
 
 export type ScopeFilter = "all" | "global" | "system" | "synced" | `project:${string}`
@@ -80,19 +81,19 @@ export function filterSkills(items: readonly SkillItemDto[], f: SkillFilters): S
 
 /** 「全部范围」下拉：只列出当前结果里出现过的范围 */
 export function scopeOptions(items: readonly SkillItemDto[], projects: readonly string[]): { value: ScopeFilter; label: string }[] {
-  const options: { value: ScopeFilter; label: string }[] = [{ value: "all", label: "全部范围" }, { value: "global", label: "全局" }]
-  for (const p of projects) options.push({ value: `project:${p}`, label: `项目 · ${projectLabel(p)}` })
-  if (items.some((i) => i.scope === "system")) options.push({ value: "system", label: "系统内置" })
-  if (items.some((i) => i.scope === "synced")) options.push({ value: "synced", label: "claude.ai 同步" })
+  const options: { value: ScopeFilter; label: string }[] = [{ value: "all", label: t("全部范围") }, { value: "global", label: t("全局") }]
+  for (const p of projects) options.push({ value: `project:${p}`, label: t("项目 · {name}", { name: projectLabel(p) }) })
+  if (items.some((i) => i.scope === "system")) options.push({ value: "system", label: t("系统内置") })
+  if (items.some((i) => i.scope === "synced")) options.push({ value: "synced", label: t("claude.ai 同步") })
   return options
 }
 
 export const STATUS_OPTIONS: { value: StatusFilter; label: string }[] = [
-  { value: "all", label: "全部状态" },
-  { value: "enabled", label: "已启用" },
-  { value: "disabled", label: "已停用" },
-  { value: "conflict", label: "同名待确认" },
-  { value: "invalid", label: "格式异常" },
+  { value: "all", label: i18nKey("全部状态") },
+  { value: "enabled", label: i18nKey("已启用") },
+  { value: "disabled", label: i18nKey("已停用") },
+  { value: "conflict", label: i18nKey("同名待确认") },
+  { value: "invalid", label: i18nKey("格式异常") },
 ]
 
 export interface SkillStats {
@@ -127,27 +128,27 @@ export function targetProjects(projects: readonly SkillProjectDto[]): string[] {
 /** 当前扫描位置：「全局目录 + jolu 项目目录」 */
 export function scanLocation(scanned: readonly string[]): string {
   const n = scanned.length
-  if (n === 0) return "全局目录"
-  if (n === 1) return `全局目录 + ${projectLabel(scanned[0])} 项目目录`
-  return `全局目录 + ${n} 个项目目录`
+  if (n === 0) return t("全局目录")
+  if (n === 1) return t("全局目录 + {name} 项目目录", { name: projectLabel(scanned[0]) })
+  return t("全局目录 + {count} 个项目目录", { count: n })
 }
 
 /** 启停开关不可用的原因；null 表示可以切换 */
 export function toggleBlocked(item: Pick<SkillItemDto, "platform" | "status" | "disabled_by" | "readonly" | "scope" | "symlink">): string | null {
-  if (["qoder", "trae", "zcode", "workbuddy", "custom"].includes(item.platform)) return "启停由原工具管理"
-  if (item.platform === "gemini" && item.readonly) return "共享目录只读，请在原工具中管理"
-  if (item.status === "invalid") return "格式异常，修复后才能启用"
-  if (item.disabled_by === "tool") return "由工具配置停用：这条配置按名称生效，会影响所有同名副本；请在配置文件中修改"
-  if (item.platform === "claude" && item.scope === "synced") return "claude.ai 同步的 Skill 请在 claude.ai 中开关"
-  if (item.platform === "claude" && item.symlink) return "符号链接安装项不能移动，请到原位置管理"
+  if (["qoder", "trae", "zcode", "workbuddy", "custom"].includes(item.platform)) return t("启停由原工具管理")
+  if (item.platform === "gemini" && item.readonly) return t("共享目录只读，请在原工具中管理")
+  if (item.status === "invalid") return t("格式异常，修复后才能启用")
+  if (item.disabled_by === "tool") return t("由工具配置停用：这条配置按名称生效，会影响所有同名副本；请在配置文件中修改")
+  if (item.platform === "claude" && item.scope === "synced") return t("claude.ai 同步的 Skill 请在 claude.ai 中开关")
+  if (item.platform === "claude" && item.symlink) return t("符号链接安装项不能移动，请到原位置管理")
   return null
 }
 
 export function scannedLabel(scannedAt: number, now: number = Date.now()): string {
   const minutes = Math.floor((now - scannedAt) / 60_000)
-  if (minutes < 1) return "刚刚扫描"
-  if (minutes < 60) return `${minutes} 分钟前扫描`
-  return `${Math.floor(minutes / 60)} 小时前扫描`
+  if (minutes < 1) return t("刚刚扫描")
+  if (minutes < 60) return t("{minutes} 分钟前扫描", { minutes })
+  return t("{hours} 小时前扫描", { hours: Math.floor(minutes / 60) })
 }
 
 function pad(n: number): string {
@@ -156,13 +157,13 @@ function pad(n: number): string {
 
 /** 最近修改：今天 16:30 / 昨天 09:12 / 10/18 14:02 / 2025/3/2 */
 export function modifiedLabel(ms: number | null, now: Date = new Date()): string {
-  if (ms === null) return "未知"
+  if (ms === null) return t("未知")
   const d = new Date(ms)
   const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`
   const day = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime()
   const diff = Math.round((day(now) - day(d)) / 86_400_000)
-  if (diff === 0) return `今天 ${hm}`
-  if (diff === 1) return `昨天 ${hm}`
+  if (diff === 0) return t("今天 {hm}", { hm })
+  if (diff === 1) return t("昨天 {hm}", { hm })
   if (d.getFullYear() === now.getFullYear()) return `${d.getMonth() + 1}/${d.getDate()} ${hm}`
   return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`
 }
@@ -185,7 +186,7 @@ export function targetDirHint(platform: string, scope: SkillScope, project: stri
     const sep = dir.includes("\\") ? "\\" : "/"
     return /[\\/]$/.test(dir) ? dir : `${dir}${sep}`
   }
-  const base = scope === "project" ? `${project ?? "<项目>"}/` : "~/"
+  const base = scope === "project" ? `${project ?? t("<项目>")}/` : "~/"
   if (platform === "claude") return `${base}.claude/skills/`
   return `${base}.agents/skills/`
 }
@@ -233,7 +234,7 @@ export function globalChanges(roots: readonly SkillRootDto[], drafts: Readonly<R
 
 /** 待确认：画板 84 未画此状态 */
 export function staleParkedNote(count: number): string {
-  return `有 ${count} 个已停用的 Skill 仍记录在原目录，启用后会回到原目录，不会出现在新目录的列表里。`
+  return t("有 {count} 个已停用的 Skill 仍记录在原目录，启用后会回到原目录，不会出现在新目录的列表里。", { count })
 }
 
 /* ───────────── frontmatter ───────────── */
@@ -288,20 +289,20 @@ export function skillTemplate(name: string, description: string): string {
   return [
     "---",
     `name: ${yamlValue(name || "new-skill")}`,
-    `description: ${yamlValue(description || "说明何时使用这个 Skill")}`,
+    `description: ${yamlValue(description || t("说明何时使用这个 Skill"))}`,
     "---",
     "",
     `# ${title}`,
     "",
-    "## 何时使用",
-    "说明适用的任务与触发条件。",
+    `## ${t("何时使用")}`,
+    t("说明适用的任务与触发条件。"),
     "",
-    "## 执行步骤",
-    "1. 第一步。",
-    "2. 第二步。",
+    `## ${t("执行步骤")}`,
+    `1. ${t("第一步。")}`,
+    `2. ${t("第二步。")}`,
     "",
-    "## 输出",
-    "说明需要交付的结果。",
+    `## ${t("输出")}`,
+    t("说明需要交付的结果。"),
     "",
   ].join("\n")
 }

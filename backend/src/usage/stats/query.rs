@@ -190,7 +190,9 @@ pub fn load(conn: &Connection, f: &StatsFilter, calls: bool, need_pricing: bool)
         }
 
         let fresh_input = match semantics.as_str() {
-            "includes_cache" => input.zip(cache_read).map(|(i, c)| (i - c).max(0)),
+            "includes_cache" => input
+                .zip(cache_read)
+                .map(|(i, cr)| i.saturating_sub(cr).saturating_sub(cache_write.unwrap_or(0)).max(0)),
             "excludes_cache" => input,
             _ => None,
         };

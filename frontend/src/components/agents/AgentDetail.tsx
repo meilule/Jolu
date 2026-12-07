@@ -8,6 +8,7 @@ import { Icon } from "@/icons"
 import { cn } from "@/lib/utils"
 import { Button, IconButton, StatusPill, Switch, Tabs, type StatusTone } from "@/ui"
 import { SelectField } from "@/components/ui/SelectField"
+import { useI18n, translateDynamic } from "@/i18n"
 import { AgentBadge } from "./AgentBadge"
 import type { AgentSwitchOption } from "./agentScene"
 import { AdvancedBody, BlockedBody, DiffBody, PreviewBody, ProfileMenu, UnsupportedBody } from "./AgentDetailPanels"
@@ -70,6 +71,7 @@ type DetailTab = "model" | "advanced" | "diff"
  * 3. **固定底栏**：还原安全说明 + 「查看写入改动」快切 + 「完成」主按钮。
  */
 export function AgentDetail(props: AgentDetailProps) {
+  const { t } = useI18n()
   const { row, onBack } = props
   const [tab, setTab] = useState<DetailTab>("model")
   const wired = row.group === "wired"
@@ -81,9 +83,9 @@ export function AgentDetail(props: AgentDetailProps) {
   }, [claude, tab])
 
   const tabs: { key: DetailTab; label: string }[] = [
-    { key: "model", label: "模型设置" },
-    ...(claude ? [{ key: "advanced" as DetailTab, label: "高级" }] : []),
-    { key: "diff", label: "写入改动" },
+    { key: "model", label: t("模型设置") },
+    ...(claude ? [{ key: "advanced" as DetailTab, label: t("高级") }] : []),
+    { key: "diff", label: t("写入改动") },
   ]
 
   return (
@@ -110,7 +112,7 @@ export function AgentDetail(props: AgentDetailProps) {
       <footer className="flex h-[58px] shrink-0 items-center gap-2.5 border-t border-jn-line bg-jn-surface px-5">
         <span className="flex min-w-0 flex-1 items-center gap-1.5 truncate text-[11.5px] text-jn-text-3">
           <Icon name="shield" size="xs" className="shrink-0" />
-          <span className="truncate">断开时仅还原 Jolu 写入的键</span>
+          <span className="truncate">{t("断开时仅还原 Jolu 写入的键")}</span>
         </span>
         {wired && (
           <Button
@@ -118,10 +120,10 @@ export function AgentDetail(props: AgentDetailProps) {
             size="sm"
             onClick={() => setTab(tab === "diff" ? "model" : "diff")}
           >
-            {tab === "diff" ? "返回模型设置" : "查看写入改动"}
+            {tab === "diff" ? t("返回模型设置") : t("查看写入改动")}
           </Button>
         )}
-        <Button kind="primary" size="sm" onClick={onBack}>完成</Button>
+        <Button kind="primary" size="sm" onClick={onBack}>{t("完成", undefined, "action")}</Button>
       </footer>
     </div>
   )
@@ -132,6 +134,7 @@ function Header(props: AgentDetailProps & {
   onTab: (next: DetailTab) => void
   tabs: { key: DetailTab; label: string }[]
 }) {
+  const { t } = useI18n()
   const {
     row, version, busy, hidden, onBack, onWire, onUnwire, onToggleHidden,
     switchOptions, onSwitchAgent, tab, onTab, tabs, updatingAgent, onUpdateAgent,
@@ -148,12 +151,12 @@ function Header(props: AgentDetailProps & {
     ? row.tone === "danger" ? "danger" : row.tone === "warn" ? "warning" : "success"
     : row.group === "available" ? "neutral" : "muted"
   const statusLabel = wired
-    ? drift ? driftText(drift) ?? "已接入" : "已接入 · 配置一致"
-    : row.group === "available" ? "未接入" : "不能接入"
+    ? drift ? driftText(drift) ?? t("已接入") : t("已接入 · 配置一致")
+    : row.group === "available" ? t("未接入") : t("不能接入")
   const subtitle = wired
-    ? [row.wiring?.config_path, driftText(drift)].filter(Boolean).join(" · ") || "已接入 · 经模型路由调用模型"
+    ? [row.wiring?.config_path, driftText(drift)].filter(Boolean).join(" · ") || t("已接入 · 经模型路由调用模型")
     : row.group === "available"
-      ? `现在用它自己的配置${row.wiring?.config_path ? ` · ${row.wiring.config_path}` : ""}`
+      ? (row.wiring?.config_path ? t("现在用它自己的配置 · {path}", { path: row.wiring.config_path }) : t("现在用它自己的配置"))
       : row.subtitle
 
   return (
@@ -180,24 +183,24 @@ function Header(props: AgentDetailProps & {
           <Switch
             checked={row.toggle === "on"}
             disabled={busy}
-            label={`${row.toggle === "on" ? "断开" : "接入"} ${row.name}`}
+            label={row.toggle === "on" ? t("断开 {name}", { name: row.name }) : t("接入 {name}", { name: row.name })}
             onChange={(next) => { if (next) onWire(); else onUnwire() }}
           />
         )}
 
         <div className="relative">
-          <IconButton icon="more" label="更多操作" kind="ghost" size="sm" aria-expanded={menu} onClick={() => setMenu((value) => !value)} />
+          <IconButton icon="more" label={t("更多操作")} kind="ghost" size="sm" aria-expanded={menu} onClick={() => setMenu((value) => !value)} />
           {menu && (
             <div role="menu" className="absolute top-9 right-0 z-30 w-40 rounded-[14px] border border-jn-line bg-jn-surface p-1.5 shadow-jn-surface">
               <button type="button" role="menuitem" onClick={() => { setMenu(false); onToggleHidden() }}
                 className="w-full rounded-[10px] px-2.5 py-1.5 text-left text-[12px] text-jn-text hover:bg-jn-well">
-                {hidden ? "在列表里显示" : "从列表隐藏"}
+                {hidden ? t("在列表里显示") : t("从列表隐藏")}
               </button>
             </div>
           )}
         </div>
 
-        <IconButton icon="close" label="关闭详情" kind="surface" size="sm" onClick={onBack} />
+        <IconButton icon="close" label={t("关闭详情")} kind="surface" size="sm" onClick={onBack} />
       </div>
 
       {/* 官方新版本更新提醒条 */}
@@ -206,12 +209,14 @@ function Header(props: AgentDetailProps & {
           <Icon name="update" size="sm" className="shrink-0 text-jn-warning-ink" />
           <div className="flex min-w-0 flex-1 flex-col gap-0.5">
             <span className="text-[12px] font-semibold text-jn-text">
-              检测到官方新版本 {versionTag ? `${versionTag} → ${latestTag}` : latestTag}
+              {versionTag
+                ? t("检测到官方新版本 {from} → {to}", { from: versionTag, to: latestTag })
+                : t("检测到官方新版本 {version}", { version: latestTag })}
             </span>
-            <span className="truncate text-[11px] text-jn-text-2" title={version?.update_command ?? version?.update_note}>
+            <span className="truncate text-[11px] text-jn-text-2" title={version?.update_command ?? (version?.update_note ? translateDynamic(version.update_note) : undefined)}>
               {canAutoUpdate && version?.update_command
-                ? `${version.update_note} · ${version.update_command}`
-                : (version?.update_note || "请按官方文档升级")}
+                ? `${translateDynamic(version.update_note)} · ${version.update_command}`
+                : (version?.update_note ? translateDynamic(version.update_note) : t("请按官方文档升级"))}
             </span>
           </div>
           {canAutoUpdate && (
@@ -222,7 +227,7 @@ function Header(props: AgentDetailProps & {
               disabled={busy || Boolean(updatingAgent)}
               onClick={() => onUpdateAgent?.(row.agent)}
             >
-              {isUpdating ? "更新中…" : `更新到 ${latestTag}`}
+              {isUpdating ? t("更新中…") : t("更新到 {version}", { version: latestTag })}
             </Button>
           )}
         </div>
@@ -234,13 +239,13 @@ function Header(props: AgentDetailProps & {
         <span className="min-w-0 flex-1" />
         {switchOptions && switchOptions.length > 1 && onSwitchAgent && (
           <SelectField
-            label="切换工具"
+            label={t("切换工具")}
             variant="toolbar"
             width="xs"
             menuWidth={228}
             searchable={switchOptions.length > 6}
             value={row.agent}
-            triggerLabel="切换工具"
+            triggerLabel={t("切换工具")}
             onValueChange={(next) => { if (next !== row.agent) onSwitchAgent(next) }}
             options={switchOptions.map((item) => ({
               value: item.id,

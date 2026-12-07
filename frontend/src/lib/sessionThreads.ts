@@ -1,14 +1,15 @@
 /**
  * 会话线程页（Jolu.pen 模块 D，画板 40–57）的纯逻辑：项目分组、时间文案、状态与顶部统计。
  */
+import { i18nKey, t } from "../i18n/core.ts"
 import type { SessionItemDto, SessionStatus } from "./api.ts"
 
-export const UNKNOWN_PROJECT = "未识别项目"
+export const UNKNOWN_PROJECT = i18nKey("未识别项目")
 
 /** ZCode 草稿会话的分组名与键：没有项目时 ZCode 为每个会话在 `~/.zcode/workspace/` 下自建一个目录
  * （`draft-<id>`、`<毫秒>-<uuid>` 等），它们不是用户的项目，逐个成组只会刷出一堆单会话「项目」。
  * 参照 magpie `a39b63e` / `7cabf0d`（ZCode 3.17.2 的 workspaceDirectory）。 */
-export const ZCODE_DRAFTS = "ZCode 草稿会话"
+export const ZCODE_DRAFTS = i18nKey("ZCode 草稿会话")
 export const ZCODE_DRAFTS_KEY = "zcode:drafts"
 
 export function isZcodeDraft(cwd: string | null): boolean {
@@ -17,8 +18,8 @@ export function isZcodeDraft(cwd: string | null): boolean {
 
 /** 项目名取目录最后一段：D:/develop/jolu → jolu */
 export function projectName(cwd: string | null): string {
-  if (!cwd) return UNKNOWN_PROJECT
-  if (isZcodeDraft(cwd)) return ZCODE_DRAFTS
+  if (!cwd) return t(UNKNOWN_PROJECT)
+  if (isZcodeDraft(cwd)) return t(ZCODE_DRAFTS)
   const parts = cwd.split(/[\\/]+/).filter(Boolean)
   return parts[parts.length - 1] ?? cwd
 }
@@ -89,17 +90,16 @@ const hm = (d: Date) => `${pad(d.getHours())}:${pad(d.getMinutes())}`
 const md = (d: Date) => `${pad(d.getMonth() + 1)}/${pad(d.getDate())}`
 
 function dayWord(d: Date, now: Date): string {
-  if (sameDay(d, now)) return "今天"
+  if (sameDay(d, now)) return t("今天")
   const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1)
-  if (sameDay(d, yesterday)) return "昨天"
+  if (sameDay(d, yesterday)) return t("昨天")
   return d.getFullYear() === now.getFullYear() ? md(d) : `${d.getFullYear()}/${md(d)}`
 }
 
 /** 列表右侧时间：今天写时刻，昨天写「昨天」，更早写日期 */
 export function listTime(ts: number, now: Date = new Date()): string {
   const d = new Date(ts)
-  const word = dayWord(d, now)
-  return word === "今天" ? hm(d) : word
+  return sameDay(d, now) ? hm(d) : dayWord(d, now)
 }
 
 /** 详情副标题里的时间段：今天 12:12—12:38；跨天时两端都写日期 */
@@ -110,9 +110,17 @@ export function spanLabel(first: number, last: number, now: Date = new Date()): 
   return `${dayWord(a, now)} ${hm(a)}—${dayWord(b, now)} ${hm(b)}`
 }
 
+const STATUS_LABELS: Record<SessionStatus, string> = {
+  running: i18nKey("运行中"),
+  done: i18nKey("已完成"),
+  failed: i18nKey("失败"),
+  recent: i18nKey("最近活跃"),
+  usage_only: i18nKey("仅用量"),
+}
+
 /** 状态文案：运行中 / 已完成 / 失败需要来源事件支持；只有写入时间时写「最近活跃」（画板 46） */
 export function statusLabel(status: SessionStatus): string {
-  return { running: "运行中", done: "已完成", failed: "失败", recent: "最近活跃", usage_only: "仅用量" }[status]
+  return t(STATUS_LABELS[status])
 }
 
 export function sessionTitle(s: Pick<SessionItemDto, "title" | "session_id">): string {
@@ -120,7 +128,7 @@ export function sessionTitle(s: Pick<SessionItemDto, "title" | "session_id">): s
   const bare = s.session_id.startsWith("native:")
     ? s.session_id.split(":").filter(Boolean).pop() ?? s.session_id
     : s.session_id
-  return `会话 ${bare.slice(0, 8)}`
+  return t("会话 {id}", { id: bare.slice(0, 8) })
 }
 
 /** 长 ID 中间省略：session_demo_82ac…91f0 */
@@ -163,10 +171,10 @@ export function sessionTotals(sessions: readonly SessionItemDto[]) {
 export type TimePreset = "all" | "today" | "7d" | "30d"
 
 export const TIME_PRESETS: { value: TimePreset; label: string }[] = [
-  { value: "all", label: "全部时间" },
-  { value: "today", label: "今天" },
-  { value: "7d", label: "近 7 天" },
-  { value: "30d", label: "近 30 天" },
+  { value: "all", label: i18nKey("全部时间") },
+  { value: "today", label: i18nKey("今天") },
+  { value: "7d", label: i18nKey("近 7 天") },
+  { value: "30d", label: i18nKey("近 30 天") },
 ]
 
 export function sinceFor(preset: TimePreset, now: Date = new Date()): number | null {

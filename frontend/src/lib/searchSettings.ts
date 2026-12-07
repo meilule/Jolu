@@ -5,6 +5,8 @@
  * 原 Key；新填的 Key 以原文提交一次，之后界面上也只见掩码。
  */
 
+import { i18nKey, t } from "../i18n/core.ts"
+
 /** 后端 `SearchApiConfig`（Key 为掩码） */
 export interface SearchApiDto {
   vendor: string
@@ -57,11 +59,11 @@ export function toInputs(drafts: readonly SearchDraft[]): SearchApiDto[] {
 export function validateDrafts(drafts: readonly SearchDraft[], vendors: readonly SearchVendorDto[]): string | null {
   for (const draft of drafts) {
     const vendor = vendors.find((item) => item.id === draft.vendor)
-    if (!vendor) return `未知搜索后端「${draft.vendor}」`
-    if (vendor.needs_url && !draft.url.trim()) return `${vendor.name} 需要填写实例地址`
-    if (!vendor.key_optional && splitKeys(draft.keysText).length === 0) return `${vendor.name} 至少要填一把 Key`
+    if (!vendor) return t("未知搜索后端「{vendor}」", { vendor: draft.vendor })
+    if (vendor.needs_url && !draft.url.trim()) return t("{name} 需要填写实例地址", { name: vendor.name })
+    if (!vendor.key_optional && splitKeys(draft.keysText).length === 0) return t("{name} 至少要填一把 Key", { name: vendor.name })
     const url = draft.url.trim()
-    if (url && !/^https?:\/\//i.test(url)) return `${vendor.name} 的地址要以 http:// 或 https:// 开头`
+    if (url && !/^https?:\/\//i.test(url)) return t("{name} 的地址要以 http:// 或 https:// 开头", { name: vendor.name })
   }
   return null
 }
@@ -101,13 +103,14 @@ const AGENT_LABELS: Record<string, string> = {
   opencode: "OpenCode",
   zcode: "ZCode",
   qoder: "Qoder CLI",
-  "qoder-cn": "Qoder CLI 国内版",
+  "qoder-cn": i18nKey("Qoder CLI 国内版"),
   workbuddy: "WorkBuddy",
   trae: "Trae",
 }
 
 export function agentLabel(agent: string): string {
-  return AGENT_LABELS[agent] ?? agent
+  const label = AGENT_LABELS[agent]
+  return label ? t(label) : agent
 }
 
 export type PluginState = "installed" | "absent" | "unsupported"
@@ -119,8 +122,8 @@ export function pluginState(row: LibraryAgentDto): PluginState {
 
 export function pluginStateText(row: LibraryAgentDto): string {
   switch (pluginState(row)) {
-    case "installed": return "已安装"
-    case "unsupported": return "不支持"
-    default: return row.config_present ? "未安装" : "未安装 · 配置文件尚未创建，安装时会新建"
+    case "installed": return t("已安装")
+    case "unsupported": return t("不支持")
+    default: return row.config_present ? t("未安装") : t("未安装 · 配置文件尚未创建，安装时会新建")
   }
 }

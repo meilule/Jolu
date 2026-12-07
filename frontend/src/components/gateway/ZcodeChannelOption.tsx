@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react"
+import { useI18n } from "@/i18n"
 import { invoke, type AppSettings } from "@/lib/api"
 import { settingsApi } from "@/lib/settingsApi"
 import { Banner, Checkbox } from "@/ui"
@@ -13,6 +14,7 @@ export function ZcodeChannelOption({ busy, run }: {
   busy: boolean
   run: (work: () => Promise<unknown>, ok?: string) => Promise<boolean>
 }) {
+  const { t } = useI18n()
   const [on, setOn] = useState<boolean | null>(null)
   const [version, setVersion] = useState<{ installed: string | null; expected: string; newer: boolean } | null>(null)
 
@@ -27,7 +29,10 @@ export function ZcodeChannelOption({ busy, run }: {
     <section className="flex flex-col gap-3 rounded-jn-card border border-jn-line bg-jn-surface p-4 shadow-jn-surface">
       {version?.newer && (
         <Banner tone="danger">
-          本机 ZCode {version.installed} 比 Jolu 适配的 {version.expected} 新：免费 Start Plan 可能被服务商拒绝（405 / 3012），等待 Jolu 更新适配。
+          {t("本机 ZCode {installed} 比 Jolu 适配的 {expected} 新：免费 Start Plan 可能被服务商拒绝（405 / 3012），等待 Jolu 更新适配。", {
+            installed: version.installed ?? "",
+            expected: version.expected,
+          })}
         </Banner>
       )}
       <div className="flex items-start gap-3">
@@ -35,10 +40,10 @@ export function ZcodeChannelOption({ busy, run }: {
           <Checkbox
             checked={on}
             disabled={busy}
-            label="ZCode 先用免费 Start Plan"
+            label={t("ZCode 先用免费 Start Plan")}
             onChange={(next) => {
               setOn(next)
-              void run(() => settingsApi.zcodeFreeFirstSet(next), next ? "ZCode 改为先试免费 Start Plan" : "ZCode 改为先走 Coding Plan").then((ok) => {
+              void run(() => settingsApi.zcodeFreeFirstSet(next), next ? t("ZCode 改为先试免费 Start Plan") : t("ZCode 改为先走 Coding Plan")).then((ok) => {
                 if (!ok) setOn(!next)
               })
             }}
@@ -50,15 +55,15 @@ export function ZcodeChannelOption({ busy, run }: {
           onClick={() => {
             const next = !on
             setOn(next)
-            void run(() => settingsApi.zcodeFreeFirstSet(next), next ? "ZCode 改为先试免费 Start Plan" : "ZCode 改为先走 Coding Plan").then((ok) => {
+            void run(() => settingsApi.zcodeFreeFirstSet(next), next ? t("ZCode 改为先试免费 Start Plan") : t("ZCode 改为先走 Coding Plan")).then((ok) => {
               if (!ok) setOn(!next)
             })
           }}
           className="flex min-w-0 flex-1 flex-col gap-0.5 text-left outline-none disabled:opacity-45"
         >
-          <span className="text-[13px] font-semibold text-jn-text">ZCode 先用免费 Start Plan</span>
+          <span className="text-[13px] font-semibold text-jn-text">{t("ZCode 先用免费 Start Plan")}</span>
           <span className="text-xs leading-relaxed text-jn-text-3">
-            开启后 ZCode 来源先试免费额度，用完或失败再走 Coding Plan；关闭则先走 Coding Plan。需要本机已登录 ZCode。
+            {t("开启后 ZCode 来源先试免费额度，用完或失败再走 Coding Plan；关闭则先走 Coding Plan。需要本机已登录 ZCode。")}
           </span>
         </button>
       </div>

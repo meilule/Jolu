@@ -6,6 +6,7 @@
  *   只存本机，不联网、不排名、不为成就多调用模型。
  */
 import { localDayKey } from "./islandTheater.ts"
+import { getLocale, i18nKey, intlLocale, t } from "../i18n/core.ts"
 
 export const RECAP_START_HOUR = 18
 export const RECAP_IDLE_MS = 30 * 60_000
@@ -25,12 +26,12 @@ export interface AchievementDef {
 }
 
 export const ACHIEVEMENTS: readonly AchievementDef[] = [
-  { id: "checkin_streak_7", name: "连续签到 7 天", condition: "一键签到记录连续 7 天成功" },
-  { id: "cache_master", name: "缓存高手", condition: "当天缓存命中 ≥ 90%" },
-  { id: "three_agents", name: "三连接入", condition: "接入 3 个 Agent 到模型路由" },
-  { id: "zero_failure_day", name: "零失败日", condition: "当天路由流水没有失败请求" },
-  { id: "night_owl", name: "夜猫子", condition: "凌晨 2 点后仍有会话在写" },
-  { id: "relay_king", name: "接力王", condition: "一天内改道成功 10 次" },
+  { id: "checkin_streak_7", name: i18nKey("连续签到 7 天"), condition: i18nKey("一键签到记录连续 7 天成功") },
+  { id: "cache_master", name: i18nKey("缓存高手"), condition: i18nKey("当天缓存命中 ≥ 90%") },
+  { id: "three_agents", name: i18nKey("三连接入"), condition: i18nKey("接入 3 个 Agent 到模型路由") },
+  { id: "zero_failure_day", name: i18nKey("零失败日"), condition: i18nKey("当天路由流水没有失败请求") },
+  { id: "night_owl", name: i18nKey("夜猫子"), condition: i18nKey("凌晨 2 点后仍有会话在写") },
+  { id: "relay_king", name: i18nKey("接力王"), condition: i18nKey("一天内改道成功 10 次") },
 ] as const
 
 export interface AchievementRecord {
@@ -130,10 +131,25 @@ export function evaluateAchievements(
   return { nextStore, unlockedToday, changed }
 }
 
-const WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"] as const
+const WEEKDAYS = [
+  i18nKey("周日"),
+  i18nKey("周一"),
+  i18nKey("周二"),
+  i18nKey("周三"),
+  i18nKey("周四"),
+  i18nKey("周五"),
+  i18nKey("周六"),
+] as const
 
 export function formatRecapDate(date: Date = new Date()): string {
-  return `${date.getMonth() + 1} 月 ${date.getDate()} 日 · ${WEEKDAYS[date.getDay()]}`
+  if (getLocale() === "en") {
+    return date.toLocaleDateString(intlLocale(), { month: "short", day: "numeric", weekday: "short" })
+  }
+  return t("{month} 月 {day} 日 · {weekday}", {
+    month: date.getMonth() + 1,
+    day: date.getDate(),
+    weekday: t(WEEKDAYS[date.getDay()]),
+  })
 }
 
 const ACHIEVEMENTS_KEY = "jolu:island:achievements:v1"

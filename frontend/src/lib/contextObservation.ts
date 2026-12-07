@@ -2,6 +2,7 @@ import type {
   ContextKind, ContextPartDto, ContextSnapshotSummaryDto, ContextToolResultDto,
 } from "./gatewayApi.ts"
 import { compactTokens } from "./gatewaySessions.ts"
+import { i18nKey, intlLocale, t } from "../i18n/core.ts"
 
 /**
  * 模型路由 · 会话观察（Jolu.pen V10-03 起）的纯逻辑；测试见 `contextObservation.test.mjs`。
@@ -33,14 +34,14 @@ export interface KindMeta {
  * 顺序即视觉权重：框架类（system/unknown）用中性灰，内容类用彩色。
  */
 export const KINDS: readonly KindMeta[] = [
-  { kind: "system", label: "系统提示词", chip: "系统提示词", fill: "bg-[var(--ctx-system)]", ink: "text-[var(--ctx-ink-light)]" },
-  { kind: "tools", label: "工具定义", chip: "工具", fill: "bg-[var(--ctx-tools)]", ink: "text-[var(--ctx-ink-light)]" },
+  { kind: "system", label: i18nKey("系统提示词"), chip: i18nKey("系统提示词"), fill: "bg-[var(--ctx-system)]", ink: "text-[var(--ctx-ink-light)]" },
+  { kind: "tools", label: i18nKey("工具定义"), chip: i18nKey("工具"), fill: "bg-[var(--ctx-tools)]", ink: "text-[var(--ctx-ink-light)]" },
   { kind: "skills", label: "Skills", chip: "Skills", fill: "bg-[var(--ctx-skills)]", ink: "text-[var(--ctx-ink-dark)]" },
-  { kind: "memory", label: "记忆", chip: "记忆", fill: "bg-[var(--ctx-memory)]", ink: "text-[var(--ctx-ink-light)]" },
-  { kind: "files", label: "文件", chip: "文件", fill: "bg-[var(--ctx-files)]", ink: "text-[var(--ctx-ink-dark)]" },
-  { kind: "results", label: "工具结果", chip: "工具结果", fill: "bg-[var(--ctx-results)]", ink: "text-[var(--ctx-ink-light)]" },
-  { kind: "chat", label: "会话", chip: "会话", fill: "bg-[var(--ctx-chat)]", ink: "text-[var(--ctx-ink-dark)]" },
-  { kind: "unknown", label: "未分类", chip: "未分类", fill: "bg-[var(--ctx-unknown)]", ink: "text-[var(--ctx-ink-light)]" },
+  { kind: "memory", label: i18nKey("记忆"), chip: i18nKey("记忆"), fill: "bg-[var(--ctx-memory)]", ink: "text-[var(--ctx-ink-light)]" },
+  { kind: "files", label: i18nKey("文件"), chip: i18nKey("文件"), fill: "bg-[var(--ctx-files)]", ink: "text-[var(--ctx-ink-dark)]" },
+  { kind: "results", label: i18nKey("工具结果"), chip: i18nKey("工具结果"), fill: "bg-[var(--ctx-results)]", ink: "text-[var(--ctx-ink-light)]" },
+  { kind: "chat", label: i18nKey("会话"), chip: i18nKey("会话"), fill: "bg-[var(--ctx-chat)]", ink: "text-[var(--ctx-ink-dark)]" },
+  { kind: "unknown", label: i18nKey("未分类"), chip: i18nKey("未分类"), fill: "bg-[var(--ctx-unknown)]", ink: "text-[var(--ctx-ink-light)]" },
 ]
 
 export const kindMeta = (kind: string): KindMeta => KINDS.find((meta) => meta.kind === kind) ?? KINDS[KINDS.length - 1]
@@ -56,19 +57,27 @@ export function composition(parts: ContextPartDto[] | null): { kind: ContextKind
 
 /* ───────────────────────── 来源证据 ───────────────────────── */
 
+const MEMORY_EVIDENCE: Record<string, string> = {
+  user: i18nKey("用户全局指令"),
+  project: i18nKey("项目指令"),
+  local: i18nKey("本机指令"),
+  memory: i18nKey("自动记忆"),
+  reminder: i18nKey("随请求注入的系统提醒"),
+}
+
 /** 每一项的来源证据（V10-11）：从解析时记下的 tag 说明它为什么被归到这一类 */
 export function evidenceOf(kind: string, tag: string): string {
   if (kind === "memory") {
-    return ({ user: "用户全局指令", project: "项目指令", local: "本机指令", memory: "自动记忆", reminder: "随请求注入的系统提醒" } as Record<string, string>)[tag] ?? "指令文件"
+    return MEMORY_EVIDENCE[tag] ? t(MEMORY_EVIDENCE[tag]) : t("指令文件")
   }
-  if (kind === "skills") return tag === "loaded" ? "本次加载证据 · Skill 读取结果" : "技能列表 · 可按需加载的 Skills"
+  if (kind === "skills") return tag === "loaded" ? t("本次加载证据 · Skill 读取结果") : t("技能列表 · 可按需加载的 Skills")
   if (kind === "files") {
-    if (tag === "read") return "读文件工具返回 · 来源证据已识别"
-    if (tag === "shell") return "Shell 命令读取 · 来源证据已识别"
-    if (tag === "image") return "图片或文档"
-    return "文件"
+    if (tag === "read") return t("读文件工具返回 · 来源证据已识别")
+    if (tag === "shell") return t("Shell 命令读取 · 来源证据已识别")
+    if (tag === "image") return t("图片或文档")
+    return t("文件")
   }
-  if (kind === "system") return "Agent 自带的提示词"
+  if (kind === "system") return t("Agent 自带的提示词")
   return ""
 }
 
@@ -82,12 +91,12 @@ export function baseName(path: string): string {
 
 /** 系统提示词里各段的可读名（解析时按开头标签命名，没有标签的叫 prompt / harness） */
 const SYSTEM_NAMES: Record<string, string> = {
-  prompt: "Agent 提示词",
-  harness: "运行中追加的系统消息",
-  billing: "计费标识",
-  environment: "环境信息",
-  environment_context: "环境信息",
-  context: "运行上下文",
+  prompt: i18nKey("Agent 提示词"),
+  harness: i18nKey("运行中追加的系统消息"),
+  billing: i18nKey("计费标识"),
+  environment: i18nKey("环境信息"),
+  environment_context: i18nKey("环境信息"),
+  context: i18nKey("运行上下文"),
 }
 
 export type Expand = "turns" | "tools" | "calls" | "unknown" | null
@@ -139,10 +148,10 @@ export function tableRows(parts: ContextPartDto[] | null): TableRow[] {
       const numbers = part.items.filter((it) => it.name !== "earlier").map((it) => Number(it.name)).filter(Number.isFinite)
       const last = numbers.length > 0 ? Math.max(...numbers) : turns
       rows.push({
-        key: "chat", kind, name: "会话内容", subtitle: turns > 0 ? `第 1–${last} 轮 · 按轮次展开` : "按轮次展开", title: "会话内容",
-        count: turns, countText: `${turns} 轮`, tokens: part.tokens, share: share(part.tokens, total), expand: "turns", tool: null,
+        key: "chat", kind, name: t("会话内容"), subtitle: turns > 0 ? t("第 1–{last} 轮 · 按轮次展开", { last }) : t("按轮次展开"), title: t("会话内容"),
+        count: turns, countText: t("{turns} 轮", { turns }), tokens: part.tokens, share: share(part.tokens, total), expand: "turns", tool: null,
         children: part.items.map((it) => ({
-          key: `turn:${it.name}`, name: it.name === "earlier" ? `更早的 ${it.n ?? 0} 轮` : `第 ${it.name} 轮`, sub: null, tokens: it.tokens, share: share(it.tokens, total),
+          key: `turn:${it.name}`, name: it.name === "earlier" ? t("更早的 {count} 轮", { count: it.n ?? 0 }) : t("第 {turn} 轮", { turn: it.name }), sub: null, tokens: it.tokens, share: share(it.tokens, total),
         })),
       })
       continue
@@ -150,12 +159,12 @@ export function tableRows(parts: ContextPartDto[] | null): TableRow[] {
     if (kind === "tools") {
       const count = part.items.reduce((sum, it) => sum + (it.tag === "more" ? it.n ?? 0 : it.n && it.n > 0 ? it.n : 1), 0)
       rows.push({
-        key: "tools", kind, name: "工具定义", subtitle: `本次实际提供的 ${count} 个工具`, title: "工具定义",
+        key: "tools", kind, name: t("工具定义"), subtitle: t("本次实际提供的 {count} 个工具", { count }), title: t("工具定义"),
         count, countText: String(count), tokens: part.tokens, share: share(part.tokens, total), expand: "tools", tool: null,
         children: part.items.map((it) => ({
           key: `tool:${it.tag}:${it.name}`,
-          name: it.tag === "more" ? `其余 ${it.n ?? 0} 项` : it.name,
-          sub: it.tag === "mcp" ? `MCP 服务器 · ${it.n ?? 1} 个工具` : it.tag === "namespace" ? `命名空间 · ${it.n ?? 1} 个工具` : null,
+          name: it.tag === "more" ? t("其余 {count} 项", { count: it.n ?? 0 }) : it.name,
+          sub: it.tag === "mcp" ? t("MCP 服务器 · {count} 个工具", { count: it.n ?? 1 }) : it.tag === "namespace" ? t("命名空间 · {count} 个工具", { count: it.n ?? 1 }) : null,
           tokens: it.tokens, share: share(it.tokens, total),
         })),
       })
@@ -163,9 +172,9 @@ export function tableRows(parts: ContextPartDto[] | null): TableRow[] {
     }
     if (kind === "unknown") {
       rows.push({
-        key: "unknown", kind, name: "未分类内容", subtitle: "缺少来源标识 · 不推断为技能或文件", title: "未分类内容",
+        key: "unknown", kind, name: t("未分类内容"), subtitle: t("缺少来源标识 · 不推断为技能或文件"), title: t("未分类内容"),
         count: null, countText: "—", tokens: part.tokens, share: share(part.tokens, total), expand: "unknown", tool: null,
-        children: part.items.map((it) => ({ key: `unknown:${it.name}`, name: it.name, sub: it.tag === "role" ? "未识别的消息角色" : "未识别的内容类型", tokens: it.tokens, share: share(it.tokens, total) })),
+        children: part.items.map((it) => ({ key: `unknown:${it.name}`, name: it.name, sub: it.tag === "role" ? t("未识别的消息角色") : t("未识别的内容类型"), tokens: it.tokens, share: share(it.tokens, total) })),
       })
       continue
     }
@@ -174,8 +183,8 @@ export function tableRows(parts: ContextPartDto[] | null): TableRow[] {
         const more = it.tag === "more"
         const count = more ? null : it.n && it.n > 0 ? it.n : 1
         rows.push({
-          key: `results:${it.name}`, kind, name: more ? `其余 ${it.n ?? 0} 个工具的结果` : `${it.name} 工具结果`, title: it.name,
-          subtitle: more ? "已合并显示" : `${count} 次 · 本次输入中保留的工具返回`,
+          key: `results:${it.name}`, kind, name: more ? t("其余 {count} 个工具的结果", { count: it.n ?? 0 }) : t("{tool} 工具结果", { tool: it.name }), title: it.name,
+          subtitle: more ? t("已合并显示") : t("{count} 次 · 本次输入中保留的工具返回", { count: count ?? 1 }),
           count, countText: count == null ? "—" : String(count), tokens: it.tokens, share: share(it.tokens, total),
           expand: more ? null : "calls", tool: more ? null : it.name, children: [],
         })
@@ -183,15 +192,15 @@ export function tableRows(parts: ContextPartDto[] | null): TableRow[] {
       }
       if (it.tag === "more") {
         rows.push({
-          key: `${kind}:more`, kind, name: `其余 ${it.n ?? 0} 项`, subtitle: "已合并显示", title: "",
+          key: `${kind}:more`, kind, name: t("其余 {count} 项", { count: it.n ?? 0 }), subtitle: t("已合并显示"), title: "",
           count: null, countText: "—", tokens: it.tokens, share: share(it.tokens, total), expand: null, tool: null, children: [],
         })
         continue
       }
       const evidence = evidenceOf(kind, it.tag)
       const pathLike = kind === "memory" || kind === "files"
-      const name = kind === "system" ? SYSTEM_NAMES[it.name] ?? it.name
-        : kind === "memory" && it.name !== "reminders" ? baseName(it.name) : it.name === "reminders" ? "系统提醒" : it.name === "skills" && kind === "skills" ? "技能列表" : it.name
+      const name = kind === "system" ? (SYSTEM_NAMES[it.name] ? t(SYSTEM_NAMES[it.name]) : it.name)
+        : kind === "memory" && it.name !== "reminders" ? baseName(it.name) : it.name === "reminders" ? t("系统提醒") : it.name === "skills" && kind === "skills" ? t("技能列表") : it.name
       rows.push({
         key: `${kind}:${it.tag}:${it.name}`, kind, name, title: it.name,
         subtitle: pathLike && it.name !== "reminders" && name !== it.name ? `${evidence} · ${it.name}` : evidence,
@@ -216,9 +225,10 @@ export function visibleRows(rows: TableRow[], kind: ContextKind | null, search: 
 
 /** 表格上方的计数：全部时「已识别 N 项」；工具结果「工具结果 · N 类」；其余「文件 · N 项」 */
 export function countLabel(rows: TableRow[], kind: ContextKind | null): string {
-  if (!kind) return `已识别 ${rows.length} 项`
+  if (!kind) return t("已识别 {count} 项", { count: rows.length })
   const meta = kindMeta(kind)
-  return kind === "results" ? `${meta.label} · ${rows.length} 类` : `${meta.label} · ${rows.length} 项`
+  const label = t(meta.label)
+  return kind === "results" ? t("{label} · {count} 类", { label, count: rows.length }) : t("{label} · {count} 项", { label, count: rows.length })
 }
 
 /* ───────────────────────── 单次工具返回（V10-05） ───────────────────────── */
@@ -243,7 +253,7 @@ export function callLines(calls: ContextToolResultDto[], limit: number | null): 
       key: `${index}`,
       index,
       target: call.target ?? call.tool,
-      tokens: `${compactTokens(call.tokens)} Token`,
+      tokens: t("{tokens} Token", { tokens: compactTokens(call.tokens) }),
       summary: call.summary,
       masked: call.masked,
     })),
@@ -263,25 +273,25 @@ export interface UsageCard {
 /** 上下文占用（V10-03 左卡）：输入优先用上游实测；窗口未知时隐藏比例与剩余空间（V10-13） */
 export function contextCard(s: ContextSnapshotSummaryDto): UsageCard {
   const used = s.input_tokens ?? s.estimated
-  const basis = s.input_tokens != null ? "上游实测" : s.estimated != null ? "本地估算" : "未知"
-  if (used == null) return { value: "尚未采集", ratio: null, basis, note: "这次请求没有可用的输入量" }
+  const basis = s.input_tokens != null ? t("上游实测") : s.estimated != null ? t("本地估算") : t("未知")
+  if (used == null) return { value: t("尚未采集"), ratio: null, basis, note: t("这次请求没有可用的输入量") }
   const window = s.window_tokens
   if (window == null || window <= 0) {
-    return { value: `${compactTokens(used)} / 容量未知`, ratio: null, basis, note: "模型窗口容量尚未确认，不显示占比与剩余空间" }
+    return { value: t("{used} / 容量未知", { used: compactTokens(used) }), ratio: null, basis, note: t("模型窗口容量尚未确认，不显示占比与剩余空间") }
   }
   const remaining = Math.max(0, window - used)
-  return { value: `${compactTokens(used)} / ${compactTokens(window)}`, ratio: used / window, basis, note: `剩余上下文空间 ${compactTokens(remaining)} · 窗口容量由模型元数据提供` }
+  return { value: `${compactTokens(used)} / ${compactTokens(window)}`, ratio: used / window, basis, note: t("剩余上下文空间 {remaining} · 窗口容量由模型元数据提供", { remaining: compactTokens(remaining) }) }
 }
 
 /** 提示词缓存（V10-03 右卡）：没给写「未提供」，给了 0 就显示 0 */
 export function cacheCard(s: ContextSnapshotSummaryDto): UsageCard {
-  if (s.cache_read == null) return { value: "未提供", ratio: null, basis: "", note: "上游没有返回缓存读取数" }
+  if (s.cache_read == null) return { value: t("未提供"), ratio: null, basis: "", note: t("上游没有返回缓存读取数") }
   const input = s.input_tokens
   return {
     value: compactTokens(s.cache_read),
     ratio: input != null && input > 0 ? s.cache_read / input : null,
     basis: "",
-    note: "读取量已包含在输入中，不重复相加",
+    note: t("读取量已包含在输入中，不重复相加"),
   }
 }
 
@@ -289,23 +299,27 @@ export function cacheCard(s: ContextSnapshotSummaryDto): UsageCard {
 export function deviationNote(s: ContextSnapshotSummaryDto): string | null {
   if (!s.counted || s.input_tokens == null || s.estimated == null || s.input_tokens <= 0) return null
   const diff = (s.estimated - s.input_tokens) / s.input_tokens
-  if (Math.abs(diff) < 0.005) return `本地估算 ${compactTokens(s.estimated)}，与上游实测一致`
-  return `本地估算 ${compactTokens(s.estimated)}，比上游实测${diff > 0 ? "多" : "少"} ${(Math.abs(diff) * 100).toFixed(1)}%；组成已按实测等比例换算`
+  const estimated = compactTokens(s.estimated)
+  if (Math.abs(diff) < 0.005) return t("本地估算 {estimated}，与上游实测一致", { estimated })
+  const pct = (Math.abs(diff) * 100).toFixed(1)
+  return diff > 0
+    ? t("本地估算 {estimated}，比上游实测多 {pct}%；组成已按实测等比例换算", { estimated, pct })
+    : t("本地估算 {estimated}，比上游实测少 {pct}%；组成已按实测等比例换算", { estimated, pct })
 }
 
 /** 运行摘要那一行 */
 export function runSummary(s: ContextSnapshotSummaryDto): { status: string; tone: "on" | "danger" | "muted"; parts: string[] } {
-  const status = s.route_result === "ok" ? "已完成" : s.route_result === "rejected" ? "被拒绝" : s.route_result ? "请求失败" : s.state === "analyzing" ? "处理中" : "结果未知"
+  const status = s.route_result === "ok" ? t("已完成") : s.route_result === "rejected" ? t("被拒绝") : s.route_result ? t("请求失败") : s.state === "analyzing" ? t("处理中") : t("结果未知")
   const tone = s.route_result === "ok" ? "on" : s.route_result ? "danger" : "muted"
   const parts = [clock(s.ts)]
-  if (s.duration_ms != null) parts.push(`完整用时 ${(s.duration_ms / 1000).toFixed(1)}s`)
+  if (s.duration_ms != null) parts.push(t("完整用时 {seconds}s", { seconds: (s.duration_ms / 1000).toFixed(1) }))
   return { status, tone, parts }
 }
 
 export function ioSummary(s: ContextSnapshotSummaryDto): string {
-  const input = s.input_tokens != null ? compactTokens(s.input_tokens) : "未提供"
-  const output = s.output_tokens != null ? compactTokens(s.output_tokens) : "未提供"
-  return `输入 ${input}　/　输出 ${output} Token`
+  const input = s.input_tokens != null ? compactTokens(s.input_tokens) : t("未提供")
+  const output = s.output_tokens != null ? compactTokens(s.output_tokens) : t("未提供")
+  return t("输入 {input}　/　输出 {output} Token", { input, output })
 }
 
 /** 链路：请求模型 → 路由分组（请求的是 group/ 时）→ 实际模型 / 来源账号 */
@@ -363,9 +377,9 @@ export function newSince(state: FollowState, history: { id: number }[]): number 
 
 /** 历史下拉的一行：「最新 · 已完成 · 输入 648K」「请求失败 · 用量未提供」 */
 export function historyLabel(s: ContextSnapshotSummaryDto, latest: boolean, selected: boolean): string {
-  const status = s.route_result === "ok" ? "已完成" : s.route_result ? "请求失败" : s.state === "analyzing" ? "处理中" : "结果未知"
-  const usage = s.input_tokens != null ? `输入 ${compactTokens(s.input_tokens)}` : s.estimated != null ? `估算 ${compactTokens(s.estimated)}` : "用量未提供"
-  return [latest ? "最新" : null, selected ? "已选" : null, status, usage].filter(Boolean).join(" · ")
+  const status = s.route_result === "ok" ? t("已完成") : s.route_result ? t("请求失败") : s.state === "analyzing" ? t("处理中") : t("结果未知")
+  const usage = s.input_tokens != null ? t("输入 {tokens}", { tokens: compactTokens(s.input_tokens) }) : s.estimated != null ? t("估算 {tokens}", { tokens: compactTokens(s.estimated) }) : t("用量未提供")
+  return [latest ? t("最新") : null, selected ? t("已选") : null, status, usage].filter(Boolean).join(" · ")
 }
 /* ───────────────────────── 矩形图（V10-09，2026-11-21 重做） ───────────────────────── */
 
@@ -500,5 +514,5 @@ export function treemap(
 }
 
 function clock(ts: number): string {
-  return new Date(ts).toLocaleTimeString("zh-CN", { hour12: false })
+  return new Date(ts).toLocaleTimeString(intlLocale(), { hour12: false })
 }

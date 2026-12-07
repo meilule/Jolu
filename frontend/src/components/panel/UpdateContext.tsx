@@ -1,6 +1,7 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { EVENTS } from "@/lib/events"
 import { api, isTauri, listenEvent, type UpdateCheckDto } from "@/lib/api"
+import { i18nKey, t, useI18n } from "@/i18n"
 import {
   AUTO_CHECK_INTERVAL_MS,
   UPDATES_ENABLED,
@@ -33,13 +34,14 @@ export type { UpdateContextValue }
 const MOCK_INFO: UpdateInfo = {
   currentVersion: "0.1.0",
   availableVersion: "0.2.0",
-  notes: "灵动岛新增会话耗时角标；修复代理转发偶发中断；连接管理支持批量导入。",
+  notes: i18nKey("灵动岛新增会话耗时角标；修复代理转发偶发中断；连接管理支持批量导入。"),
   pubDate: "2026-09-18",
 }
 
 const MOCK_TOTAL = 18.2 * 1024 * 1024
 
 export function UpdateProvider({ children }: { children: ReactNode }) {
+  useI18n()
   const cfg = useSettings()
   const [phase, setPhaseState] = useState<UpdatePhase>("idle")
   const [info, setInfo] = useState<UpdateInfo | null>(null)
@@ -113,7 +115,7 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
     void unlisten
       .then((unsubscribe) => {
         off = unsubscribe
-        if (cancelRequested.current) throw new Error("更新下载已取消")
+        if (cancelRequested.current) throw new Error(t("更新下载已取消"))
         return api.downloadAppUpdate()
       })
       .then((dto) => {
@@ -122,13 +124,13 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
         setPhase("downloaded")
       })
       .catch((reason) => {
-        if (cancelRequested.current || String(reason).includes("更新下载已取消")) {
+        if (cancelRequested.current || String(reason).includes(t("更新下载已取消")) || String(reason).includes(/* i18n-ignore */ "更新下载已取消")) {
           setError(null)
           setPhase("idle")
           setDialogOpen(false)
         } else {
           // 后台下载失败不打扰：按钮提示可重试，下次定时检查也会自动重试
-          setError(`下载更新失败：${String(reason)}`)
+          setError(t("下载更新失败：{reason}", { reason: String(reason) }))
           setPhase("downloadError")
         }
       })
@@ -156,11 +158,11 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
           available: true,
           current_version: MOCK_INFO.currentVersion,
           available_version: MOCK_INFO.availableVersion,
-          notes: MOCK_INFO.notes ?? null,
+          notes: MOCK_INFO.notes ? t(MOCK_INFO.notes) : null,
           pub_date: MOCK_INFO.pubDate ?? null,
         }
     } catch (reason) {
-      if (phaseRef.current === "checking") setError(`检查更新失败：${String(reason)}`)
+      if (phaseRef.current === "checking") setError(t("检查更新失败：{reason}", { reason: String(reason) }))
       throw reason
     } finally {
       checking.current = false
@@ -198,7 +200,7 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
     }
     void api.cancelAppUpdateDownload().catch((reason) => {
       cancelRequested.current = false
-      setError(`取消下载失败：${String(reason)}`)
+      setError(t("取消下载失败：{reason}", { reason: String(reason) }))
     })
   }, [setPhase])
 
@@ -218,7 +220,7 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
     void api.installDownloadedUpdate()
       .then(() => setPhase("ready"))
       .catch((reason) => {
-        setError(`安装更新失败：${String(reason)}`)
+        setError(t("安装更新失败：{reason}", { reason: String(reason) }))
         setPhase("downloaded")
         setDialogOpen(true)
       })
@@ -279,6 +281,6 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
 
 export function useUpdate(): UpdateContextValue {
   const value = useContext(UpdateContext)
-  if (!value) throw new Error("useUpdate 必须在 UpdateProvider 内使用")
+  if (!value) throw new Error(t("useUpdate 必须在 UpdateProvider 内使用"))
   return value
 }

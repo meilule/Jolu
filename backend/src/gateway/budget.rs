@@ -8,7 +8,8 @@
 //!   流式与非流式）；读不到就按预扣额记账——宁可多算，不放超。
 //! - 已花用量按「Key × 本地日期」存 SQLite；在途预扣只在内存（重启后没有在途请求）。
 //! - 周 / 月上限是对日行求和：周从周一算起，月从 1 号算起（本地时间）。
-//! - 费用：响应结束时按实际路由到的平台与模型、用价目表估算（缓存读写按输入价计，偏高）；
+//! - 费用：响应结束时按实际路由到的连接、平台与模型，用价目表按真实 token 语义
+//!   （含连接倍率、专属覆盖、映射与免费连接口径）估算；
 //!   价目表里没有的模型不计费用、也不参与费用上限——未知不当零，也不按估计拦人。
 //!   费用只能在响应后知道，所以费用上限是「已花达到上限后拒绝」，不做预扣。
 
@@ -148,8 +149,15 @@ pub(crate) fn budget_of(conn: &Connection, name: &str) -> rusqlite::Result<Optio
     .optional()
 }
 
-/// 本次请求实际路由到的（平台，模型）：候选循环每试一个来源就更新，响应结束时按它计价。
-pub(crate) type Routed = std::sync::Arc<Mutex<Option<(String, String)>>>;
+/// 本次请求实际路由到的连接、平台与模型：候选循环每试一个来源就更新，响应结束时按它计价。
+#[derive(Debug, Clone)]
+pub(crate) struct RoutedTarget {
+    pub connection_id: String,
+    pub platform: String,
+    pub model: String,
+}
+
+pub(crate) type Routed = std::sync::Arc<Mutex<Option<RoutedTarget>>>;
 
 /// 请求的 Token 估算值（预扣额）。
 pub(crate) fn estimate(body: &[u8]) -> i64 {
@@ -283,13 +291,22 @@ pub(crate) fn settle_with_cost(conn: &Connection, reservation: &Reservation, act
 
 /* ───────────────────────── 从响应里读用量 ───────────────────────── */
 
-/// 逐块喂响应字节，读出输入 / 输出 Token。流式事件里的用量是累计值，取各字段的最大值。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UsageSemantics {
+    IncludesCache,
+    ExcludesCache,
+}
+
+/// 逐块喂响应字节，读出输入 / 输出 Token 与真实缓存口径。流式事件里的用量是累计值，取各字段的最大值。
 #[derive(Debug, Default)]
 pub(crate) struct UsageMeter {
     line: Vec<u8>,
     /// 非 SSE 的整段 JSON（上限 4MB，超出放弃整段解析，只认已读到的 SSE 行）
     whole: Vec<u8>,
+    semantics: Option<UsageSemantics>,
+    /// 协议原始输入（Anthropic 不含缓存；OpenAI / Gemini 含缓存）
     input: Option<i64>,
+    /// 协议原始输出（Gemini 为 candidates + thoughts）
     output: Option<i64>,
     /// 输入里命中缓存的部分
     cache_read: Option<i64>,
@@ -297,9 +314,17 @@ pub(crate) struct UsageMeter {
     cache_write: Option<i64>,
     /// 1h TTL 缓存写入量
     cache_write_1h: Option<i64>,
+    /// 工具调用提示 Token（Gemini `toolUsePromptTokenCount`）
+    tool: Option<i64>,
 }
 
 const WHOLE_LIMIT: usize = 4 * 1024 * 1024;
+
+fn merge_max(slot: &mut Option<i64>, incoming: Option<i64>) {
+    if let Some(value) = incoming {
+        *slot = Some(slot.map_or(value, |seen| seen.max(value)));
+    }
+}
 
 impl UsageMeter {
     pub(crate) fn feed(&mut self, chunk: &[u8]) {
@@ -328,44 +353,81 @@ impl UsageMeter {
     }
 
     fn observe(&mut self, value: &Value) {
-        if let Some(cached) = cache_read_of(value) {
-            self.cache_read = Some(self.cache_read.map_or(cached, |seen| seen.max(cached)));
+        let Some(obs) = usage_of(value) else { return };
+        if self.semantics.is_none() {
+            self.semantics = Some(obs.semantics);
         }
-        if let Some(cw) = cache_write_of(value) {
-            self.cache_write = Some(self.cache_write.map_or(cw, |seen| seen.max(cw)));
-        }
-        if let Some(cw1h) = cache_write_1h_of(value) {
-            self.cache_write_1h = Some(self.cache_write_1h.map_or(cw1h, |seen| seen.max(cw1h)));
-        }
-        let (input, output) = usage_of(value);
-        if let Some(input) = input {
-            self.input = Some(self.input.map_or(input, |seen| seen.max(input)));
-        }
-        if let Some(output) = output {
-            self.output = Some(self.output.map_or(output, |seen| seen.max(output)));
-        }
+        merge_max(&mut self.input, obs.input);
+        merge_max(&mut self.output, obs.output);
+        merge_max(&mut self.cache_read, obs.cache_read);
+        merge_max(&mut self.cache_write, obs.cache_write);
+        merge_max(&mut self.cache_write_1h, obs.cache_write_1h);
+        merge_max(&mut self.tool, obs.tool);
     }
 
-    /// 流结束：补扫最后一行与整段 JSON，返回输入 + 输出合计；一项都没读到为 None。
+    /// 流结束：补扫最后一行与整段 JSON，返回总 Token（含缓存与输出）；一项都没读到为 None。
     pub(crate) fn finish(&mut self) -> Option<i64> {
         let line = std::mem::take(&mut self.line);
         self.scan_line(&line);
-        if self.input.is_none() && self.output.is_none() {
+        if !self.has_usage() {
             if let Ok(value) = serde_json::from_slice::<Value>(&self.whole) {
                 self.observe(&value);
             }
         }
-        match (self.input, self.output) {
-            (None, None) => None,
-            (input, output) => Some(input.unwrap_or(0) + output.unwrap_or(0)),
+        if !self.has_usage() {
+            return None;
         }
+        let total_input = self.total_input_incl_cache().unwrap_or(0);
+        let cache_sum = self.cache_read.unwrap_or(0) + self.cache_write.unwrap_or(0);
+        let effective_in = match self.semantics {
+            Some(UsageSemantics::IncludesCache) => total_input.max(cache_sum),
+            _ => total_input,
+        };
+        Some(effective_in + self.output.unwrap_or(0) + self.tool.unwrap_or(0))
     }
 }
 
 impl UsageMeter {
-    /// `finish` 之后读输入（含缓存读写）与输出；没读到的为 None。
+    pub(crate) fn has_usage(&self) -> bool {
+        self.input.is_some()
+            || self.output.is_some()
+            || self.cache_read.is_some()
+            || self.cache_write.is_some()
+            || self.tool.is_some()
+    }
+
+    /// `finish` 之后读协议原始输入与输出；没读到的为 None。
     pub(crate) fn parts(&self) -> (Option<i64>, Option<i64>) {
         (self.input, self.output)
+    }
+
+    /// 含缓存的总输入 Token（供上下文窗口实测校准使用）。
+    pub(crate) fn total_input_incl_cache(&self) -> Option<i64> {
+        match self.semantics {
+            Some(UsageSemantics::ExcludesCache) => {
+                if self.input.is_some() || self.cache_read.is_some() || self.cache_write.is_some() {
+                    Some(self.input.unwrap_or(0) + self.cache_read.unwrap_or(0) + self.cache_write.unwrap_or(0))
+                } else {
+                    None
+                }
+            }
+            _ => self.input,
+        }
+    }
+
+    /// 供计价器与落库使用的 `input_semantics` 标签。
+    pub(crate) fn input_semantics_str(&self) -> &'static str {
+        match self.semantics {
+            Some(UsageSemantics::ExcludesCache) => "excludes_cache",
+            Some(UsageSemantics::IncludesCache) => {
+                if self.cache_read.is_some() || self.cache_write.is_some() {
+                    "includes_cache"
+                } else {
+                    "excludes_cache"
+                }
+            }
+            None => "unknown",
+        }
     }
 
     /// `finish` 之后读输入里命中缓存的部分；上游没给为 None（不是 0）。
@@ -380,70 +442,104 @@ impl UsageMeter {
     pub(crate) fn cache_write_1h(&self) -> Option<i64> {
         self.cache_write_1h
     }
-}
 
-fn cache_write_of(value: &Value) -> Option<i64> {
-    for base in ["/message/usage", "/usage", "/response/usage"] {
-        let Some(usage) = value.pointer(base) else { continue };
-        let cw = int(usage, "/cache_creation_input_tokens")
-            .or_else(|| int(usage, "/cache_write_input_tokens"));
-        if cw.is_some() {
-            return cw;
-        }
+    pub(crate) fn tool(&self) -> Option<i64> {
+        self.tool
     }
-    None
 }
 
-fn cache_write_1h_of(value: &Value) -> Option<i64> {
-    for base in ["/message/usage", "/usage", "/response/usage"] {
-        let Some(usage) = value.pointer(base) else { continue };
-        if let Some(v) = int(usage, "/cache_creation/ephemeral_1h_input_tokens") {
-            return Some(v);
-        }
-    }
-    None
+struct ObservedUsage {
+    semantics: UsageSemantics,
+    input: Option<i64>,
+    output: Option<i64>,
+    cache_read: Option<i64>,
+    cache_write: Option<i64>,
+    cache_write_1h: Option<i64>,
+    tool: Option<i64>,
 }
 
-/// 各协议「输入里命中缓存」的位置：Anthropic `cache_read_input_tokens`，Chat `prompt_tokens_details.cached_tokens`，
-/// Responses `input_tokens_details.cached_tokens`，Gemini `cachedContentTokenCount`。
-fn cache_read_of(value: &Value) -> Option<i64> {
-    for base in ["/message/usage", "/usage", "/response/usage"] {
+fn int(value: &Value, pointer: &str) -> Option<i64> {
+    value.pointer(pointer).and_then(Value::as_i64).filter(|n| *n >= 0)
+}
+
+/// 各协议的用量位置，按原协议语义分别提取输入、输出与缓存字段（不提前混合累加）。
+fn usage_of(value: &Value) -> Option<ObservedUsage> {
+    for base in ["/message/usage", "/response/usage", "/usage"] {
         let Some(usage) = value.pointer(base) else { continue };
-        let cached = int(usage, "/cache_read_input_tokens")
+        let is_chat = usage.get("prompt_tokens").is_some()
+            || usage.get("completion_tokens").is_some()
+            || usage.get("prompt_tokens_details").is_some()
+            || usage.get("completion_tokens_details").is_some();
+        let is_responses = base == "/response/usage"
+            || value.get("object").and_then(Value::as_str) == Some("response")
+            || value.get("id").and_then(Value::as_str).is_some_and(|id| id.starts_with("resp_"))
+            || usage.get("input_tokens_details").is_some()
+            || usage.get("output_tokens_details").is_some();
+        let semantics = if base == "/message/usage" {
+            UsageSemantics::ExcludesCache
+        } else if is_chat || is_responses {
+            UsageSemantics::IncludesCache
+        } else {
+            UsageSemantics::ExcludesCache
+        };
+
+        let input = match semantics {
+            UsageSemantics::ExcludesCache => int(usage, "/input_tokens").or_else(|| int(usage, "/prompt_tokens")),
+            UsageSemantics::IncludesCache => int(usage, "/prompt_tokens").or_else(|| int(usage, "/input_tokens")),
+        };
+        let output = int(usage, "/output_tokens").or_else(|| int(usage, "/completion_tokens"));
+        let cache_read = int(usage, "/cache_read_input_tokens")
             .or_else(|| int(usage, "/prompt_tokens_details/cached_tokens"))
             .or_else(|| int(usage, "/input_tokens_details/cached_tokens"))
             // DeepSeek 兼容接口（Croli 的 DeepSeek 模型同样这样报）
             .or_else(|| int(usage, "/prompt_cache_hit_tokens"));
-        if cached.is_some() {
-            return cached;
-        }
-    }
-    value.get("usageMetadata").and_then(|meta| int(meta, "/cachedContentTokenCount"))
-}
+        let cache_write = int(usage, "/cache_creation_input_tokens")
+            .or_else(|| int(usage, "/cache_write_input_tokens"));
+        let cache_write_1h = int(usage, "/cache_creation/ephemeral_1h_input_tokens");
 
-fn int(value: &Value, pointer: &str) -> Option<i64> {
-    value.pointer(pointer).and_then(Value::as_i64)
-}
-
-/// 各协议的用量位置。输入含缓存读写（它们同样占上游额度）。
-fn usage_of(value: &Value) -> (Option<i64>, Option<i64>) {
-    // Anthropic：message_start 的 message.usage，或非流式 / message_delta 的 usage
-    for base in ["/message/usage", "/usage", "/response/usage"] {
-        let Some(usage) = value.pointer(base) else { continue };
-        let anthropic_in = int(usage, "/input_tokens").map(|input| {
-            input + int(usage, "/cache_read_input_tokens").unwrap_or(0) + int(usage, "/cache_creation_input_tokens").unwrap_or(0)
-        });
-        let input = anthropic_in.or_else(|| int(usage, "/prompt_tokens"));
-        let output = int(usage, "/output_tokens").or_else(|| int(usage, "/completion_tokens"));
-        if input.is_some() || output.is_some() {
-            return (input, output);
+        if input.is_some()
+            || output.is_some()
+            || cache_read.is_some()
+            || cache_write.is_some()
+            || cache_write_1h.is_some()
+        {
+            return Some(ObservedUsage {
+                semantics,
+                input,
+                output,
+                cache_read,
+                cache_write,
+                cache_write_1h,
+                tool: None,
+            });
         }
     }
     // Gemini：usageMetadata
     if let Some(meta) = value.get("usageMetadata") {
-        return (int(meta, "/promptTokenCount"), int(meta, "/candidatesTokenCount").map(|n| n + int(meta, "/thoughtsTokenCount").unwrap_or(0)));
+        let input = int(meta, "/promptTokenCount");
+        let cand = int(meta, "/candidatesTokenCount");
+        let thoughts = int(meta, "/thoughtsTokenCount");
+        let output = match (cand, thoughts) {
+            (Some(c), Some(t)) => Some(c + t),
+            (Some(c), None) => Some(c),
+            (None, Some(t)) => Some(t),
+            (None, None) => None,
+        };
+        let cache_read = int(meta, "/cachedContentTokenCount");
+        let tool = int(meta, "/toolUsePromptTokenCount");
+        if input.is_some() || output.is_some() || cache_read.is_some() || tool.is_some() {
+            return Some(ObservedUsage {
+                semantics: UsageSemantics::IncludesCache,
+                input,
+                output,
+                cache_read,
+                cache_write: None,
+                cache_write_1h: None,
+                tool,
+            });
+        }
     }
-    (None, None)
+    None
 }
 
 /* ───────────────────────── 计量响应流：结束（或中断）时回冲 ───────────────────────── */
@@ -466,24 +562,24 @@ impl MeteredStream {
         let routed = reservation.routed.lock().ok().and_then(|cell| cell.clone());
         let guard = db.lock();
         if let Ok(conn) = guard {
-            let cost = match (routed, input.or(output)) {
-                (Some((platform, model)), Some(_)) => {
+            let cost = match (routed, self.meter.has_usage()) {
+                (Some(target), true) => {
                     let mut resolver = crate::pricing::PriceResolver::load(&conn);
                     resolver
                         .price_request(&crate::pricing::PriceRequest {
-                            platform: &platform,
-                            model: Some(&model),
+                            platform: &target.platform,
+                            model: Some(&target.model),
                             upstream_model: None,
                             served_model: None,
-                            connection_id: None,
-                            input_semantics: "includes_cache",
+                            connection_id: Some(target.connection_id.as_str()),
+                            input_semantics: self.meter.input_semantics_str(),
                             input: Some(input.unwrap_or(0)),
                             output: Some(output.unwrap_or(0)),
                             cache_read: self.meter.cache_read(),
                             cache_write: self.meter.cache_write(),
                             cache_write_1h: self.meter.cache_write_1h().unwrap_or(0),
                             reasoning: 0,
-                            tool: 0,
+                            tool: self.meter.tool().unwrap_or(0),
                             at: chrono::Utc::now(),
                         })
                         .cost
@@ -686,5 +782,80 @@ mod tests {
         assert_eq!(metered(&["{\"usageMetadata\":{\"promptTokenCount\":8,", "\"candidatesTokenCount\":2}}"]), Some(10));
         assert_eq!(metered(&["{\"usage\":{\"input_tokens\":1,\"output_tokens\":2}}"]), Some(3));
         assert_eq!(metered(&["{\"error\":\"x\"}"]), None);
+    }
+
+    #[test]
+    fn meter_preserves_anthropic_semantics_across_chunks_and_cache_only() {
+        // message_start 只有 input_tokens=100，message_delta 追加 cache_read=900 与 output=40，不能丢掉 900 也不能算成 0 新鲜输入
+        let mut m = UsageMeter::default();
+        m.feed(b"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":100,\"output_tokens\":1}}}\n\n");
+        m.feed(b"event: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"cache_read_input_tokens\":900,\"output_tokens\":40}}\n\n");
+        assert_eq!(m.finish(), Some(1040));
+        assert_eq!(m.parts(), (Some(100), Some(40)));
+        assert_eq!(m.cache_read(), Some(900));
+        assert_eq!(m.total_input_incl_cache(), Some(1000));
+        assert_eq!(m.input_semantics_str(), "excludes_cache");
+
+        // 仅有 cache_creation 而无 cache_read：语义仍为 excludes_cache，避免定价时扣成 0 或双重计费
+        let mut cw = UsageMeter::default();
+        cw.feed(b"{\"type\":\"message\",\"usage\":{\"input_tokens\":100,\"output_tokens\":20,\"cache_creation_input_tokens\":500}}");
+        assert_eq!(cw.finish(), Some(620));
+        assert_eq!(cw.parts(), (Some(100), Some(20)));
+        assert_eq!(cw.cache_write(), Some(500));
+        assert_eq!(cw.input_semantics_str(), "excludes_cache");
+
+        // Gemini 只有 thoughtsTokenCount 没有 candidatesTokenCount 时不能丢推理输出
+        let mut gem = UsageMeter::default();
+        gem.feed(b"{\"usageMetadata\":{\"promptTokenCount\":10,\"thoughtsTokenCount\":7,\"toolUsePromptTokenCount\":3}}");
+        assert_eq!(gem.finish(), Some(20));
+        assert_eq!(gem.parts(), (Some(10), Some(7)));
+        assert_eq!(gem.tool(), Some(3));
+
+        // 只有 cache_read 没有 input/output 时依然计入总量
+        let mut cache_only = UsageMeter::default();
+        cache_only.feed(b"{\"usage\":{\"cache_read_input_tokens\":500}}");
+        assert_eq!(cache_only.finish(), Some(500));
+    }
+
+    #[tokio::test]
+    async fn metered_cost_respects_connection_multiplier_override_and_free_mode() {
+        let db = std::sync::Arc::new(Mutex::new({
+            let c = crate::db::open(std::path::Path::new(":memory:")).unwrap();
+            c.execute_batch(
+                "INSERT INTO gateway_client_keys(name, protected, created_ms) VALUES('k-conn', 'p', 1);
+                 INSERT INTO connections(id,platform,kind,name,status,created_ms,billing_mode,price_multiplier)
+                 VALUES('c-discount','claude','api','二折中转','connected',1,'api',0.2),
+                       ('c-free','claude','auth','免费号','connected',1,'free',1.0);",
+            ).unwrap();
+            c
+        }));
+        let routed_disc = Routed::default();
+        *routed_disc.lock().unwrap() = Some(RoutedTarget {
+            connection_id: "c-discount".into(),
+            platform: "claude".into(),
+            model: "claude-sonnet-4-5".into(),
+        });
+        let res1 = reserve(&db.lock().unwrap(), "k-conn", b"{}", now(), routed_disc).unwrap().unwrap();
+        let day = res1.day.clone();
+        // Claude Sonnet 4.5 输入 $3/M，1_000_000 tokens * 0.2 倍率 = $0.60
+        let body = "{\"type\":\"message\",\"usage\":{\"input_tokens\":1000000,\"output_tokens\":0}}";
+        let resp1 = meter(axum::response::Response::new(axum::body::Body::from(body)), res1, db.clone());
+        let _ = axum::body::to_bytes(resp1.into_body(), usize::MAX).await.unwrap();
+        let (_, cost1) = spent_in(&db.lock().unwrap(), "k-conn", Window::Day, now()).unwrap();
+        assert!((cost1 - 0.6).abs() < 1e-4, "连接 0.2 倍率应生效：{cost1}");
+
+        // 切换到免费连接后再发一笔：总费用仍应保持 $0.60
+        let routed_free = Routed::default();
+        *routed_free.lock().unwrap() = Some(RoutedTarget {
+            connection_id: "c-free".into(),
+            platform: "claude".into(),
+            model: "claude-sonnet-4-5".into(),
+        });
+        let res2 = reserve(&db.lock().unwrap(), "k-conn", b"{}", now(), routed_free).unwrap().unwrap();
+        let resp2 = meter(axum::response::Response::new(axum::body::Body::from(body)), res2, db.clone());
+        let _ = axum::body::to_bytes(resp2.into_body(), usize::MAX).await.unwrap();
+        let (spent_tokens, cost2) = spent_in(&db.lock().unwrap(), "k-conn", Window::Day, now()).unwrap();
+        assert_eq!(spent_tokens, 2_000_000);
+        assert!((cost2 - 0.6).abs() < 1e-4, "免费连接不应累加费用：{cost2} (day={day})");
     }
 }

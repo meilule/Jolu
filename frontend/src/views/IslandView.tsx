@@ -6,7 +6,9 @@
  * - 二级页：融合顶栏 + 顶部宽幅沉浸舞台 + 下方 Bento 调音台（胶囊 3 分段，经典极简双栏）。
  */
 import { useEffect, useState } from "react"
+import { useI18n } from "@/i18n"
 import { resolveIslandLinkage, type IslandStyle } from "@/lib/api"
+import { PENDING_ISLAND_TAB_KEY, resetBotOrbConfig } from "@/lib/botOrbConfig"
 import { capsuleDefaultLinkagePatch } from "@/lib/islandPresets"
 import { IGNORED_UNREGISTERED_STORAGE_KEY, readIgnoredUnregistered, writeIgnoredUnregistered } from "@/lib/islandDynamicFollow"
 import { useSettings } from "@/hooks/useSettings"
@@ -22,6 +24,7 @@ import { IslandHubView } from "./island/IslandHubView"
 type IslandRoute = "hub" | "capsule" | "classic"
 
 export function IslandView() {
+  const { t } = useI18n()
   const toast = useToast()
   const cfg = useSettings()
   const s = cfg.settings
@@ -37,19 +40,37 @@ export function IslandView() {
 
   const [ignoredCount, setIgnoredCount] = useState(() => readIgnoredUnregistered().size)
   useEffect(() => {
+    const consumePendingTab = () => {
+      try {
+        const pending = window.localStorage.getItem(PENDING_ISLAND_TAB_KEY)
+        if (pending === "orb") {
+          window.localStorage.removeItem(PENDING_ISLAND_TAB_KEY)
+          setCapsuleTab("orb")
+          setRoute("capsule")
+        }
+      } catch { /* ignore */ }
+    }
+    consumePendingTab()
     const sync = (event: StorageEvent) => {
       if (event.key === null || event.key === IGNORED_UNREGISTERED_STORAGE_KEY) {
         setIgnoredCount(readIgnoredUnregistered().size)
       }
+      if (event.key === null || event.key === PENDING_ISLAND_TAB_KEY) {
+        consumePendingTab()
+      }
     }
     window.addEventListener("storage", sync)
-    return () => window.removeEventListener("storage", sync)
+    window.addEventListener("focus", consumePendingTab)
+    return () => {
+      window.removeEventListener("storage", sync)
+      window.removeEventListener("focus", consumePendingTab)
+    }
   }, [])
 
   const clearIgnoredUnregistered = () => {
     writeIgnoredUnregistered(new Set())
     setIgnoredCount(0)
-    toast.success("已恢复未收录凭证提醒")
+    toast.success(t("已恢复未收录凭证提醒"))
   }
 
   const openCapsule = (tab: CapsuleTab = "appearance") => {
@@ -72,7 +93,7 @@ export function IslandView() {
   const activateStyle = (style: IslandStyle) => {
     if (activeStyle === style) return
     void cfg.setIslandStyle(style).then((ok) => {
-      if (ok) toast.success(style === "capsule" ? "已切换为胶囊灵动岛" : "已切换为经典卡片")
+      if (ok) toast.success(style === "capsule" ? t("已切换为胶囊灵动岛") : t("已切换为经典卡片"))
     })
   }
 
@@ -85,16 +106,17 @@ export function IslandView() {
     if (style === "capsule") {
       await cfg.setIslandHorizontalDockFull(true)
       await cfg.setIslandLinkage(capsuleDefaultLinkagePatch())
-      toast.success("已恢复胶囊灵动岛默认配置")
+      resetBotOrbConfig()
+      toast.success(t("已恢复胶囊灵动岛默认配置"))
     } else {
-      toast.success("已恢复经典卡片默认外观")
+      toast.success(t("已恢复经典卡片默认外观"))
     }
   }
 
   return (
     <div className="@container flex w-full flex-col gap-3.5">
       <PageActions>
-        <IslandActionButton action="reset_layout" icon="scan" label="重置位置" done="已重置窗口位置" />
+        <IslandActionButton action="reset_layout" icon="scan" label={t("重置位置")} done={t("已重置窗口位置")} />
         {route === "hub" ? (
           <Button
             kind="ghost"
@@ -104,7 +126,7 @@ export function IslandView() {
             disabled={cfg.loading || cfg.saving}
             onClick={() => void cfg.reload()}
           >
-            重新读取
+            {t("重新读取")}
           </Button>
         ) : (
           <Button
@@ -114,7 +136,7 @@ export function IslandView() {
             disabled={disabled || cfg.saving}
             onClick={() => void restoreStyleDefaults(route)}
           >
-            恢复默认
+            {t("恢复默认")}
           </Button>
         )}
       </PageActions>
@@ -124,7 +146,7 @@ export function IslandView() {
           tone="danger"
           action={
             <Button kind="ghost" size="sm" disabled={cfg.loading || cfg.saving} onClick={() => void cfg.reload()}>
-              重新读取
+              {t("重新读取")}
             </Button>
           }
         >
@@ -134,7 +156,7 @@ export function IslandView() {
 
       <ContentTransition identity={`${cfg.ready}:${route}`}>
         {cfg.loading && !cfg.ready ? (
-          <LoadingSurface layout="island" label="正在读取灵动岛配置" />
+          <LoadingSurface layout="island" label={t("正在读取灵动岛配置")} />
         ) : route === "hub" ? (
           <IslandHubView
             settings={s}

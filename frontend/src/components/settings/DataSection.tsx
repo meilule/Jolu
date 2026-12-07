@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react"
 import { Archive, ChevronRight, Database, Download, Info, Upload } from "lucide-react"
+import { useI18n } from "@/i18n"
 import { api, isTauri, type ImportPreviewDto, type ImportSummaryDto } from "@/lib/api"
 import { settingsApi, type StorageCountsDto } from "@/lib/settingsApi"
 import { RETENTION_OPTIONS, formatBytes, formatCount, importCountsText, importDoneText } from "@/lib/settingsPage"
@@ -15,6 +16,7 @@ type Loaded<T> = { state: "loading" } | { state: "failed"; reason: string } | { 
 
 /** 数据与存储（画板 92 / 98）：概览、导入导出、历史保留与存储位置 */
 export function DataSection({ cfg, onOpenSkills }: { cfg: Cfg; onOpenSkills: () => void }) {
+  const { t } = useI18n()
   const toast = useToast()
   const [size, setSize] = useState<Loaded<number>>({ state: "loading" })
   const [counts, setCounts] = useState<Loaded<StorageCountsDto>>({ state: "loading" })
@@ -27,13 +29,13 @@ export function DataSection({ cfg, onOpenSkills }: { cfg: Cfg; onOpenSkills: () 
 
   const load = useCallback(() => {
     if (!isTauri) {
-      setSize({ state: "failed", reason: "浏览器预览不读取本机数据" })
-      setCounts({ state: "failed", reason: "浏览器预览不读取本机数据" })
+      setSize({ state: "failed", reason: t("浏览器预览不读取本机数据") })
+      setCounts({ state: "failed", reason: t("浏览器预览不读取本机数据") })
       return
     }
     api.dataInfo().then((info) => { setSize({ state: "ok", value: info.size_bytes }); setDataPath(info.path) }, (reason) => setSize({ state: "failed", reason: String(reason) }))
     settingsApi.storageCounts().then((value) => setCounts({ state: "ok", value }), (reason) => setCounts({ state: "failed", reason: String(reason) }))
-  }, [])
+  }, [t])
   useEffect(load, [load])
 
   // 导入分两步（D-26）：先选文件看预览，确认后才写入
@@ -45,7 +47,7 @@ export function DataSection({ cfg, onOpenSkills }: { cfg: Cfg; onOpenSkills: () 
         if (result) setPreview(result)
       })
       // 格式不支持等整体错误：提示原因，导入按钮仍可重新选择文件
-      .catch((reason) => toast.danger("无法读取备份", String(reason)))
+      .catch((reason) => toast.danger(t("无法读取备份"), String(reason)))
       .finally(() => setPreviewing(false))
   }
 
@@ -53,7 +55,7 @@ export function DataSection({ cfg, onOpenSkills }: { cfg: Cfg; onOpenSkills: () 
     <div className="flex min-w-0 flex-1 flex-col justify-center gap-1 rounded-[14px] bg-jn-well px-3.5 py-2.5">
       <span className="text-[12px] text-jn-text-3">{label}</span>
       <span className="tnum truncate text-[20px] font-semibold text-jn-text" title={loaded.state === "failed" ? loaded.reason : undefined}>
-        {loaded.state === "loading" ? "读取中…" : loaded.state === "failed" ? "—" : text ?? "—"}
+        {loaded.state === "loading" ? t("读取中…") : loaded.state === "failed" ? "—" : text ?? "—"}
       </span>
     </div>
   )
@@ -61,62 +63,62 @@ export function DataSection({ cfg, onOpenSkills }: { cfg: Cfg; onOpenSkills: () 
   const failure = size.state === "failed" ? size.reason : counts.state === "failed" ? counts.reason : null
   const sizeText = size.state === "ok" ? formatBytes(size.value) : null
   const sizeValue = sizeText ? sizeText.replace(/\s*[A-Za-z]+$/, "") : "—"
-  const sizeUnit = sizeText ? sizeText.match(/[A-Za-z]+$/)?.[0] ?? "" : size.state === "loading" ? "读取中" : "未知"
+  const sizeUnit = sizeText ? sizeText.match(/[A-Za-z]+$/)?.[0] ?? "" : size.state === "loading" ? t("读取中") : t("未知")
 
   return (
     <>
-      <SettingsGroup icon={Database} title="存储位置">
+      <SettingsGroup icon={Database} title={t("存储位置")}>
         <div className="flex flex-col gap-3 border-t border-jn-line py-3">
           <div className="flex items-end gap-1.5">
             <span className="tnum text-[26px] leading-none font-bold text-jn-text">{sizeValue}</span>
             <span className="pb-0.5 text-[13px] font-semibold text-jn-text-2">{sizeUnit}</span>
             <span className="min-w-0 flex-1" />
-            <span className="truncate text-[12px] font-medium text-jn-text-3" title={dataPath ?? "%LOCALAPPDATA%\Jolu"}>{dataPath ?? "%LOCALAPPDATA%\Jolu"}</span>
+            <span className="truncate text-[12px] font-medium text-jn-text-3" title={dataPath ?? "%LOCALAPPDATA%\\Jolu"}>{dataPath ?? "%LOCALAPPDATA%\\Jolu"}</span>
           </div>
           <div className="flex gap-3">
-            {tile("统计数据", size, sizeText)}
-            {tile("请求记录", counts, counts.state === "ok" ? `${formatCount(counts.value.requests)} 条` : null)}
-            {tile("会话索引", counts, counts.state === "ok" ? `${formatCount(counts.value.sessions)} 个` : null)}
+            {tile(t("统计数据"), size, sizeText)}
+            {tile(t("请求记录"), counts, counts.state === "ok" ? t("{count} 条", { count: formatCount(counts.value.requests) }) : null)}
+            {tile(t("会话索引"), counts, counts.state === "ok" ? t("{count} 个", { count: formatCount(counts.value.sessions) }) : null)}
           </div>
-          {failure && isTauri && <p role="alert" className="text-[12px] text-jn-danger">本地数据概览读取失败：{failure}</p>}
+          {failure && isTauri && <p role="alert" className="text-[12px] text-jn-danger">{t("本地数据概览读取失败：{failure}", { failure })}</p>}
         </div>
         <SettingsRow
-          title="Jolu 数据目录"
-          control={<ActionButton disabled={!isTauri} onClick={() => void api.openDataDirectory().catch((reason) => toast.danger("打开数据目录失败", String(reason)))}>打开文件夹</ActionButton>}
+          title={t("Jolu 数据目录")}
+          control={<ActionButton disabled={!isTauri} onClick={() => void api.openDataDirectory().catch((reason) => toast.danger(t("打开数据目录失败"), String(reason)))}>{t("打开文件夹")}</ActionButton>}
         />
         <SettingsRow
-          title="Skills 扫描目录"
-          desc="项目与全局目录在 Skills 模块里改"
-          control={<ActionButton tone="soft" onClick={onOpenSkills}>前往 Skills<ChevronRight aria-hidden className="size-3.5" /></ActionButton>}
+          title={t("Skills 扫描目录")}
+          desc={t("项目与全局目录在 Skills 模块里改")}
+          control={<ActionButton tone="soft" onClick={onOpenSkills}>{t("前往 Skills")}<ChevronRight aria-hidden className="size-3.5" /></ActionButton>}
         />
       </SettingsGroup>
 
-      <SettingsGroup icon={Archive} title="历史数据保留">
+      <SettingsGroup icon={Archive} title={t("历史数据保留")}>
         <SettingsRow
-          title="自动清理规则"
-          desc="只清理 Jolu 自己的记录，不动原始会话文件"
+          title={t("自动清理规则")}
+          desc={t("只清理 Jolu 自己的记录，不动原始会话文件")}
           control={
             <SelectButton
-              label="自动清理规则"
+              label={t("自动清理规则")}
               value={String(cfg.settings.retention_days ?? "")}
               disabled={disabled || cfg.isSaving("retention_days")}
               onChange={(v) => void cfg.setRetentionDays(v ? Number(v) : null)}
-              options={[{ value: "", label: "不自动清理" }, ...RETENTION_OPTIONS.map((n) => ({ value: String(n), label: `保留 ${n} 天` }))]}
+              options={[{ value: "", label: t("不自动清理") }, ...RETENTION_OPTIONS.map((n) => ({ value: String(n), label: t("保留 {n} 天", { n }) }))]}
             />
           }
         />
         <SettingsRow
-          title="手动清理历史"
-          desc="清理前会列出将删除的条目"
-          control={<ActionButton disabled={!isTauri} onClick={() => setDialog("cleanup")}>预览清理</ActionButton>}
+          title={t("手动清理历史")}
+          desc={t("清理前会列出将删除的条目")}
+          control={<ActionButton disabled={!isTauri} onClick={() => setDialog("cleanup")}>{t("预览清理")}</ActionButton>}
         />
       </SettingsGroup>
 
-      <SettingsGroup icon={Upload} title="导入与导出">
+      <SettingsGroup icon={Upload} title={t("导入与导出")}>
         <SettingsRow
-          title="导入已有数据"
-          desc="导入前先预览，同名账号不会被覆盖"
-          control={<ActionButton busy={previewing} disabled={!isTauri || preview !== null} onClick={pickImport}>{previewing ? "读取中…" : "导入数据"}</ActionButton>}
+          title={t("导入已有数据")}
+          desc={t("导入前先预览，同名账号不会被覆盖")}
+          control={<ActionButton busy={previewing} disabled={!isTauri || preview !== null} onClick={pickImport}>{previewing ? t("读取中…") : t("导入数据")}</ActionButton>}
         />
         {preview && (
           <ImportPreviewCard
@@ -131,13 +133,13 @@ export function DataSection({ cfg, onOpenSkills }: { cfg: Cfg; onOpenSkills: () 
           />
         )}
         <SettingsRow
-          title="导出本地数据"
-          desc="导出文件不含 API Key 和登录凭据"
-          control={<ActionButton icon={<Download aria-hidden className="size-3.5" />} disabled={!isTauri} onClick={() => setDialog("export")}>导出数据</ActionButton>}
+          title={t("导出本地数据")}
+          desc={t("导出文件不含 API Key 和登录凭据")}
+          control={<ActionButton icon={<Download aria-hidden className="size-3.5" />} disabled={!isTauri} onClick={() => setDialog("export")}>{t("导出数据")}</ActionButton>}
         />
         <div className="mb-4 flex items-center gap-2.5 rounded-[14px] bg-jn-well p-3.5 text-[12px] text-jn-text-3">
           <Info aria-hidden className="size-4 shrink-0" />
-          导出文件不包含 API Key、登录凭证和原始会话正文。
+          {t("导出文件不包含 API Key、登录凭证和原始会话正文。")}
         </div>
       </SettingsGroup>
 
@@ -164,6 +166,7 @@ function ImportPreviewCard({ preview, onImported, onExpired, onClose }: {
   onExpired: () => void
   onClose: () => void
 }) {
+  const { t } = useI18n()
   const toast = useToast()
   const [busy, setBusy] = useState(false)
   const [done, setDone] = useState<ImportSummaryDto | null>(null)
@@ -174,7 +177,7 @@ function ImportPreviewCard({ preview, onImported, onExpired, onClose }: {
     api.confirmImport(preview.token)
       .then((summary) => { setDone(summary); onImported() })
       .catch((reason) => {
-        toast.danger("导入失败", String(reason))
+        toast.danger(t("导入失败", undefined, "settings"), String(reason))
         // 预览只能用一次：失败或过期后都要重新选择文件
         onExpired()
       })
@@ -182,36 +185,36 @@ function ImportPreviewCard({ preview, onImported, onExpired, onClose }: {
   }
 
   return (
-    <section aria-label="导入预览" className="mb-4 flex flex-col gap-3 rounded-[16px] border border-jn-line bg-jn-well p-4">
-      <h4 className="text-sm font-semibold text-jn-text">导入预览</h4>
-      <p className="break-all text-[12px] leading-normal text-jn-text-3">{preview.file_name || "备份文件"} · 校验完成后才能确认。</p>
+    <section aria-label={t("导入预览")} className="mb-4 flex flex-col gap-3 rounded-[16px] border border-jn-line bg-jn-well p-4">
+      <h4 className="text-sm font-semibold text-jn-text">{t("导入预览")}</h4>
+      <p className="break-all text-[12px] leading-normal text-jn-text-3">{t("{file} · 校验完成后才能确认。", { file: preview.file_name || t("备份文件") })}</p>
       <p className="tnum text-xs text-jn-text">{importCountsText(preview)}</p>
       <p className="flex flex-wrap items-center gap-2 text-[12px] text-jn-text-3">
-        重复项跳过；无效项可查看原因。
+        {t("重复项跳过；无效项可查看原因。")}
         {preview.invalid > 0 && (
           <button type="button" aria-expanded={showReasons} onClick={() => setShowReasons((v) => !v)}
             className="rounded text-jn-primary-ink outline-none hover:underline focus-visible:outline-2 focus-visible:outline-jn-primary">
-            {showReasons ? "收起原因" : "查看原因"}
+            {showReasons ? t("收起原因") : t("查看原因")}
           </button>
         )}
       </p>
       {showReasons && (
         <ul className="flex flex-col gap-1 rounded-[12px] bg-jn-surface p-3 text-[12px] text-jn-text-3">
           {preview.invalid_reasons.map((reason, index) => <li key={index} className="break-all">{reason}</li>)}
-          {preview.invalid > preview.invalid_reasons.length && <li>仅显示前 {preview.invalid_reasons.length} 条原因。</li>}
+          {preview.invalid > preview.invalid_reasons.length && <li>{t("仅显示前 {count} 条原因。", { count: preview.invalid_reasons.length })}</li>}
         </ul>
       )}
       {done ? (
         <div className="flex items-center gap-3">
           <p role="status" className="flex-1 text-[12px] text-jn-primary-ink">{importDoneText(done)}</p>
-          <ActionButton onClick={onClose}>关闭</ActionButton>
+          <ActionButton onClick={onClose}>{t("关闭")}</ActionButton>
         </div>
       ) : (
         <div className="flex gap-2">
           <ActionButton tone="accent" icon={<Upload aria-hidden className="size-4" />} busy={busy} disabled={preview.valid === 0} onClick={confirm}>
-            导入 {formatCount(preview.valid)} 条
+            {t("导入 {count} 条", { count: formatCount(preview.valid) })}
           </ActionButton>
-          <ActionButton disabled={busy} onClick={onClose}>取消</ActionButton>
+          <ActionButton disabled={busy} onClick={onClose}>{t("取消")}</ActionButton>
         </div>
       )}
     </section>

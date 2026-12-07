@@ -1,6 +1,7 @@
 import type { ButtonHTMLAttributes, ReactNode } from "react"
 import type { LucideIcon } from "lucide-react"
 import { cn } from "@/lib/utils"
+import { useI18n } from "@/i18n"
 import { Icon } from "@/icons"
 import { Banner, Button, Select, Switch as JnSwitch, Tag, Tabs } from "@/ui"
 
@@ -142,8 +143,9 @@ export function Segmented<T extends string>({ items, value, onChange, label, dis
 }
 
 /** 画了但暂未接入的能力：入口旁标注「待接入」。 */
-export function PendingBadge({ children = "待接入" }: { children?: ReactNode }) {
-  return <Tag>{children}</Tag>
+export function PendingBadge({ children }: { children?: ReactNode }) {
+  const { t } = useI18n()
+  return <Tag>{children ?? t("待接入")}</Tag>
 }
 
 /** 说明提示。 */

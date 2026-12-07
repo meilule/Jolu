@@ -1,3 +1,4 @@
+import { useI18n } from "@/i18n"
 import { cn } from "@/lib/utils"
 import { quotaBarClass, remainingPercent } from "@/lib/quota"
 import type { QuotaWindow } from "@/types"
@@ -16,6 +17,7 @@ const BADGE_TONE: Record<NonNullable<QuotaWindow["badgeTone"]>, string> = {
 }
 
 export function UsageRow({ quota, showReset = true }: { quota: QuotaWindow; showReset?: boolean }) {
+  const { t } = useI18n()
   // 显示口径：剩余（= 100 - 已用）。无总量分母时不生成百分比进度条（§7.4）
   const pct = quota.usedPercent === null ? null : remainingPercent(quota.usedPercent)
   const hasBar = pct !== null
@@ -53,10 +55,10 @@ export function UsageRow({ quota, showReset = true }: { quota: QuotaWindow; show
         <span
           data-quota-reset
           className="tnum whitespace-nowrap text-right font-mono text-xs leading-5 text-text-secondary"
-          title={quota.resetCountdown ?? "未提供重置时间"}
-          aria-label={quota.resetCountdown ?? "未提供重置时间"}
+          title={quota.resetCountdown ?? t("未提供重置时间")}
+          aria-label={quota.resetCountdown ?? t("未提供重置时间")}
         >
-          {quota.resetCountdown?.replace(/^还剩\s*/, "") ?? "—"}
+          {quota.resetCountdown?.replace(/^还剩\s*/, "").replace(/\s*left$/i, "") ?? "—"}
         </span>
       )}
     </div>

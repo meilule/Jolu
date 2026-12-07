@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react"
 import { isTauri, listenEvent } from "@/lib/api"
 import { formatBytes, progressPercent } from "@/lib/updateState"
+import { useI18n } from "@/i18n"
 import { useUpdate } from "./UpdateContext"
 import { AUTOMATION_CHANGED, automationApi } from "@/lib/automationApi"
 import { cn } from "@/lib/utils"
@@ -9,6 +10,7 @@ import { Banner, Button, Dialog, Progress } from "@/ui"
 
 /** 更新进度对话框：下载、校验与安装重启。 */
 export function UpdateDialog({ onViewTasks }: { onViewTasks: () => void }) {
+  const { t } = useI18n()
   const { dialogOpen, closeDialog, cancelDownload, phase, info, progress, error, startDownload, installDownloaded } = useUpdate()
   const [running, setRunning] = useState<number | null>(null)
   const [taskCheckError, setTaskCheckError] = useState(false)
@@ -41,30 +43,30 @@ export function UpdateDialog({ onViewTasks }: { onViewTasks: () => void }) {
   const downloaded = phase === "downloaded"
   const downloadError = phase === "downloadError"
   const ready = phase === "ready"
-  const tasksRunning = downloaded && ((running ?? 0) > 0 || (running === null && !!error?.includes("自动化任务")))
+  const tasksRunning = downloaded && ((running ?? 0) > 0 || (running === null && Boolean(error?.includes(/* i18n-ignore */ "自动化任务") || error?.toLowerCase().includes("automation"))))
   const bytes = progress.total === null
     ? formatBytes(progress.downloaded)
     : `${formatBytes(progress.downloaded)} / ${formatBytes(progress.total)}`
 
   const title = ready
-    ? "安装完成"
+    ? t("安装完成")
     : installing
-      ? "正在安装"
+      ? t("正在安装")
       : downloaded
-        ? `准备安装 v${info.availableVersion}`
+        ? t("准备安装 v{version}", { version: info.availableVersion })
         : downloadError
-          ? "下载失败"
-          : `正在下载 v${info.availableVersion}`
+          ? t("下载失败")
+          : t("正在下载 v{version}", { version: info.availableVersion })
 
   const subtitle = ready
-    ? isTauri ? `v${info.availableVersion} 已安装，应用即将自动重启` : "预览模式：安装流程已模拟完成"
+    ? isTauri ? t("v{version} 已安装，应用即将自动重启", { version: info.availableVersion }) : t("预览模式：安装流程已模拟完成")
     : installing
-      ? "安装器正在接管，完成后应用自动重启"
+      ? t("安装器正在接管，完成后应用自动重启")
       : downloaded
-        ? "安装包已下载并通过签名校验，点击安装即可完成更新"
+        ? t("安装包已下载并通过签名校验，点击安装即可完成更新")
         : downloadError
-          ? "请重试下载更新包"
-          : "正在下载并校验更新包"
+          ? t("请重试下载更新包")
+          : t("正在下载并校验更新包")
 
   return (
     <Dialog
@@ -83,11 +85,11 @@ export function UpdateDialog({ onViewTasks }: { onViewTasks: () => void }) {
       description={subtitle}
       actions={
         phase === "downloading" ? (
-          <Button kind="ghost" size="md" onClick={cancelDownload}>取消下载</Button>
+          <Button kind="ghost" size="md" onClick={cancelDownload}>{t("取消下载")}</Button>
         ) : (downloaded || downloadError || ready) ? (
           <>
             <Button kind="ghost" size="md" onClick={closeDialog}>
-              {downloaded ? "稍后安装" : "关闭"}
+              {downloaded ? t("稍后安装") : t("关闭")}
             </Button>
             {!ready && (
               <Button
@@ -96,7 +98,7 @@ export function UpdateDialog({ onViewTasks }: { onViewTasks: () => void }) {
                 onClick={downloadError ? startDownload : tasksRunning ? () => { closeDialog(); onViewTasks() } : installDownloaded}
                 disabled={downloaded && running === null && !taskCheckError && !error}
               >
-                {downloadError ? "重试下载" : tasksRunning ? "查看任务" : "重启并安装"}
+                {downloadError ? t("重试下载") : tasksRunning ? t("查看任务", undefined, "update") : t("重启并安装")}
               </Button>
             )}
           </>
@@ -108,19 +110,19 @@ export function UpdateDialog({ onViewTasks }: { onViewTasks: () => void }) {
         <span aria-hidden className="text-jn-text-3">→</span>
         <span className="font-bold text-jn-primary-ink">v{info.availableVersion}</span>
         <span className="flex-1" />
-        {info.pubDate && <span className="font-sans text-[11px] text-jn-text-3">{info.pubDate.slice(0, 10)} 发布</span>}
+        {info.pubDate && <span className="font-sans text-[11px] text-jn-text-3">{t("{date} 发布", { date: info.pubDate.slice(0, 10) })}</span>}
       </div>
 
       {info.notes && (
         <div className="flex flex-col gap-1.5 rounded-[14px] bg-jn-well p-3.5">
-          <span className="text-xs font-semibold text-jn-text">更新说明</span>
-          <p className="text-xs leading-relaxed text-jn-text-2">{info.notes}</p>
+          <span className="text-xs font-semibold text-jn-text">{t("更新说明")}</span>
+          <p className="text-xs leading-relaxed text-jn-text-2">{t(info.notes)}</p>
         </div>
       )}
 
       {phase === "downloading" && (
         <div className="flex flex-col gap-2">
-          <Progress percent={percent === null ? 40 : percent} label="下载进度" />
+          <Progress percent={percent === null ? 40 : percent} label={t("下载进度")} />
           <div className="tnum flex justify-between font-mono text-xs">
             <span className="text-jn-text-2">{bytes}</span>
             <span className="font-bold text-jn-primary-ink">{percent === null ? "…" : `${percent}%`}</span>
@@ -131,10 +133,12 @@ export function UpdateDialog({ onViewTasks }: { onViewTasks: () => void }) {
       {downloaded && !error && (
         <Banner tone={tasksRunning ? "warning" : "info"}>
           {tasksRunning
-            ? `还有 ${running} 个自动化任务正在运行，请先处理任务。`
+            ? (running === 1
+              ? t("还有 1 个自动化任务正在运行，请先处理任务。")
+              : t("还有 {count} 个自动化任务正在运行，请先处理任务。", { count: running }))
             : taskCheckError
-              ? "任务状态暂时无法读取，安装时将再次检查。"
-              : running === null ? "正在检查运行中的任务…" : "没有运行中的自动化任务，可以安装更新。"}
+              ? t("任务状态暂时无法读取，安装时将再次检查。")
+              : running === null ? t("正在检查运行中的任务…") : t("没有运行中的自动化任务，可以安装更新。")}
         </Banner>
       )}
 
@@ -146,11 +150,11 @@ export function UpdateDialog({ onViewTasks }: { onViewTasks: () => void }) {
 
       <p className="text-center text-xs text-jn-text-3">
         {ready
-          ? "灵动岛与后台采集会一并恢复"
-          : installing ? "请等待安装器完成，应用将自动重启"
-            : downloaded ? "点击下方安装按钮后无需再次确认"
-              : downloadError ? "网络恢复后可直接重试"
-                : "下载期间不会中断用量采集"}
+          ? t("灵动岛与后台采集会一并恢复")
+          : installing ? t("请等待安装器完成，应用将自动重启")
+            : downloaded ? t("点击下方安装按钮后无需再次确认")
+              : downloadError ? t("网络恢复后可直接重试")
+                : t("下载期间不会中断用量采集")}
       </p>
     </Dialog>
   )

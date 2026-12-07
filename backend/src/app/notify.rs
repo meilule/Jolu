@@ -88,13 +88,35 @@ fn short_reason(reason: &str) -> String {
     format!("{}…", line.chars().take(REASON_LIMIT).collect::<String>())
 }
 
-/// 任务通知的标题与正文；`platform` 是给用户看的工具名（如 Codex、Claude Code），与中文之间留一个空格（画板 94 样例）
-pub fn task_message(kind: &TaskNotice, platform: &str, task_name: &str) -> (String, String) {
+pub fn task_message_lang(kind: &TaskNotice, platform: &str, task_name: &str, en: bool) -> (String, String) {
     match kind {
-        TaskNotice::Resumed => ("任务已继续".into(), format!("{platform} 额度已恢复，「{task_name}」正在原会话中继续。")),
-        TaskNotice::Completed => ("任务已完成".into(), format!("「{task_name}」已运行完成。")),
-        TaskNotice::Failed { reason } => ("任务失败".into(), format!("「{task_name}」：{}", short_reason(reason))),
+        TaskNotice::Resumed => {
+            if en {
+                ("Task Resumed".into(), format!("{platform} quota recovered. \"{task_name}\" is continuing in the original session."))
+            } else {
+                ("任务已继续".into(), format!("{platform} 额度已恢复，「{task_name}」正在原会话中继续。"))
+            }
+        }
+        TaskNotice::Completed => {
+            if en {
+                ("Task Completed".into(), format!("\"{task_name}\" has finished running."))
+            } else {
+                ("任务已完成".into(), format!("「{task_name}」已运行完成。"))
+            }
+        }
+        TaskNotice::Failed { reason } => {
+            if en {
+                ("Task Failed".into(), format!("\"{task_name}\": {}", short_reason(reason)))
+            } else {
+                ("任务失败".into(), format!("「{task_name}」：{}", short_reason(reason)))
+            }
+        }
     }
+}
+
+#[cfg(test)]
+pub fn task_message(kind: &TaskNotice, platform: &str, task_name: &str) -> (String, String) {
+    task_message_lang(kind, platform, task_name, false)
 }
 
 /// 免打扰时一律不弹；恢复通知看「额度恢复与任务继续」，完成与失败看「任务完成与失败」
@@ -132,8 +154,18 @@ pub fn balance_alert(memory: &mut BalanceMemory, settings: &Settings, connection
     crossed && !settings.dnd
 }
 
+pub fn balance_message_lang(connection_name: &str, remaining: f64, currency: &str, en: bool) -> (String, String) {
+    let unit = currency.trim().to_ascii_uppercase();
+    if en {
+        ("Low Balance".into(), format!("{connection_name} has {remaining:.2} {unit} left, below alert threshold."))
+    } else {
+        ("余额偏低".into(), format!("{connection_name}剩余 {remaining:.2} {unit}，低于提醒阈值。"))
+    }
+}
+
+#[cfg(test)]
 pub fn balance_message(connection_name: &str, remaining: f64, currency: &str) -> (String, String) {
-    ("余额偏低".into(), format!("{connection_name}剩余 {remaining:.2} {}，低于提醒阈值。", currency.trim().to_ascii_uppercase()))
+    balance_message_lang(connection_name, remaining, currency, false)
 }
 
 /// Windows 实际发送与点击监听在插件后台线程进行；这里只能记录通知准备阶段返回的错误。
@@ -175,10 +207,16 @@ pub fn take_app_notices(app: AppHandle, window: tauri::WebviewWindow) -> Result<
     Ok(pending.drain(..).filter(|notice| allowed(&settings, notice)).collect())
 }
 
+fn app_is_english(app: &AppHandle) -> bool {
+    app.try_state::<crate::Cfg>()
+        .is_some_and(|c| crate::settings::is_english(&c.0.get().language))
+}
+
 fn native_notice(app: &AppHandle, notice: &AppNotice) {
+    let en = app_is_english(app);
     match &notice.body {
         NoticeBody::Balance { connection_id, connection_name, remaining, currency, .. } => {
-            let (title, body) = balance_message(connection_name, *remaining, currency);
+            let (title, body) = balance_message_lang(connection_name, *remaining, currency, en);
             let target = crate::toast_link::LinkTarget::Connection(connection_id.clone());
             if crate::toast_link::show(&app.config().identifier, &title, &body, &target) { return; }
             if let Err(error) = app.notification().builder().title(title).body(body).extra(CONNECTION_KEY, connection_id.clone()).show() {
@@ -186,7 +224,7 @@ fn native_notice(app: &AppHandle, notice: &AppNotice) {
             }
         }
         NoticeBody::Quota { connection_id, connection_name, alert, detail, .. } => {
-            let (title, body) = quota_message(alert, connection_name, detail);
+            let (title, body) = quota_message_lang(alert, connection_name, detail, en);
             let target = crate::toast_link::LinkTarget::Connection(connection_id.clone());
             if crate::toast_link::show(&app.config().identifier, &title, &body, &target) { return; }
             if let Err(error) = app.notification().builder().title(title).body(body).extra(CONNECTION_KEY, connection_id.clone()).show() {
@@ -195,7 +233,7 @@ fn native_notice(app: &AppHandle, notice: &AppNotice) {
         }
         NoticeBody::Task { task_id, state, reason, platform, task_name } => {
             let kind = match *state { "resumed" => TaskNotice::Resumed, "completed" => TaskNotice::Completed, _ => TaskNotice::Failed { reason: reason.clone().unwrap_or_default() } };
-            let (title, body) = task_message(&kind, platform, task_name);
+            let (title, body) = task_message_lang(&kind, platform, task_name, en);
             show(app, title, body, Some(*task_id));
         }
         NoticeBody::Budget { title, detail, .. } => {
@@ -247,7 +285,33 @@ pub const QUOTA_FAILURES: u32 = 2;
 
 /// 一次额度查询结果要不要提醒：(种类, 说明)。只看官方口径：网关观测值（Observed）、
 /// 能力不支持、被限流都不提醒；失败只在连续 [`QUOTA_FAILURES`] 次后提醒。
-pub fn quota_alert(state: &crate::quota::QuotaState, failures: u32) -> Option<(&'static str, String)> {
+fn english_window_name(key: &str, window_name: &str) -> String {
+    match (key, window_name.trim()) {
+        ("5h", _) | (_, "5 小时") => "5h".into(),
+        ("7d", _) | (_, "周额度" | "7 天") => "Weekly".into(),
+        (_, "月额度") => "Monthly".into(),
+        (_, "当日额度" | "每日额度") => "Daily".into(),
+        (_, "总额度") => "Total".into(),
+        (_, "本期订阅额度") => "Plan Quota".into(),
+        (_, name) => {
+            if let Some(rest) = name.strip_suffix("小时").map(str::trim).filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit() || c == '.')) {
+                return format!("{rest}h");
+            }
+            if let Some(rest) = name.strip_suffix('天').map(str::trim).filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit() || c == '.')) {
+                return format!("{rest}d");
+            }
+            if !name.is_empty() && name.is_ascii() {
+                name.to_string()
+            } else if !key.is_empty() {
+                key.to_string()
+            } else {
+                "Quota".into()
+            }
+        }
+    }
+}
+
+pub fn quota_alert_lang(state: &crate::quota::QuotaState, failures: u32, en: bool) -> Option<(&'static str, String)> {
     use crate::quota::QuotaState;
     match state {
         QuotaState::Ok { windows, .. } => windows
@@ -255,20 +319,41 @@ pub fn quota_alert(state: &crate::quota::QuotaState, failures: u32) -> Option<(&
             .filter_map(|window| window.used_percent.map(|used| (window, used)))
             .filter(|(_, used)| *used >= QUOTA_LOW_PERCENT)
             .max_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(window, used)| ("low", format!("{}剩余 {}%", window.window_name, (100.0 - used).max(0.0).round()))),
-        QuotaState::Unauthorized { .. } => Some(("expired", "登录已失效，额度停止更新".into())),
+            .map(|(window, used)| {
+                let pct = (100.0 - used).max(0.0).round();
+                let detail = if en {
+                    let name = english_window_name(&window.key, &window.window_name);
+                    format!("{name}: {pct}% left")
+                } else {
+                    format!("{}剩余 {pct}%", window.window_name)
+                };
+                ("low", detail)
+            }),
+        QuotaState::Unauthorized { .. } => Some((
+            "expired",
+            if en { "Session expired; quota updates paused" } else { "登录已失效，额度停止更新" }.into(),
+        )),
         QuotaState::Failed { reason } if failures >= QUOTA_FAILURES => Some(("failed", short_reason(reason))),
         _ => None,
     }
 }
 
-pub fn quota_message(alert: &str, connection_name: &str, detail: &str) -> (String, String) {
-    let title = match alert {
-        "low" => "额度快用完了",
-        "expired" => "账号需要重新登录",
-        _ => "额度查询连续失败",
+#[cfg(test)]
+pub fn quota_alert(state: &crate::quota::QuotaState, failures: u32) -> Option<(&'static str, String)> {
+    quota_alert_lang(state, failures, false)
+}
+
+pub fn quota_message_lang(alert: &str, connection_name: &str, detail: &str, en: bool) -> (String, String) {
+    let title = match (alert, en) {
+        ("low", true) => "Quota Running Low",
+        ("low", false) => "额度快用完了",
+        ("expired", true) => "Account Re-login Required",
+        ("expired", false) => "账号需要重新登录",
+        (_, true) => "Quota Check Failed Repeatedly",
+        (_, false) => "额度查询连续失败",
     };
-    (title.into(), format!("{connection_name}：{detail}"))
+    let body = if en { format!("{connection_name}: {detail}") } else { format!("{connection_name}：{detail}") };
+    (title.into(), body)
 }
 
 /// 每个账号：上次提醒（种类, 时间）与连续失败次数
@@ -279,14 +364,14 @@ pub struct QuotaMemory {
 }
 
 /// 记一次查询结果，返回这次要发的提醒。种类变了立即提醒；同一种 24 小时内不重复；恢复正常后清掉记录。
-pub fn quota_should_alert(memory: &mut QuotaMemory, state: &crate::quota::QuotaState, now_ms: i64) -> Option<(&'static str, String)> {
+pub fn quota_should_alert_lang(memory: &mut QuotaMemory, state: &crate::quota::QuotaState, now_ms: i64, en: bool) -> Option<(&'static str, String)> {
     use crate::quota::QuotaState;
     match state {
         QuotaState::Failed { .. } => memory.failures = memory.failures.saturating_add(1),
         QuotaState::Ok { .. } | QuotaState::Unauthorized { .. } => memory.failures = 0,
         _ => {}
     }
-    let Some((kind, detail)) = quota_alert(state, memory.failures) else {
+    let Some((kind, detail)) = quota_alert_lang(state, memory.failures, en) else {
         // 查询成功且没到阈值：恢复正常，下次再跌破时重新提醒
         if matches!(state, QuotaState::Ok { .. }) {
             memory.last = None;
@@ -301,14 +386,20 @@ pub fn quota_should_alert(memory: &mut QuotaMemory, state: &crate::quota::QuotaS
     Some((kind, detail))
 }
 
+#[cfg(test)]
+pub fn quota_should_alert(memory: &mut QuotaMemory, state: &crate::quota::QuotaState, now_ms: i64) -> Option<(&'static str, String)> {
+    quota_should_alert_lang(memory, state, now_ms, false)
+}
+
 static QUOTAS: LazyLock<Mutex<HashMap<String, QuotaMemory>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// 额度查询结束后调用（lib.rs 的 finish_quota_query）
 pub fn check_quota(app: &AppHandle, connection_id: &str, connection_name: &str, platform: &str, state: &crate::quota::QuotaState) {
+    let en = app_is_english(app);
     let alert = {
         let mut map = QUOTAS.lock().unwrap_or_else(|p| p.into_inner());
         let memory = map.entry(connection_id.to_string()).or_default();
-        quota_should_alert(memory, state, chrono::Utc::now().timestamp_millis())
+        quota_should_alert_lang(memory, state, chrono::Utc::now().timestamp_millis(), en)
     };
     let Some((alert, detail)) = alert else { return };
     dispatch(app, NoticeBody::Quota {
@@ -322,15 +413,8 @@ pub fn check_quota(app: &AppHandle, connection_id: &str, connection_name: &str, 
 
 static BUDGET_ALERTS: LazyLock<Mutex<HashMap<String, i64>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// 检查全局与单连接预算，触及预警线或上限时按 24 小时冷却提醒一次（免打扰期间不弹）。
-pub fn check_budgets(app: &AppHandle, status: &crate::pricing::budget::BudgetStatus) {
-    let Some(cfg) = app.try_state::<crate::Cfg>() else { return };
-    if cfg.0.get().dnd {
-        return;
-    }
-    let now = chrono::Utc::now().timestamp_millis();
+fn budget_notices(status: &crate::pricing::budget::BudgetStatus, en: bool) -> Vec<(String, String, String)> {
     let mut pending: Vec<(String, String, String)> = Vec::new();
-
     if status.global_enabled {
         if status.global_exceeded {
             let (used, lim) = match (status.global_monthly_limit, status.global_daily_limit) {
@@ -340,33 +424,67 @@ pub fn check_budgets(app: &AppHandle, status: &crate::pricing::budget::BudgetSta
             };
             pending.push((
                 "global:exceeded".into(),
-                "全局实付预算已超限".into(),
-                format!("已用 ${used:.2} / 上限 ${lim:.2}（仅实付 API）"),
+                if en { "Global Actual Spend Budget Exceeded" } else { "全局实付预算已超限" }.into(),
+                if en {
+                    format!("Used ${used:.2} / Limit ${lim:.2} (paid API only)")
+                } else {
+                    format!("已用 ${used:.2} / 上限 ${lim:.2}（仅实付 API）")
+                },
             ));
         } else if status.global_warned {
             pending.push((
                 "global:warn".into(),
-                format!("全局实付预算接近 {}% 预警线", status.warn_percent),
-                format!("本月已用 ${:.2}，请留意实付 API 消耗", status.global_month_spend),
+                if en {
+                    format!("Global Actual Spend Near {}% Warning", status.warn_percent)
+                } else {
+                    format!("全局实付预算接近 {}% 预警线", status.warn_percent)
+                },
+                if en {
+                    format!("Used ${:.2} this month; monitor paid API usage", status.global_month_spend)
+                } else {
+                    format!("本月已用 ${:.2}，请留意实付 API 消耗", status.global_month_spend)
+                },
             ));
         }
     }
 
     for row in &status.connections {
+        let name = mask_secrets(&row.name);
         if row.exceeded {
             pending.push((
                 format!("conn:{}:exceeded", row.connection_id),
-                format!("连接「{}」已达预算上限", mask_secrets(&row.name)),
-                format!("今日 ${:.2} · 本月 ${:.2}", row.today_spend, row.month_spend),
+                if en { format!("Connection \"{name}\" Budget Limit Reached") } else { format!("连接「{name}」已达预算上限") },
+                if en {
+                    format!("Today ${:.2} · Month ${:.2}", row.today_spend, row.month_spend)
+                } else {
+                    format!("今日 ${:.2} · 本月 ${:.2}", row.today_spend, row.month_spend)
+                },
             ));
         } else if row.warned {
             pending.push((
                 format!("conn:{}:warn", row.connection_id),
-                format!("连接「{}」接近预算预警线", mask_secrets(&row.name)),
-                format!("今日 ${:.2} · 本月 ${:.2}", row.today_spend, row.month_spend),
+                if en { format!("Connection \"{name}\" Near Budget Warning") } else { format!("连接「{name}」接近预算预警线") },
+                if en {
+                    format!("Today ${:.2} · Month ${:.2}", row.today_spend, row.month_spend)
+                } else {
+                    format!("今日 ${:.2} · 本月 ${:.2}", row.today_spend, row.month_spend)
+                },
             ));
         }
     }
+    pending
+}
+
+/// 检查全局与单连接预算，触及预警线或上限时按 24 小时冷却提醒一次（免打扰期间不弹）。
+pub fn check_budgets(app: &AppHandle, status: &crate::pricing::budget::BudgetStatus) {
+    let Some(cfg) = app.try_state::<crate::Cfg>() else { return };
+    let settings = cfg.0.get();
+    if settings.dnd {
+        return;
+    }
+    let en = crate::settings::is_english(&settings.language);
+    let now = chrono::Utc::now().timestamp_millis();
+    let pending = budget_notices(status, en);
 
     let mut fired = Vec::new();
     {
@@ -581,5 +699,53 @@ mod tests {
             balance_message("工作网关", 4.5, "USD"),
             ("余额偏低".into(), "工作网关剩余 4.50 USD，低于提醒阈值。".into()),
         );
+    }
+
+    #[test]
+    fn english_notifications_format_correctly() {
+        assert_eq!(
+            task_message_lang(&TaskNotice::Resumed, "Codex", "Auth fix", true),
+            ("Task Resumed".into(), "Codex quota recovered. \"Auth fix\" is continuing in the original session.".into()),
+        );
+        assert_eq!(
+            task_message_lang(&TaskNotice::Completed, "Codex", "Auth fix", true),
+            ("Task Completed".into(), "\"Auth fix\" has finished running.".into()),
+        );
+        assert_eq!(
+            task_message_lang(&failed("timeout"), "Codex", "Auth fix", true),
+            ("Task Failed".into(), "\"Auth fix\": timeout".into()),
+        );
+        assert_eq!(
+            balance_message_lang("Work Gateway", 4.5, "usd", true),
+            ("Low Balance".into(), "Work Gateway has 4.50 USD left, below alert threshold.".into()),
+        );
+        assert_eq!(
+            quota_message_lang("low", "Claude", "5h: 10% left", true),
+            ("Quota Running Low".into(), "Claude: 5h: 10% left".into()),
+        );
+        assert_eq!(
+            quota_alert_lang(&crate::quota::QuotaState::Unauthorized { reason: "x".into() }, 0, true),
+            Some(("expired", "Session expired; quota updates paused".into())),
+        );
+        assert_eq!(
+            quota_alert_lang(&crate::quota::QuotaState::Ok { windows: vec![window(95.0)], plan: None, account: None }, 0, true),
+            Some(("low", "5h: 5% left".into())),
+        );
+        let budget = crate::pricing::budget::BudgetStatus {
+            global_enabled: true,
+            global_daily_limit: Some(10.0),
+            global_monthly_limit: Some(100.0),
+            warn_percent: 80,
+            global_today_spend: 12.0,
+            global_month_spend: 25.0,
+            projected_month_spend: Some(50.0),
+            global_warned: true,
+            global_exceeded: true,
+            exceeded_connections: 0,
+            has_any_budget: true,
+            connections: vec![],
+        };
+        let rows = budget_notices(&budget, true);
+        assert_eq!(rows[0].1, "Global Actual Spend Budget Exceeded");
     }
 }

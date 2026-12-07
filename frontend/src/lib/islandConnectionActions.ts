@@ -1,5 +1,6 @@
 import type { IslandLinkageDto } from "./api.ts"
 import type { Connection } from "../types.ts"
+import { t } from "../i18n/core.ts"
 
 export interface IslandConnectionActionApi {
   setIslandLinkage(linkage: IslandLinkageDto): Promise<unknown>
@@ -48,7 +49,7 @@ export async function selectIslandConnection({
   onPreviewFeedback,
 }: SelectIslandConnectionParams): Promise<unknown> {
   if (!isTauri) {
-    onPreviewFeedback?.("预览：已切换连接")
+    onPreviewFeedback?.(t("预览：已切换连接"))
     return
   }
   if (!cloneId && linkage.follow_active) {
@@ -69,7 +70,7 @@ export async function enableIslandFollowActive({
 }: EnableIslandFollowActiveParams): Promise<unknown> {
   if (cloneId) return
   if (!isTauri) {
-    onPreviewFeedback?.("预览：已开启智能跟随")
+    onPreviewFeedback?.(t("预览：已开启智能跟随"))
     return
   }
   return api.setIslandLinkage({ ...linkage, follow_active: true })

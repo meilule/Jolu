@@ -7,6 +7,7 @@
  * - `warmup::should_fire`：每天一次，失败不算已发
  */
 import type { WarmupOutcomeDto } from "./events.ts"
+import { i18nKey, t } from "../i18n/core.ts"
 
 export interface AgentVersionRow {
   agent: string
@@ -43,8 +44,8 @@ export interface AgentUpdateResultDto {
  * 「未安装」和「装了但读出版本」是两回事；都不能笼统写成「未知」。
  */
 export function versionLabel(row: Pick<AgentVersionRow, "found" | "version">): string {
-  if (!row.found) return "未安装"
-  return row.version ? `v${row.version}` : "已安装 · 版本未能读取"
+  if (!row.found) return t("未安装")
+  return row.version ? `v${row.version}` : t("已安装 · 版本未能读取")
 }
 
 /** 更新命令是不是可以复制执行的完整命令（不是说明文字）。 */
@@ -78,15 +79,15 @@ export function formatAgentUpdateToast(result: AgentUpdateResultDto): string {
   const before = formatVersionTag(result.before_version)
   const after = formatVersionTag(result.after_version)
   if (result.updated && before && after) {
-    return `${result.name} 已更新：${before} → ${after}`
+    return t("{name} 已更新：{before} → {after}", { name: result.name, before, after })
   }
   if (result.updated && after) {
-    return `${result.name} 已更新到 ${after}`
+    return t("{name} 已更新到 {after}", { name: result.name, after })
   }
   if (after) {
-    return `${result.name} 已执行更新，当前版本 ${after}`
+    return t("{name} 已执行更新，当前版本 {after}", { name: result.name, after })
   }
-  return `${result.name} 更新命令已执行完成`
+  return t("{name} 更新命令已执行完成", { name: result.name })
 }
 
 /**
@@ -99,16 +100,16 @@ export function warmupStateText(
   enabled: boolean, lastDate: string | null | undefined, today: string,
   last: WarmupOutcomeDto | null = null,
 ): string {
-  if (!enabled) return "未开启（开启后会真实消耗额度）"
-  if (lastDate === today) return "今天已完成"
+  if (!enabled) return t("未开启（开启后会真实消耗额度）")
+  if (lastDate === today) return t("今天已完成")
   // 失败 / 跳过不会记日期、会在下一次检查重试：只说今天这次尝试，昨天的不提
   if (last && last.status !== "ok" && localDate(last.finished_ms) === today) {
     const at = localTime(last.finished_ms)
     return last.status === "failed"
-      ? `今天 ${at} 尝试失败：${last.detail}，下一次检查时会重试`
-      : `今天 ${at} 跳过：${last.detail}`
+      ? t("今天 {time} 尝试失败：{detail}，下一次检查时会重试", { time: at, detail: last.detail })
+      : t("今天 {time} 跳过：{detail}", { time: at, detail: last.detail })
   }
-  return "等待今天的时间点"
+  return t("等待今天的时间点")
 }
 
 /** 本地日期 `YYYY-MM-DD`（与设置页的 `today` 同一口径） */
@@ -136,11 +137,12 @@ export function normalizeWarmupHour(value: number): number {
  */
 export function otlpEndpointHint(endpoint: string | null | undefined): string {
   const value = (endpoint ?? "").trim()
-  if (value === "") return "未配置：用量不会离开本机"
-  if (!/^https?:\/\//i.test(value)) return "端点必须以 http:// 或 https:// 开头"
+  if (value === "") return t("未配置：用量不会离开本机")
+  if (!/^https?:\/\//i.test(value)) return t("端点必须以 http:// 或 https:// 开头")
   return value.endsWith("/v1/metrics") ? value : `${value.replace(/\/+$/, "")}/v1/metrics`
 }
 
 /** OTLP 导出只包含聚合值，这一点必须在界面上写明，避免用户以为是全量日志。 */
-export const OTLP_SCOPE_NOTICE =
-  "只导出按「平台 + 模型」聚合的 token 计数与请求数，不含会话 ID、连接标识、Key 或任何请求正文。"
+export const OTLP_SCOPE_NOTICE = i18nKey(
+  "只导出按「平台 + 模型」聚合的 token 计数与请求数，不含会话 ID、连接标识、Key 或任何请求正文。",
+)

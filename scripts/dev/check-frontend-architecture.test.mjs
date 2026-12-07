@@ -59,6 +59,7 @@ test("checkSource enforces max-file-lines even on allowlisted registry files", (
 })
 
 test("enforced scope covers newly refactored island modules", () => {
+  assert.ok(ENFORCED_DIRS.includes("i18n"))
   assert.ok(ENFORCED_DIRS.includes("components/island/demo"))
   assert.ok(ENFORCED_DIRS.includes("views/island"))
   assert.ok(ENFORCED_FILES.includes("views/IslandView.tsx"))

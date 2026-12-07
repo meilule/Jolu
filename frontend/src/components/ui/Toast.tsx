@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom"
 import { cn } from "@/lib/utils"
+import { useI18n } from "@/i18n"
 import { Icon, type IconName } from "@/icons"
 import { formatNoticeAmount } from "@/lib/appNotices"
 import { PLATFORMS } from "@/lib/platforms"
@@ -159,6 +160,7 @@ const TONE: Record<ToastTone, { icon: IconName; className: string }> = {
 
 /** 右上角公共通知区；卡片能接收指针，其余区域继续透传给页面。 */
 export function ToastViewport({ className }: { className?: string }) {
+  const { t } = useI18n()
   const toast = useToast()
   const state = useContext(ToastStateContext)
   const [dialog, setDialog] = useState<HTMLElement | null>(null)
@@ -218,7 +220,7 @@ export function ToastViewport({ className }: { className?: string }) {
       popover={dialog ? "manual" : undefined}
       style={dialog ? { position: "fixed", top: (bounds?.top ?? 0) + 110, right: window.innerWidth - (bounds?.right ?? window.innerWidth) + 20, left: "auto", bottom: "auto", margin: 0, border: 0, background: "transparent" } : undefined}
       role="region"
-      aria-label="操作通知"
+      aria-label={t("操作通知")}
       aria-live="polite"
       aria-relevant="additions text"
       className={cn(
@@ -228,7 +230,13 @@ export function ToastViewport({ className }: { className?: string }) {
       )}
     >
       {visibleToasts(state.items).map(item => <ToastCard key={item.id} item={item} pause={state.pause} />)}
-      {state.items.length > 3 && <p className="px-2 text-right text-[12px] text-jn-text-3">另有 {state.items.length - 3} 条提示等待显示</p>}
+      {state.items.length > 3 && (
+        <p className="px-2 text-right text-[12px] text-jn-text-3">
+          {state.items.length - 3 === 1
+            ? t("另有 1 条提示等待显示")
+            : t("另有 {count} 条提示等待显示", { count: state.items.length - 3 })}
+        </p>
+      )}
     </div>
   ) : null
   // 手动 Popover 只提升绘制层级，不抢焦点；避免表单 transform 裁切或挪动通知。
@@ -236,6 +244,7 @@ export function ToastViewport({ className }: { className?: string }) {
 }
 
 function ToastCard({ item, pause }: { item: ToastItem; pause: ToastState["pause"] }) {
+  const { t } = useI18n()
   const toast = useToast()
   const [expanded, setExpanded] = useState(false)
   const [overflow, setOverflow] = useState(false)
@@ -261,7 +270,7 @@ function ToastCard({ item, pause }: { item: ToastItem; pause: ToastState["pause"
       // 重试期间若同一错误再次出现并被合并，保留已更新的错误与重试入口。
       toast.dismiss(item.id, item.count)
     } catch {
-      toast.danger("操作未完成", "请稍后重试")
+      toast.danger(t("操作未完成"), t("请稍后重试"))
     } finally { setActing(false) }
   }
   return (
@@ -283,7 +292,7 @@ function ToastCard({ item, pause }: { item: ToastItem; pause: ToastState["pause"
       <div className="min-w-0 flex-1 py-0.5">
         <div className="flex min-w-0 items-center gap-2">
           <p className="min-w-0 truncate text-[13px] font-semibold leading-5" title={item.title}>{item.title}</p>
-          {item.count > 1 && <span className="shrink-0 rounded-md bg-jn-stage px-1.5 text-[11px] leading-[18px] text-jn-text-3" aria-label={`重复 ${item.count} 次`}>×{item.count}</span>}
+          {item.count > 1 && <span className="shrink-0 rounded-md bg-jn-stage px-1.5 text-[11px] leading-[18px] text-jn-text-3" aria-label={t("重复 {count} 次", { count: item.count })}>×{item.count}</span>}
         </div>
         {item.balance && <p className="mt-1 truncate text-xs text-jn-text-3" title={item.balance.connectionName}>{item.balance.connectionName} · {PLATFORMS.find(platform => platform.id === item.balance?.platform)?.name ?? "API Key"}</p>}
         {item.detail && <p ref={detail} id={`toast-detail-${item.id}`} className={cn("mt-1 whitespace-pre-wrap text-xs leading-[1.6] text-jn-text-3 [overflow-wrap:anywhere]", !expanded && "line-clamp-2")}>{item.detail}</p>}
@@ -291,24 +300,34 @@ function ToastCard({ item, pause }: { item: ToastItem; pause: ToastState["pause"
           {item.action && <button type="button" disabled={acting} onClick={() => void act()} className="flex min-h-7 items-center gap-1 rounded-md text-xs font-medium text-jn-primary outline-none hover:underline focus-visible:outline-2 focus-visible:outline-jn-primary disabled:opacity-50">
             {acting && <Icon name="loading" size="xs" className="animate-spin" />}{item.action.label}
           </button>}
-          {overflow && <button type="button" aria-expanded={expanded} aria-controls={`toast-detail-${item.id}`} onClick={() => setExpanded(value => !value)} className="min-h-7 rounded-md text-xs text-jn-text-3 outline-none hover:text-jn-text focus-visible:outline-2 focus-visible:outline-jn-primary">{expanded ? "收起原因" : "展开原因"}</button>}
+          {overflow && <button type="button" aria-expanded={expanded} aria-controls={`toast-detail-${item.id}`} onClick={() => setExpanded(value => !value)} className="min-h-7 rounded-md text-xs text-jn-text-3 outline-none hover:text-jn-text focus-visible:outline-2 focus-visible:outline-jn-primary">{expanded ? t("收起原因") : t("展开原因")}</button>}
         </div>}
       </div>
-      <button type="button" aria-label={`关闭提示：${item.title}`} onClick={() => toast.dismiss(item.id)} className="-mr-1 -mt-1 grid size-7 shrink-0 place-items-center rounded-lg text-jn-text-3 outline-none transition-colors hover:bg-jn-stage hover:text-jn-text focus-visible:outline-2 focus-visible:outline-jn-primary">
+      <button type="button" aria-label={t("关闭提示：{title}", { title: item.title })} onClick={() => toast.dismiss(item.id)} className="-mr-1 -mt-1 grid size-7 shrink-0 place-items-center rounded-lg text-jn-text-3 outline-none transition-colors hover:bg-jn-stage hover:text-jn-text focus-visible:outline-2 focus-visible:outline-jn-primary">
         <Icon name="close" size="sm" />
       </button>
-      {item.balance && <div className="mt-2 min-w-0 basis-full">
-        <p className="text-xs text-jn-text-3">剩余余额</p>
-        <p className="mt-1 flex flex-wrap items-baseline gap-2 font-mono text-[30px] font-semibold leading-10 tracking-tight" data-balance-amount>
-          {formatNoticeAmount(item.balance.remaining, item.balance.currency)}<span className="font-sans text-xs font-normal tracking-normal text-jn-text-3">{item.balance.currency}</span>
-        </p>
-        <p className="mt-1 text-xs leading-5 text-jn-text-3">已低于设置的 <span className="text-jn-warning">{formatNoticeAmount(item.balance.threshold, item.balance.currency)} {item.balance.currency}</span> 提醒阈值</p>
-        {item.action && <div className="mt-4 flex justify-end border-t border-jn-line pt-3">
-          <button type="button" disabled={acting} onClick={() => void act()} className="flex min-h-8 items-center gap-1.5 rounded-lg bg-jn-primary-soft px-3 text-xs font-medium text-jn-primary-ink outline-none hover:bg-jn-primary-wash focus-visible:outline-2 focus-visible:outline-jn-primary disabled:opacity-50">
-            {acting ? <Icon name="loading" size="sm" className="animate-spin" /> : null}{item.action.label}<Icon name="external" size="sm" />
-          </button>
-        </div>}
-      </div>}
+      {item.balance && (() => {
+        const thresholdText = `${formatNoticeAmount(item.balance.threshold, item.balance.currency)} ${item.balance.currency}`
+        const [beforeThreshold, afterThreshold] = t("已低于设置的 {amount} 提醒阈值", { amount: "\u0000" }).split("\u0000")
+        return (
+          <div className="mt-2 min-w-0 basis-full">
+            <p className="text-xs text-jn-text-3">{t("剩余余额")}</p>
+            <p className="mt-1 flex flex-wrap items-baseline gap-2 font-mono text-[30px] font-semibold leading-10 tracking-tight" data-balance-amount>
+              {formatNoticeAmount(item.balance.remaining, item.balance.currency)}<span className="font-sans text-xs font-normal tracking-normal text-jn-text-3">{item.balance.currency}</span>
+            </p>
+            <p className="mt-1 text-xs leading-5 text-jn-text-3">
+              {beforeThreshold}
+              <span className="text-jn-warning">{thresholdText}</span>
+              {afterThreshold ?? ""}
+            </p>
+            {item.action && <div className="mt-4 flex justify-end border-t border-jn-line pt-3">
+              <button type="button" disabled={acting} onClick={() => void act()} className="flex min-h-8 items-center gap-1.5 rounded-lg bg-jn-primary-soft px-3 text-xs font-medium text-jn-primary-ink outline-none hover:bg-jn-primary-wash focus-visible:outline-2 focus-visible:outline-jn-primary disabled:opacity-50">
+                {acting ? <Icon name="loading" size="sm" className="animate-spin" /> : null}{item.action.label}<Icon name="external" size="sm" />
+              </button>
+            </div>}
+          </div>
+        )
+      })()}
     </article>
   )
 }

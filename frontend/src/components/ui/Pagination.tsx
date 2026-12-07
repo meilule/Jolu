@@ -1,6 +1,7 @@
 import { useState } from "react"
 import { ChevronLeft, ChevronRight } from "lucide-react"
 import { cn } from "@/lib/utils"
+import { useI18n } from "@/i18n"
 import { parsePageInput } from "@/lib/paginationState"
 import { pageWindow } from "@/lib/usageStats"
 
@@ -19,6 +20,7 @@ export function Pagination({ page, pageCount, pageSize, busy = false, summary, o
   summary?: string
   onPage: (page: number) => void
 }) {
+  const { t } = useI18n()
   const [draft, setDraft] = useState("")
   const [error, setError] = useState<string | null>(null)
   const box = "grid size-8 place-items-center rounded-lg border text-xs outline-none focus-visible:outline-2 focus-visible:outline-jn-primary disabled:cursor-not-allowed disabled:opacity-45"
@@ -38,12 +40,14 @@ export function Pagination({ page, pageCount, pageSize, busy = false, summary, o
     <div className="flex h-[60px] items-center gap-2 px-4" aria-busy={busy}>
       {/* 页码输入有误时，这里临时换成错误提示 */}
       <span role={error ? "alert" : undefined} className={cn("text-[12px]", error ? "text-jn-danger" : "text-jn-text-3")}>
-        {error ?? summary ?? `每页 ${pageSize} 条 · 共 ${pageCount} 页`}
+        {error ?? summary ?? (pageCount === 1
+          ? t("每页 {pageSize} 条 · 共 1 页", { pageSize })
+          : t("每页 {pageSize} 条 · 共 {pageCount} 页", { pageSize, pageCount }))}
       </span>
       <span className="flex-1" />
       {pageCount > 0 && (
         <>
-          <button type="button" aria-label="上一页" disabled={busy || page <= 1} onClick={() => go(page - 1)} className={cn(box, "border-jn-line bg-jn-surface text-jn-text-3 hover:bg-jn-stage")}><ChevronLeft aria-hidden className="size-3.5" /></button>
+          <button type="button" aria-label={t("上一页")} disabled={busy || page <= 1} onClick={() => go(page - 1)} className={cn(box, "border-jn-line bg-jn-surface text-jn-text-3 hover:bg-jn-stage")}><ChevronLeft aria-hidden className="size-3.5" /></button>
           {pageWindow(page, pageCount).map((p, index) => p === "…"
             ? <span key={`gap-${index}`} className="grid h-8 w-6 place-items-center text-xs text-jn-text-3">…</span>
             : (
@@ -52,18 +56,18 @@ export function Pagination({ page, pageCount, pageSize, busy = false, summary, o
                 {p}
               </button>
             ))}
-          <button type="button" aria-label="下一页" disabled={busy || page >= pageCount} onClick={() => go(page + 1)} className={cn(box, "border-jn-line bg-jn-surface text-jn-text-3 hover:bg-jn-stage")}><ChevronRight aria-hidden className="size-3.5" /></button>
+          <button type="button" aria-label={t("下一页")} disabled={busy || page >= pageCount} onClick={() => go(page + 1)} className={cn(box, "border-jn-line bg-jn-surface text-jn-text-3 hover:bg-jn-stage")}><ChevronRight aria-hidden className="size-3.5" /></button>
           <input
             value={draft}
             inputMode="numeric"
-            placeholder="页码"
-            aria-label="跳转页码"
+            placeholder={t("页码")}
+            aria-label={t("跳转页码")}
             aria-invalid={!!error}
             onChange={(event) => { setDraft(event.target.value); setError(null) }}
             onKeyDown={(event) => event.key === "Enter" && jump()}
             className={cn("h-8 w-[76px] rounded-lg border bg-jn-surface px-3 text-xs text-jn-text outline-none placeholder:text-jn-text-3 focus-visible:border-jn-primary", error ? "border-jn-danger" : "border-jn-line")}
           />
-          <button type="button" disabled={busy} onClick={jump} className="jn-interactive h-8 w-[54px] rounded-lg border border-jn-line bg-jn-surface text-xs font-medium text-jn-text outline-none hover:bg-jn-stage focus-visible:outline-2 focus-visible:outline-jn-primary disabled:cursor-not-allowed disabled:opacity-45">跳转</button>
+          <button type="button" disabled={busy} onClick={jump} className="jn-interactive h-8 w-[54px] rounded-lg border border-jn-line bg-jn-surface text-xs font-medium text-jn-text outline-none hover:bg-jn-stage focus-visible:outline-2 focus-visible:outline-jn-primary disabled:cursor-not-allowed disabled:opacity-45">{t("跳转")}</button>
         </>
       )}
     </div>

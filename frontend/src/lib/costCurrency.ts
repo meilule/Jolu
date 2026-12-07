@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react"
+import { i18nKey } from "../i18n/core.ts"
 import { api, isTauri, listenEvent } from "./api"
 import { EVENTS } from "./events"
 
@@ -17,13 +18,13 @@ export interface FxState {
   loading: boolean
 }
 
-const EMPTY: FxState = { currency: "USD", rate: 1, asOf: "基准币种", fallback: false, fixed: false, loading: false }
+const EMPTY: FxState = { currency: "USD", rate: 1, asOf: i18nKey("基准币种"), fallback: false, fixed: false, loading: false }
 
 /** 按设置币种拉汇率；USD 恒为基准，支持自动汇率与自定义固定汇率联动刷新。 */
 export function useCostFx(currency: CostCurrency, refreshKey = ""): FxState {
   const [nonce, setNonce] = useState(0)
   const [state, setState] = useState<FxState>(() =>
-    currency === "USD" ? EMPTY : { currency, rate: 7.2, asOf: "读取中…", fallback: false, fixed: false, loading: true },
+    currency === "USD" ? EMPTY : { currency, rate: 7.2, asOf: i18nKey("读取中…"), fallback: false, fixed: false, loading: true },
   )
 
   useEffect(() => {
@@ -42,7 +43,7 @@ export function useCostFx(currency: CostCurrency, refreshKey = ""): FxState {
       return
     }
     if (!isTauri) {
-      setState({ currency: "CNY", rate: 7.25, asOf: "自定义固定汇率", fallback: false, fixed: true, liveRate: 7.21, liveAsOf: "今日参考", loading: false })
+      setState({ currency: "CNY", rate: 7.25, asOf: i18nKey("自定义固定汇率"), fallback: false, fixed: true, liveRate: 7.21, liveAsOf: i18nKey("今日参考"), loading: false })
       return
     }
     let stopped = false
@@ -65,7 +66,7 @@ export function useCostFx(currency: CostCurrency, refreshKey = ""): FxState {
       })
       .catch(() => {
         if (!stopped) {
-          setState({ currency, rate: 7.2, asOf: "离线参考价", fallback: true, fixed: false, loading: false })
+          setState({ currency, rate: 7.2, asOf: i18nKey("离线参考价"), fallback: true, fixed: false, loading: false })
         }
       })
     return () => {

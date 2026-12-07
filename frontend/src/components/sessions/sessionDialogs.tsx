@@ -2,6 +2,7 @@
  * 会话线程弹窗 —— 设计稿 `docs/ui/jolu-new.pen` R1-46（在原工具继续）与 R1-47（创建自动化确认）。
  */
 import { useEffect, useState } from "react"
+import { useI18n } from "@/i18n"
 import { api, isTauri, type ContinueCheckDto, type SessionItemDto } from "@/lib/api"
 import { middleEllipsis, projectName, sessionTitle } from "@/lib/sessionThreads"
 import { PlatformLogo } from "@/components/brand/PlatformLogo"
@@ -17,6 +18,7 @@ export function ContinueDialog({ session, accountKnown, onClose, onDone }: {
   onClose: () => void
   onDone: () => void
 }) {
+  const { t } = useI18n()
   const name = providerName(session.platform)
   const [check, setCheck] = useState<ContinueCheckDto | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -70,15 +72,15 @@ export function ContinueDialog({ session, accountKnown, onClose, onDone }: {
       title={
         <span className="flex items-center gap-2.5">
           <PlatformLogo platform={session.platform as PlatformId} size={22} />
-          <span>在 {name} 中继续</span>
+          <span>{t("在 {name} 中继续", { name })}</span>
         </span>
       }
-      description="检查原工具与项目目录，确认后在新的控制台窗口里续聊。"
+      description={t("检查原工具与项目目录，确认后在新的控制台窗口里续聊。")}
       actions={
         <>
-          <Button kind="ghost" size="md" disabled={opening} onClick={onClose}>取消</Button>
+          <Button kind="ghost" size="md" disabled={opening} onClick={onClose}>{t("取消")}</Button>
           <Button kind="primary" size="md" icon="terminal" loading={opening} disabled={!ready || opening} onClick={() => void open()}>
-            {opening ? `正在打开 ${name}…` : `打开 ${name}`}
+            {opening ? t("正在打开 {name}…", { name }) : t("打开 {name}", { name })}
           </Button>
         </>
       }
@@ -86,29 +88,31 @@ export function ContinueDialog({ session, accountKnown, onClose, onDone }: {
       <div className="flex flex-col gap-2 rounded-[14px] bg-jn-well p-3.5">
         <span className="text-[13px] font-semibold text-jn-text">{sessionTitle(session)}</span>
         {([
-          ["会话", middleEllipsis(session.session_id)],
-          ["目录", check?.cwd ?? session.cwd ?? "未识别"],
-          ["来源", `本机 ${name} 记录`],
+          [t("会话", undefined, "field"), middleEllipsis(session.session_id)],
+          [t("目录"), check?.cwd ?? session.cwd ?? t("未识别")],
+          [t("来源"), t("本机 {provider} 记录", { provider: name })],
         ] as const).map(([label, value]) => (
           <span key={label} className="flex gap-3 text-xs">
-            <span className="w-8 shrink-0 text-jn-text-3">{label}</span>
+            <span className="w-14 shrink-0 text-jn-text-3">{label}</span>
             <span className="min-w-0 truncate font-mono text-jn-text" title={value}>{value}</span>
           </span>
         ))}
       </div>
 
       <div className="flex flex-col gap-2">
-        {checkRow(check ? check.tool_found : null, check && !check.tool_found ? `未检测到 ${name}` : `已检测到 ${name}`)}
-        {checkRow(check ? check.cwd_accessible : null, check && !check.cwd_accessible ? "项目目录不可访问" : "项目目录可访问")}
+        {checkRow(check ? check.tool_found : null, check && !check.tool_found ? t("未检测到 {name}", { name }) : t("已检测到 {name}", { name }))}
+        {checkRow(check ? check.cwd_accessible : null, check && !check.cwd_accessible ? t("项目目录不可访问") : t("项目目录可访问"))}
       </div>
 
       <Banner tone="info">
-        沿用原工具当前的登录状态。{accountKnown ? "Jolu 不会据此自动切换原工具账号。" : "这条历史会话未归属账号，Jolu 不会据此自动切换原工具账号。"}
+        {accountKnown
+          ? t("沿用原工具当前的登录状态。Jolu 不会据此自动切换原工具账号。")
+          : t("沿用原工具当前的登录状态。这条历史会话未归属账号，Jolu 不会据此自动切换原工具账号。")}
       </Banner>
 
       {(error || (check && !ready)) && (
         <p role="alert" className="text-xs text-jn-danger">
-          {error ?? (check && !check.tool_found ? `请安装或配置 ${name} 后重试。当前仍可查看记录与复制会话 ID。` : "项目目录不可访问，无法在原目录打开。")}
+          {error ?? (check && !check.tool_found ? t("请安装或配置 {name} 后重试。当前仍可查看记录与复制会话 ID。", { name }) : t("项目目录不可访问，无法在原目录打开。"))}
         </p>
       )}
     </Dialog>
@@ -121,17 +125,18 @@ export function AutomationConfirmDialog({ session, onClose, onConfirm }: {
   onClose: () => void
   onConfirm: () => void
 }) {
+  const { t } = useI18n()
   return (
     <Dialog
       open
       onOpenChange={(next) => { if (!next) onClose() }}
       width="md"
-      title="为此会话创建自动化任务？"
-      description="将前往「自动化 → 新建任务」，并带入当前会话和项目。"
+      title={t("为此会话创建自动化任务？")}
+      description={t("将前往「自动化 → 新建任务」，并带入当前会话和项目。")}
       actions={
         <>
-          <Button kind="ghost" size="md" onClick={onClose}>取消</Button>
-          <Button kind="primary" size="md" icon="arrowRight" onClick={onConfirm}>继续新建</Button>
+          <Button kind="ghost" size="md" onClick={onClose}>{t("取消")}</Button>
+          <Button kind="primary" size="md" icon="arrowRight" onClick={onConfirm}>{t("继续新建")}</Button>
         </>
       }
     >
@@ -147,7 +152,7 @@ export function AutomationConfirmDialog({ session, onClose, onConfirm }: {
       </div>
 
       <p className="text-xs leading-relaxed text-jn-text-3">
-        确认后仅打开任务配置，任务创建后才会执行。请在新建页面选择执行账号、填写任务内容与启动方式；已有会话内容不会被清空。
+        {t("确认后仅打开任务配置，任务创建后才会执行。请在新建页面选择执行账号、填写任务内容与启动方式；已有会话内容不会被清空。")}
       </p>
     </Dialog>
   )

@@ -4,6 +4,7 @@
  * 所有道具仅由真实状态与真实事件推出，不随机出现；每日一次性事件按本地日期在 localStorage 去重。
  */
 import type { BotExpr, BotProp } from "./botExpression.ts"
+import { t, translateDynamic } from "../i18n/core.ts"
 
 export const MILESTONE_1M = 1_000_000
 export const MILESTONE_10M = 10_000_000
@@ -51,10 +52,10 @@ export function nextTokenMilestone(
 ): { key: "1m" | "10m"; label: string } | null {
   if (typeof todayTokens !== "number" || !Number.isFinite(todayTokens)) return null
   if (todayTokens >= MILESTONE_10M && !seen.has("10m")) {
-    return { key: "10m", label: "今天第 10,000,000 个 Token" }
+    return { key: "10m", label: t("今天第 10,000,000 个 Token") }
   }
   if (todayTokens >= MILESTONE_1M && !seen.has("1m")) {
-    return { key: "1m", label: "今天第 1,000,000 个 Token" }
+    return { key: "1m", label: t("今天第 1,000,000 个 Token") }
   }
   return null
 }
@@ -90,7 +91,7 @@ export function makeGiftCue(readyCount: number): TheaterCue {
     id: "gift",
     prop: "gift",
     expr: "happy",
-    title: `${readyCount} 个账号可签到`,
+    title: t("{count} 个账号可签到", { count: readyCount }),
     durationMs: 6500,
     action: { kind: "checkin" },
   }
@@ -101,7 +102,7 @@ export function makeChargeCue(label: string): TheaterCue {
     id: `charge:${label}`,
     prop: "charge",
     expr: "reset",
-    title: `${label} 额度已重置`,
+    title: t("{label} 额度已重置", { label: translateDynamic(label) }),
     durationMs: 4200,
     action: { kind: "none" },
   }
@@ -123,7 +124,7 @@ export function makePiggyCue(savedUsd: number): TheaterCue {
     id: `piggy:${Math.floor(savedUsd * 2)}`,
     prop: "piggy",
     expr: "happy",
-    title: `缓存帮你省了 ≈ $${savedUsd.toFixed(2)}`,
+    title: t("缓存帮你省了 ≈ ${amount}", { amount: savedUsd.toFixed(2) }),
     durationMs: 4800,
     action: { kind: "usage" },
   }
@@ -134,7 +135,7 @@ export function makeUtensilsCue(ratio: number, platform: string, sessionId: stri
     id: `utensils:${sessionId}`,
     prop: "utensils",
     expr: "surprise",
-    title: `上下文 ${Math.round(ratio * 100)}% · 建议压缩`,
+    title: t("上下文 {percent}% · 建议压缩", { percent: Math.round(ratio * 100) }),
     durationMs: 6500,
     action: { kind: "session", platform, sessionId },
   }
@@ -146,7 +147,7 @@ export function makeFlagCue(tool: string, durationMs: number, platform: string, 
     id: `flag:${sessionId ?? tool}:${minutes}`,
     prop: "flag",
     expr: "greet",
-    title: `${tool} 完成了 · 用时 ${minutes} 分钟`,
+    title: t("{tool} 完成了 · 用时 {minutes} 分钟", { tool, minutes }),
     durationMs: 6000,
     action: sessionId ? { kind: "session", platform, sessionId } : { kind: "none" },
   }
@@ -158,7 +159,7 @@ export function makeCoffeeCue(tool: string, now: Date = new Date()): TheaterCue 
     id: "coffee",
     prop: "coffee",
     expr: "sleep",
-    title: `${pad(now.getHours())}:${pad(now.getMinutes())} · ${tool} 还在写`,
+    title: t("{time} · {tool} 还在写", { time: `${pad(now.getHours())}:${pad(now.getMinutes())}`, tool }),
     quiet: true,
     durationMs: null,
     action: { kind: "none" },
@@ -170,7 +171,7 @@ export function makeRelayCue(fromSource: string, toSource: string): TheaterCue {
     id: `relay:${fromSource}->${toSource}`,
     prop: "medal",
     expr: "happy",
-    title: `${toSource} 接住了 ${fromSource} 的请求`,
+    title: t("{to} 接住了 {from} 的请求", { to: toSource, from: fromSource }),
     durationMs: 3600,
     action: { kind: "gateway" },
   }

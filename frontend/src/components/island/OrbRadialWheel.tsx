@@ -1,4 +1,5 @@
 import { useEffect } from "react"
+import { useI18n } from "@/i18n"
 import { Presence, m, SPRING } from "@/motion"
 import { Icon } from "@/icons"
 import { cn } from "@/lib/utils"
@@ -49,6 +50,7 @@ export function OrbRadialWheel({
   onSelect,
   onClose,
 }: OrbRadialWheelProps) {
+  const { t } = useI18n()
   const deck = decks[deckIndex] ?? decks[0]
 
   useEffect(() => {
@@ -75,7 +77,7 @@ export function OrbRadialWheel({
           key="orb-radial-wheel"
           data-orb-wheel="true"
           role="menu"
-          aria-label={`${deck.title}技能轮盘`}
+          aria-label={t("{title}技能轮盘", { title: deck.title })}
           initial={reduced ? { opacity: 1, scale: 1 } : { opacity: 0, scale: 0.66 }}
           animate={{ opacity: 1, scale: 1 }}
           exit={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.74 }}

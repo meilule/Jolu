@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react"
+import { translateDynamic, useI18n } from "@/i18n"
 import { gatewayApi, type GatewayPortOutcomeDto } from "@/lib/gatewayApi"
 import { GATEWAY_PORT_MAX, GATEWAY_PORT_MIN, parseGatewayPort, sanitizePortInput } from "@/lib/gatewayPort"
 import { Banner, Button, Dialog, FormField, Input } from "@/ui"
@@ -36,6 +37,7 @@ export function GatewayPortDialog({
   onOpenChange,
   onSaved,
 }: GatewayPortDialogProps) {
+  const { t } = useI18n()
   const [draft, setDraft] = useState("")
   const [suggested, setSuggested] = useState<number | null>(null)
   const [suggesting, setSuggesting] = useState(false)
@@ -87,7 +89,7 @@ export function GatewayPortDialog({
   const parsed = parseGatewayPort(draft)
   const unchanged = parsed.ok && currentPort !== null && parsed.port === currentPort
   const primaryLabel =
-    confirmLabel ?? (wired > 0 ? "还原并修改端口" : "保存端口")
+    confirmLabel ?? (wired > 0 ? t("还原并修改端口") : t("保存端口"))
 
   const submit = async () => {
     if (saving || suggesting) return
@@ -118,11 +120,15 @@ export function GatewayPortDialog({
       onOpenChange={(next) => { if (!saving) onOpenChange(next) }}
       preventClose={saving}
       width="sm"
-      title="修改监听端口"
-      description={`本机路由当前地址为 127.0.0.1:${currentPort ?? "—"}；范围 ${GATEWAY_PORT_MIN}–${GATEWAY_PORT_MAX}。`}
+      title={t("修改监听端口")}
+      description={t("本机路由当前地址为 127.0.0.1:{port}；范围 {min}–{max}。", {
+        port: currentPort ?? "—",
+        min: GATEWAY_PORT_MIN,
+        max: GATEWAY_PORT_MAX,
+      })}
       actions={
         <>
-          <Button kind="ghost" size="md" disabled={saving} onClick={() => onOpenChange(false)}>取消</Button>
+          <Button kind="ghost" size="md" disabled={saving} onClick={() => onOpenChange(false)}>{t("取消")}</Button>
           <Button
             kind={wired > 0 ? "danger" : "primary"}
             size="md"
@@ -137,20 +143,20 @@ export function GatewayPortDialog({
       }
     >
       <div className="flex flex-col gap-3">
-        {reason && <Banner tone="danger">{reason}</Banner>}
+        {reason && <Banner tone="danger">{translateDynamic(reason)}</Banner>}
         {wired > 0 && (
           <Banner tone="warning">
-            当前有 {wired} 个工具已接入旧端口；修改端口将先停止中转并还原这些工具的配置，修改完成后请按需重新接入。
+            {t("当前有 {count} 个工具已接入旧端口；修改端口将先停止中转并还原这些工具的配置，修改完成后请按需重新接入。", { count: wired })}
           </Banner>
         )}
         <FormField
-          label="监听端口"
+          label={t("监听端口")}
           required
-          error={error ?? (!parsed.ok && draft !== "" ? parsed.error : undefined)}
+          error={error ? translateDynamic(error) : (!parsed.ok && draft !== "" ? parsed.error : undefined)}
           hint={
             suggested !== null && draft === String(suggested)
-              ? `已检测端口 ${suggested} 当前可用，可直接保存`
-              : "保存前会先试探端口是否可用；在 Windows 上可点右侧按钮避开系统保留端口段"
+              ? t("已检测端口 {port} 当前可用，可直接保存", { port: suggested })
+              : t("保存前会先试探端口是否可用；在 Windows 上可点右侧按钮避开系统保留端口段")
           }
         >
           <div className="flex items-center gap-2">
@@ -160,8 +166,8 @@ export function GatewayPortDialog({
               inputMode="numeric"
               value={draft}
               disabled={saving}
-              placeholder="例如 18731"
-              aria-label="模型路由监听端口"
+              placeholder={t("例如 18731")}
+              aria-label={t("模型路由监听端口")}
               onChange={(event) => {
                 setError(null)
                 setDraft(sanitizePortInput(event.target.value))
@@ -181,7 +187,7 @@ export function GatewayPortDialog({
               disabled={saving || suggesting}
               onClick={() => void pickRecommended()}
             >
-              推荐可用端口
+              {t("推荐可用端口")}
             </Button>
           </div>
         </FormField>

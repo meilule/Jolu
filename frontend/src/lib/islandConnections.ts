@@ -2,6 +2,7 @@ import { PLATFORMS } from "./platforms.ts"
 import { connectionDisplayIdentity, connectionOptionTitle } from "./connectionIdentity.ts"
 import type { ProviderId } from "./providerCatalog.ts"
 import type { Connection, PlatformId } from "../types.ts"
+import { intlLocale, t } from "../i18n/core.ts"
 
 export interface IslandConnectionOption {
   id: string
@@ -37,7 +38,7 @@ export function buildIslandConnectionOptions(connections: readonly Connection[])
     const bOrder = PLATFORM_INDEX.get(b.platformId) ?? 999
     if (aOrder !== bOrder) return aOrder - bOrder
     if (a.kind !== b.kind) return a.kind === "auth" ? -1 : 1
-    return a.name.localeCompare(b.name, "zh-CN")
+    return a.name.localeCompare(b.name, intlLocale())
   })
 
   return sorted.map((c) => {
@@ -50,10 +51,10 @@ export function buildIslandConnectionOptions(connections: readonly Connection[])
       c.status === "connected"
         ? null
         : c.status === "expired"
-          ? "已过期"
+          ? t("已过期")
           : c.status === "paused"
-            ? "已暂停"
-            : "异常"
+            ? t("已暂停")
+            : t("异常")
     const displayName = c.name.trim() || platformName
     const title = connectionOptionTitle(c, fallbackName)
 

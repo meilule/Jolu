@@ -8,6 +8,7 @@ import { Collapse, TactileButton } from "@/motion"
 import { AgentBadge } from "./AgentBadge"
 import type { AgentSceneProps } from "./agentScene"
 import { Button, Input, StatusPill, Switch as JnSwitch, Tabs, type StatusTone } from "@/ui"
+import { useI18n, translateDynamic } from "@/i18n"
 
 /**
  * Agent 页 · 单一卡片网格视图（核心默认实现，消费 `AgentSceneProps` 契约）。
@@ -43,6 +44,7 @@ export function AgentDirectory({
   updatingAgent,
   onUpdateAgent,
 }: AgentSceneProps) {
+  const { t, intlLocale } = useI18n()
   const [blockedOpen, setBlockedOpen] = useState(false)
 
   const versionMap = useMemo(() => {
@@ -115,28 +117,28 @@ export function AgentDirectory({
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[18px] border border-jn-line bg-jn-surface px-4 py-2.5 shadow-jn-surface">
         <div className="flex min-w-0 flex-wrap items-center gap-2.5">
           <span className="whitespace-nowrap text-[14px] font-bold text-jn-text">
-            接入模型路由，为每个工具配置顺手的模型
+            {t("接入模型路由，为每个工具配置顺手的模型")}
           </span>
           <span className={cn(
             "inline-flex h-6 items-center gap-1.5 rounded-full px-2.5 text-[11px] font-semibold",
             routing ? "bg-jn-primary-soft text-jn-primary-ink" : "bg-jn-well text-jn-text-3",
           )}>
             <span className={cn("size-1.5 rounded-full", routing ? "bg-jn-primary" : "bg-jn-text-3")} />
-            {routing ? `本机路由${port ? ` :${port}` : ""} · 中转中` : "中转未开启"}
+            {routing ? (port ? t("本机路由 :{port} · 中转中", { port }) : t("本机路由 · 中转中")) : t("中转未开启")}
           </span>
         </div>
         <span className="min-w-0 flex-1" />
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="inline-flex h-[26px] items-center gap-1 rounded-full border border-jn-line bg-jn-well px-2.5 text-[11px] text-jn-text-2">
-            已接入
+            {t("已接入")}
             <b className="tnum font-bold text-jn-text">{wiredAll.length}</b>
             <span className="text-jn-text-3">/ {Math.max(supportedTotal, wiredAll.length)}</span>
           </span>
           {totalTodayRoutes !== null && (
             <span className="inline-flex h-[26px] items-center gap-1 rounded-full border border-jn-line bg-jn-well px-2.5 text-[11px] text-jn-text-2">
-              今日路由
-              <b className="tnum font-bold text-jn-text">{totalTodayRoutes.toLocaleString("zh-CN")}</b>
-              次
+              {t("今日路由")}
+              <b className="tnum font-bold text-jn-text">{totalTodayRoutes.toLocaleString(intlLocale)}</b>
+              {t("次", undefined, "calls")}
             </span>
           )}
           {driftRows.length > 0 && (
@@ -146,7 +148,9 @@ export function AgentDirectory({
               className="jn-interactive inline-flex h-[26px] items-center gap-1.5 rounded-full border border-jn-danger/25 bg-jn-danger-soft px-2.5 text-[11px] font-semibold text-jn-danger"
             >
               <span className="size-1.5 rounded-full bg-jn-danger" />
-              {driftRows.length === 1 ? `${driftRows[0].name} 配置异常` : `${driftRows.length} 处配置异常`}
+              {driftRows.length === 1
+                ? t("{name} 配置异常", { name: driftRows[0].name })
+                : t("{count} 处配置异常", { count: driftRows.length })}
               <Icon name="next" size="xs" />
             </button>
           )}
@@ -158,8 +162,8 @@ export function AgentDirectory({
             >
               <Icon name="update" size="xs" />
               {updatableRows.length === 1
-                ? `${updatableRows[0].name} 有新版本`
-                : `${updatableRows.length} 个工具官方有更新`}
+                ? t("{name} 有新版本", { name: updatableRows[0].name })
+                : t("{count} 个工具官方有更新", { count: updatableRows.length })}
               <Icon name="next" size="xs" />
             </button>
           )}
@@ -172,11 +176,11 @@ export function AgentDirectory({
           style="segment-lg"
           value={filter}
           onChange={onFilter}
-          items={AGENT_FILTERS.map((item) => ({ key: item.id, label: `${item.label} ${counts[item.id]}` }))}
+          items={AGENT_FILTERS.map((item) => ({ key: item.id, label: `${t(item.label)} ${counts[item.id]}` }))}
         />
         {(grid.hiddenCount > 0 || showHidden) && (
           <Button kind="ghost" size="sm" icon="eyeOff" aria-pressed={showHidden} onClick={() => onShowHidden(!showHidden)}>
-            {showHidden ? "收起已隐藏" : `已隐藏 ${grid.hiddenCount}`}
+            {showHidden ? t("收起已隐藏") : t("已隐藏 {count}", { count: grid.hiddenCount })}
           </Button>
         )}
         <span className="min-w-0 flex-1" />
@@ -185,8 +189,8 @@ export function AgentDirectory({
           icon="search"
           value={search}
           onChange={(event) => onSearch(event.target.value)}
-          placeholder="搜索工具、路径或模型"
-          aria-label="搜索工具"
+          placeholder={t("搜索工具、路径或模型")}
+          aria-label={t("搜索工具")}
           className="w-[216px] shrink-0"
         />
       </div>
@@ -195,31 +199,31 @@ export function AgentDirectory({
       {grid.rows.length === 0 ? (
         <div className="flex flex-col items-center gap-2 rounded-jn-card border border-dashed border-jn-line bg-jn-surface px-4 py-10 text-center">
           <span className="text-[13px] font-medium text-jn-text-2">
-            {search ? `没有匹配「${search}」的工具` : filter === "wired" ? "还没有已接入的工具" : "这个筛选下没有工具"}
+            {search ? t("没有匹配「{search}」的工具", { search }) : filter === "wired" ? t("还没有已接入的工具") : t("这个筛选下没有工具")}
           </span>
           {(search || filter !== "all") && (
             <Button kind="ghost" size="sm" onClick={() => { onSearch(""); onFilter("all") }}>
-              显示全部工具
+              {t("显示全部工具")}
             </Button>
           )}
         </div>
       ) : splitSections ? (
         <div className="flex flex-col gap-4">
-          <section className="flex flex-col gap-2.5" aria-label="已接入工具">
+          <section className="flex flex-col gap-2.5" aria-label={t("已接入工具")}>
             <SectionHeader
-              title="已接入"
+              title={t("已接入")}
               count={wiredCards.length}
               tone="active"
-              note="配置实时受 Jolu 托管，断开时逐键还原"
+              note={t("配置实时受 Jolu 托管，断开时逐键还原")}
             />
             {renderGrid(wiredCards)}
           </section>
-          <section className="flex flex-col gap-2.5" aria-label="可接入工具">
+          <section className="flex flex-col gap-2.5" aria-label={t("可接入工具")}>
             <SectionHeader
-              title="可接入"
+              title={t("可接入")}
               count={availableCards.length}
               tone="neutral"
-              note="点开关直接接入本机模型路由，或点卡片预览改动"
+              note={t("点开关直接接入本机模型路由，或点卡片预览改动")}
             />
             {renderGrid(availableCards)}
           </section>
@@ -239,12 +243,12 @@ export function AgentDirectory({
             className="jn-interactive flex h-11 shrink-0 items-center gap-2.5 bg-jn-well px-4 text-left"
           >
             <Icon name="expand" size="sm" className={cn("jn-chevron shrink-0 text-jn-text-3", !blockedOpen && "-rotate-90")} />
-            <span className="text-[12.5px] font-semibold text-jn-text">暂不能接入</span>
+            <span className="text-[12.5px] font-semibold text-jn-text">{t("暂不能接入")}</span>
             <span className="tnum rounded-full border border-jn-line bg-jn-surface px-2 py-0.5 text-[11px] font-semibold text-jn-text-3">
               {grid.blocked.length}
             </span>
             <span className="flex-1" />
-            <span className="text-[11px] text-jn-text-3">{blockedOpen ? "收起" : "查看原因"}</span>
+            <span className="text-[11px] text-jn-text-3">{blockedOpen ? t("收起") : t("查看原因")}</span>
           </TactileButton>
           <Collapse open={blockedOpen}>
             <div className="grid grid-cols-1 gap-2.5 bg-jn-surface p-3 @[640px]:grid-cols-2 @[940px]:grid-cols-3 @[1360px]:grid-cols-4">
@@ -265,7 +269,7 @@ export function AgentDirectory({
       {/* 5 · 接入安全提示 */}
       <div className="flex items-center gap-2 px-0.5 text-[11px] text-jn-text-3">
         <Icon name="shield" size="sm" className="shrink-0" />
-        <span>开启前预览配置改动，关闭时可逐键还原 Jolu 管理的字段。</span>
+        <span>{t("开启前预览配置改动，关闭时可逐键还原 Jolu 管理的字段。")}</span>
       </div>
     </div>
   )
@@ -330,6 +334,7 @@ function ToolCard({
   onRewire: () => void
   onUpdate?: () => void
 }) {
+  const { t } = useI18n()
   const wired = row.group === "wired"
   const claude = row.agent === "claude-code"
   const model = row.wiring?.current_resolved || row.wiring?.current_model || ""
@@ -373,9 +378,11 @@ function ToolCard({
             {hasUpdate && !canAutoUpdate && latestTag && (
               <span
                 className="shrink-0 rounded-full bg-jn-warning-soft px-1.5 py-[1px] font-mono text-[9.5px] font-semibold text-jn-warning-ink"
-                title={`官方最新 ${latestTag} · ${versionInfo?.update_note ?? ""}`}
+                title={versionInfo?.update_note
+                  ? t("官方最新 {version} · {note}", { version: latestTag, note: translateDynamic(versionInfo.update_note) })
+                  : t("官方最新 {version}", { version: latestTag })}
               >
-                新 {latestTag}
+                {t("新 {version}", { version: latestTag })}
               </span>
             )}
           </span>
@@ -390,7 +397,9 @@ function ToolCard({
         <JnSwitch
           checked={row.toggle === "on"}
           disabled={busy || !row.toggle}
-          label={row.toggle ? `${row.toggle === "on" ? "断开" : "接入"} ${row.name}` : `${row.name} 暂不支持接入`}
+          label={row.toggle
+            ? (row.toggle === "on" ? t("断开 {name}", { name: row.name }) : t("接入 {name}", { name: row.name }))
+            : t("{name} 暂不支持接入", { name: row.name })}
           onChange={() => onToggle()}
         />
       </div>
@@ -405,13 +414,13 @@ function ToolCard({
         {wired ? (
           <>
             <div className="flex w-full items-center justify-between gap-2 text-[10.5px] text-jn-text-3">
-              <span>{row.tone === "danger" ? "接入状态异常" : "新会话默认"}</span>
+              <span>{row.tone === "danger" ? t("接入状态异常") : t("新会话默认")}</span>
               {todayRoutes !== null && (
                 <span className={cn(
                   "tnum shrink-0 rounded-full px-1.5 py-[1px] text-[10px] font-semibold",
                   todayRoutes > 0 ? "bg-jn-primary-soft text-jn-primary-ink" : "border border-jn-line bg-jn-surface text-jn-text-3",
                 )}>
-                  今日 {todayRoutes} 次
+                  {t("今日 {count} 次", { count: todayRoutes })}
                 </span>
               )}
             </div>
@@ -422,28 +431,28 @@ function ToolCard({
               )}
               title={row.tone === "danger" ? row.status : (model || undefined)}
             >
-              {row.tone === "danger" ? row.status : (model || "工具自己上次的选择")}
+              {row.tone === "danger" ? row.status : (model || t("工具自己上次的选择"))}
             </span>
             <span className="max-w-full truncate text-[11px] text-jn-text-3">
               {row.tone === "danger"
-                ? "请点「修复」重新对齐配置，或进详细查看差异"
+                ? t("请点「修复」重新对齐配置，或进详细查看差异")
                 : claude
-                  ? `${tierCount} 个档位 · ${modelsCount} 个菜单模型`
+                  ? t("{tiers} 个档位 · {models} 个菜单模型", { tiers: tierCount, models: modelsCount })
                   : row.wiring?.codex_mode === "oauth"
-                    ? "保留 ChatGPT 登录"
-                    : `${modelsCount} 个菜单模型`}
+                    ? t("保留 ChatGPT 登录")
+                    : t("{count} 个菜单模型", { count: modelsCount })}
             </span>
           </>
         ) : row.supported ? (
           <>
-            <span className="text-[10.5px] font-medium text-jn-text-3">当前状态</span>
+            <span className="text-[10.5px] font-medium text-jn-text-3">{t("当前状态")}</span>
             <span className="max-w-full truncate text-[13.5px] font-bold text-jn-text" title={row.subtitle}>{row.subtitle}</span>
-            <span className="max-w-full truncate text-[11px] text-jn-text-3">接入后可用 {modelsCount} 个模型</span>
+            <span className="max-w-full truncate text-[11px] text-jn-text-3">{t("接入后可用 {count} 个模型", { count: modelsCount })}</span>
           </>
         ) : (
           <>
-            <span className="text-[10.5px] font-medium text-jn-text-3">暂无专用接入</span>
-            <span className="max-w-full truncate text-[13.5px] font-bold text-jn-text">按「添加工具」通用接入</span>
+            <span className="text-[10.5px] font-medium text-jn-text-3">{t("暂无专用接入")}</span>
+            <span className="max-w-full truncate text-[13.5px] font-bold text-jn-text">{t("按「添加工具」通用接入")}</span>
             <span className="max-w-full truncate text-[11px] text-jn-text-3">{row.subtitle}</span>
           </>
         )}
@@ -458,11 +467,13 @@ function ToolCard({
             type="button"
             disabled={busy || anyUpdating}
             onClick={onUpdate}
-            title={`更新到 ${latestTag ?? "最新版"}（${versionInfo?.update_command ?? ""}）`}
+            title={versionInfo?.update_command
+              ? t("更新到 {version}（{command}）", { version: latestTag ?? t("最新版"), command: versionInfo.update_command })
+              : t("更新到 {version}", { version: latestTag ?? t("最新版") })}
             className="jn-interactive inline-flex h-6 shrink-0 items-center gap-1 rounded-full bg-jn-warning-soft px-2 text-[11px] font-semibold text-jn-warning-ink hover:brightness-95 disabled:opacity-45"
           >
             <Icon name={updating ? "loading" : "update"} size="xs" className={updating ? "animate-spin" : undefined} />
-            {updating ? "更新中" : `更新 ${latestTag ?? ""}`}
+            {updating ? t("更新中") : (latestTag ? t("更新 {version}", { version: latestTag }) : t("更新"))}
           </button>
         )}
         {canInlineRepair && (
@@ -472,17 +483,17 @@ function ToolCard({
             onClick={onRewire}
             className="jn-interactive inline-flex h-6 shrink-0 items-center rounded-full bg-jn-danger-soft px-2 text-[11px] font-semibold text-jn-danger hover:brightness-95 disabled:opacity-45"
           >
-            修复
+            {t("修复")}
           </button>
         )}
         <TactileButton
           variant="button"
           type="button"
           onClick={onSelect}
-          title={row.supported ? undefined : "Jolu 还没有它的专用接入，可按「添加工具」走通用接入"}
+          title={row.supported ? undefined : t("Jolu 还没有它的专用接入，可按「添加工具」走通用接入")}
           className="jn-interactive inline-flex h-6 shrink-0 items-center gap-0.5 rounded-full px-1.5 text-[12px] font-semibold text-jn-primary-ink hover:bg-jn-primary-wash"
         >
-          详细
+          {t("详细")}
           <Icon name="next" size="xs" />
         </TactileButton>
       </div>

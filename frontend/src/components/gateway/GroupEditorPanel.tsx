@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react"
+import { useI18n } from "@/i18n"
 import { gatewayApi, type ClientKeySummaryDto, type VendorPoolDto, type WiringStatusDto } from "@/lib/gatewayApi"
 import { agentLabel } from "@/lib/gatewayPage"
 import { PlatformLogo } from "@/components/brand/PlatformLogo"
@@ -22,12 +23,12 @@ interface CandidateOption {
   summary: string
 }
 
-function buildCandidates(pools: readonly VendorPoolDto[]): CandidateOption[] {
+function buildCandidates(pools: readonly VendorPoolDto[], t: ReturnType<typeof useI18n>["t"]): CandidateOption[] {
   const out: CandidateOption[] = []
   for (const pool of pools) {
     const channelText = pool.kind === "api"
-      ? `${pool.channels.length} 把 Key`
-      : `${pool.channels.length} 个订阅`
+      ? t("{count} 把 Key", { count: pool.channels.length })
+      : t("{count} 个订阅", { count: pool.channels.length })
     for (const m of pool.models) {
       if (!m.enabled) continue
       out.push({
@@ -67,6 +68,7 @@ export function GroupEditorPanel({
   onBack: () => void
   onSaved: () => void
 }) {
+  const { t, locale } = useI18n()
   const toast = useToast()
   const isNew = initial === null
   const [name, setName] = useState(initial?.name ?? "")
@@ -79,7 +81,7 @@ export function GroupEditorPanel({
   const [pickerOpen, setPickerOpen] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
 
-  const candidates = useMemo(() => buildCandidates(pools), [pools])
+  const candidates = useMemo(() => buildCandidates(pools, t), [pools, locale, t])
   const candidateMap = useMemo(() => new Map(candidates.map((c) => [c.id, c])), [candidates])
 
   const generatedSlug = useMemo(
@@ -133,16 +135,16 @@ export function GroupEditorPanel({
     const list: { name: string; role: string }[] = []
     for (const w of wiring) {
       if (w.wired && (w.current_model === target || w.current_resolved === target)) {
-        list.push({ name: agentLabel(w.agent), role: "默认模型" })
+        list.push({ name: agentLabel(w.agent), role: t("默认模型") })
       }
     }
     for (const k of clientKeys) {
       if (k.models?.includes(target)) {
-        list.push({ name: `客户端 Key · ${k.name}`, role: "白名单" })
+        list.push({ name: t("客户端 Key · {name}", { name: k.name }), role: t("白名单") })
       }
     }
     return list
-  }, [effectiveSlug, wiring, clientKeys])
+  }, [effectiveSlug, wiring, clientKeys, locale, t])
 
   const canSave = !busy
     && name.trim().length > 0
@@ -164,7 +166,7 @@ export function GroupEditorPanel({
     const ok = isNew
       ? await run(
           () => gatewayApi.groupCreate(effectiveSlug, name.trim(), strategy, members, intentPayload, hideMembers),
-          `已创建模型组合「${name.trim()}」`,
+          t("已创建模型组合「{name}」", { name: name.trim() }),
         )
       : await run(
           () => gatewayApi.groupUpdate(effectiveSlug, {
@@ -174,7 +176,7 @@ export function GroupEditorPanel({
             intent: intentPayload,
             hideMembers,
           }),
-          `已保存模型组合「${name.trim()}」`,
+          t("已保存模型组合「{name}」", { name: name.trim() }),
         )
     if (ok) onSaved()
   }
@@ -182,8 +184,8 @@ export function GroupEditorPanel({
   const copyGroupId = () => {
     const id = `group/${effectiveSlug || "combo"}`
     void navigator.clipboard.writeText(id)
-      .then(() => toast.success("已复制调用名", id))
-      .catch(() => toast.danger("复制失败", "请手动复制"))
+      .then(() => toast.success(t("已复制调用名"), id))
+      .catch(() => toast.danger(t("复制失败"), t("请手动复制")))
   }
 
   return (
@@ -197,27 +199,27 @@ export function GroupEditorPanel({
           className="jn-interactive inline-flex h-8.5 shrink-0 items-center gap-1.5 rounded-full border border-jn-line bg-jn-surface pr-3.5 pl-2.5 text-[12.5px] font-semibold text-jn-text-2 shadow-jn-surface hover:bg-jn-well hover:text-jn-text"
         >
           <Icon name="arrowLeft" size="sm" />
-          返回模型池
+          {t("返回模型池")}
         </TactileButton>
         <span className="flex size-[38px] shrink-0 items-center justify-center rounded-[12px] bg-jn-primary-soft text-jn-primary-ink">
           <Icon name="layers" size="md" />
         </span>
         <div className="flex min-w-0 flex-col gap-0.5">
           <span className="truncate text-[18px] font-bold text-jn-text">
-            {isNew ? "新建模型组合" : `编辑模型组合 · ${initial.name}`}
+            {isNew ? t("新建模型组合") : t("编辑模型组合 · {name}", { name: initial.name })}
           </span>
           <span className="truncate text-[11.5px] text-jn-text-3">
-            把不同厂商的模型绑成一个入口，Agent 里直接选它就能自动兜底或省钱
+            {t("把不同厂商的模型绑成一个入口，Agent 里直接选它就能自动兜底或省钱")}
           </span>
         </div>
         <span className="min-w-0 flex-1" />
         {!isNew && (
           <Button kind="danger" size="sm" icon="delete" disabled={busy} onClick={() => setConfirmDelete(true)}>
-            删除组合
+            {t("删除组合")}
           </Button>
         )}
         <Button kind="primary" size="sm" icon="check" loading={busy} disabled={!canSave} onClick={() => void handleSave()}>
-          保存组合
+          {t("保存组合")}
         </Button>
       </div>
 
@@ -229,10 +231,10 @@ export function GroupEditorPanel({
             {/* 第 1 步 · 组合名称 */}
             <section className="flex flex-col gap-2.5 rounded-jn-card border border-jn-line bg-jn-surface p-[18px] shadow-jn-surface">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-[13.5px] font-bold text-jn-text">1 · 组合名称</span>
+                <span className="text-[13.5px] font-bold text-jn-text">{t("1 · 组合名称")}</span>
                 <span className="min-w-0 flex-1" />
                 <span className="font-mono text-[11.5px] text-jn-text-3">
-                  Agent 调用名：<code className="font-semibold text-jn-primary-ink">group/{effectiveSlug || "combo"}</code>
+                  {t("Agent 调用名：")}<code className="font-semibold text-jn-primary-ink">group/{effectiveSlug || "combo"}</code>
                 </span>
                 {isNew && (
                   <button
@@ -243,18 +245,18 @@ export function GroupEditorPanel({
                     }}
                     className="text-[11.5px] font-semibold text-jn-primary-ink hover:underline"
                   >
-                    {editingSlug ? "收起调用名" : "改调用名"}
+                    {editingSlug ? t("收起调用名") : t("改调用名")}
                   </button>
                 )}
-                <IconButton icon="copy" label="复制调用名" size="sm" kind="ghost" onClick={copyGroupId} />
+                <IconButton icon="copy" label={t("复制调用名")} size="sm" kind="ghost" onClick={copyGroupId} />
               </div>
               <Input
                 size="lg"
                 value={name}
                 disabled={busy}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="例如：日常主力、省钱问答、编程兜底"
-                aria-label="组合名称"
+                placeholder={t("例如：日常主力、省钱问答、编程兜底")}
+                aria-label={t("组合名称")}
               />
               {isNew && editingSlug && (
                 <div className="flex flex-col gap-1 pt-0.5">
@@ -263,8 +265,8 @@ export function GroupEditorPanel({
                     value={customSlug ?? ""}
                     disabled={busy}
                     onChange={(e) => setCustomSlug(e.target.value.toLowerCase())}
-                    placeholder="小写字母、数字或连字符，如 coding"
-                    aria-label="自定义调用 ID"
+                    placeholder={t("小写字母、数字或连字符，如 coding")}
+                    aria-label={t("自定义调用 ID")}
                   />
                   {slugErr && <span className="text-[11.5px] text-jn-danger">{slugErr}</span>}
                 </div>
@@ -273,8 +275,8 @@ export function GroupEditorPanel({
 
             {/* 第 2 步 · 切换方式 */}
             <section className="flex flex-col gap-3 rounded-jn-card border border-jn-line bg-jn-surface p-[18px] shadow-jn-surface">
-              <span className="text-[13.5px] font-bold text-jn-text">2 · 怎么使用里面的模型？</span>
-              <div role="radiogroup" aria-label="模型切换方式" className="grid grid-cols-1 gap-2.5 @[620px]:grid-cols-3">
+              <span className="text-[13.5px] font-bold text-jn-text">{t("2 · 怎么使用里面的模型？")}</span>
+              <div role="radiogroup" aria-label={t("模型切换方式")} className="grid grid-cols-1 gap-2.5 @[620px]:grid-cols-3">
                 {SIMPLE_GROUP_MODES.map((item) => {
                   const active = mode === item.key
                   return (
@@ -300,10 +302,10 @@ export function GroupEditorPanel({
                           className={active ? "text-jn-primary" : "text-jn-text-3"}
                         />
                         <span className={cn("text-[13px] font-bold", active ? "text-jn-primary-ink" : "text-jn-text")}>
-                          {item.title}
+                          {t(item.title)}
                         </span>
                       </span>
-                      <span className="text-[11.5px] leading-relaxed text-jn-text-2">{item.description}</span>
+                      <span className="text-[11.5px] leading-relaxed text-jn-text-2">{t(item.description)}</span>
                     </TactileButton>
                   )
                 })}
@@ -312,19 +314,19 @@ export function GroupEditorPanel({
               {mode === "intent" && (
                 <div className="flex flex-wrap items-center gap-2.5 rounded-[12px] bg-jn-well px-3 py-2.5">
                   <Icon name="spark" size="sm" className="shrink-0 text-jn-primary" />
-                  <span className="text-[12px] font-medium text-jn-text-2">用来判断问题难易的轻量模型：</span>
+                  <span className="text-[12px] font-medium text-jn-text-2">{t("用来判断问题难易的轻量模型：")}</span>
                   <div className="w-[240px] max-w-full">
                     <Select
                       width="full"
-                      label="判断难易的轻量模型"
+                      label={t("判断难易的轻量模型")}
                       value={activeClassifier || null}
                       disabled={busy}
                       onChange={setClassifier}
-                      placeholder="选择一个模型"
+                      placeholder={t("选择一个模型")}
                       options={candidates.map((c) => ({ value: c.id, label: c.id, hint: c.vendorName }))}
                     />
                   </div>
-                  <span className="ml-auto text-[11px] text-jn-text-3">判断超时自动走主力模型，不卡对话</span>
+                  <span className="ml-auto text-[11px] text-jn-text-3">{t("判断超时自动走主力模型，不卡对话")}</span>
                 </div>
               )}
             </section>
@@ -332,20 +334,20 @@ export function GroupEditorPanel({
             {/* 第 3 步 · 成员模型与顺序 */}
             <section className="flex flex-col gap-2.5 rounded-jn-card border border-jn-line bg-jn-surface p-[18px] shadow-jn-surface">
               <div className="flex items-center gap-2">
-                <span className="text-[13.5px] font-bold text-jn-text">3 · 包含的模型与先后顺序</span>
+                <span className="text-[13.5px] font-bold text-jn-text">{t("3 · 包含的模型与先后顺序")}</span>
                 <Count tone="primary">{members.length}</Count>
                 <span className="min-w-0 flex-1" />
                 <Button kind="soft" size="sm" icon="add" disabled={busy} onClick={() => setPickerOpen(true)}>
-                  添加模型
+                  {t("添加模型")}
                 </Button>
               </div>
 
               {members.length === 0 ? (
                 <div className="flex flex-col items-center gap-2 rounded-[14px] border border-dashed border-jn-line py-7 text-center">
-                  <span className="text-[12.5px] text-jn-text-2">还没有选择模型</span>
-                  <span className="text-[11.5px] text-jn-text-3">点击右上角「添加模型」，从已开启的厂商模型里勾选即可。</span>
+                  <span className="text-[12.5px] text-jn-text-2">{t("还没有选择模型")}</span>
+                  <span className="text-[11.5px] text-jn-text-3">{t("点击右上角「添加模型」，从已开启的厂商模型里勾选即可。")}</span>
                   <Button kind="soft" size="sm" icon="add" disabled={busy} onClick={() => setPickerOpen(true)}>
-                    选择模型
+                    {t("选择模型")}
                   </Button>
                 </div>
               ) : (
@@ -374,7 +376,7 @@ export function GroupEditorPanel({
                             {routingMemberId(member)}
                           </code>
                           <span className="truncate text-[11px] text-jn-text-3">
-                            {meta?.summary ?? `来源 ${member.slug}`}
+                            {meta?.summary ?? t("来源 {slug}", { slug: member.slug })}
                           </span>
                         </span>
                         {mode === "intent" && (
@@ -388,16 +390,16 @@ export function GroupEditorPanel({
                                 ? "border-jn-line bg-jn-surface text-jn-text-2"
                                 : "border-jn-primary-soft bg-jn-primary-wash text-jn-primary-ink",
                             )}
-                            title="点击切换主力 / 轻量角色"
+                            title={t("点击切换主力 / 轻量角色")}
                           >
-                            {light ? "轻量" : "主力"}
+                            {light ? t("轻量") : t("主力")}
                             <Icon name="expand" size="xs" />
                           </button>
                         )}
                         <div className="flex shrink-0 items-center gap-0.5">
                           <IconButton
                             icon="collapse"
-                            label="上移"
+                            label={t("上移")}
                             size="sm"
                             kind="ghost"
                             disabled={busy || index === 0}
@@ -405,7 +407,7 @@ export function GroupEditorPanel({
                           />
                           <IconButton
                             icon="expand"
-                            label="下移"
+                            label={t("下移")}
                             size="sm"
                             kind="ghost"
                             disabled={busy || index === members.length - 1}
@@ -413,7 +415,7 @@ export function GroupEditorPanel({
                           />
                           <IconButton
                             icon="close"
-                            label={`移除 ${fullId}`}
+                            label={t("移除 {id}", { id: fullId })}
                             size="sm"
                             kind="ghost"
                             disabled={busy}
@@ -433,34 +435,34 @@ export function GroupEditorPanel({
           {/* 右侧选项栏 */}
           <aside className="flex min-w-0 flex-col gap-3">
             <section className="flex flex-col gap-3 rounded-jn-card border border-jn-line bg-jn-surface p-4 shadow-jn-surface">
-              <span className="text-[13.5px] font-bold text-jn-text">更多选项（可选）</span>
+              <span className="text-[13.5px] font-bold text-jn-text">{t("更多选项（可选）")}</span>
 
               <div className="flex flex-col gap-1.5">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-[12.5px] font-semibold text-jn-text">菜单里只显示这个组合</span>
+                  <span className="text-[12.5px] font-semibold text-jn-text">{t("菜单里只显示这个组合")}</span>
                   <Switch
                     size="sm"
                     checked={hideMembers}
                     disabled={busy}
-                    label="菜单里只显示这个组合"
+                    label={t("菜单里只显示这个组合")}
                     onChange={setHideMembers}
                   />
                 </div>
                 <p className="text-[11.5px] leading-relaxed text-jn-text-3">
-                  开启后，在 Agent 的模型列表里收起上面已包含的单独模型，让列表更干净；直接按原名调用仍照常可用。
+                  {t("开启后，在 Agent 的模型列表里收起上面已包含的单独模型，让列表更干净；直接按原名调用仍照常可用。")}
                 </p>
               </div>
 
               <div className="flex flex-col gap-1.5 border-t border-jn-line pt-2.5">
-                <span className="text-[12.5px] font-semibold text-jn-text">默认思考强度</span>
+                <span className="text-[12.5px] font-semibold text-jn-text">{t("默认思考强度")}</span>
                 <Select
                   width="full"
-                  label="默认思考强度"
+                  label={t("默认思考强度")}
                   value={sharedEffort}
                   disabled={busy || members.length === 0}
                   onChange={applyUniformEffort}
                   options={[
-                    { value: "", label: "跟随 Agent 请求（默认）" },
+                    { value: "", label: t("跟随 Agent 请求（默认）") },
                     ...MEMBER_EFFORTS.map((e) => ({ value: e, label: e })),
                   ]}
                 />
@@ -468,10 +470,10 @@ export function GroupEditorPanel({
             </section>
 
             <section className="flex flex-col gap-2 rounded-jn-card border border-jn-line bg-jn-surface p-4 shadow-jn-surface">
-              <span className="text-[13.5px] font-bold text-jn-text">正在使用此组合</span>
+              <span className="text-[13.5px] font-bold text-jn-text">{t("正在使用此组合")}</span>
               {usedBy.length === 0 ? (
                 <p className="text-[11.5px] leading-relaxed text-jn-text-3">
-                  保存后前往「Agent」页，在默认模型下拉里选择 <code className="font-mono text-jn-text">group/{effectiveSlug || "combo"}</code> 即可生效。
+                  {t("保存后前往「Agent」页，在默认模型下拉里选择")} <code className="font-mono text-jn-text">group/{effectiveSlug || "combo"}</code> {t("即可生效。")}
                 </p>
               ) : (
                 <div className="flex flex-col gap-1.5">
@@ -491,7 +493,7 @@ export function GroupEditorPanel({
       {/* S-05 ① 选择加入组合的模型弹窗 */}
       <GroupMemberPickerDialog
         open={pickerOpen}
-        groupName={name.trim() || "新组合"}
+        groupName={name.trim() || t("新组合")}
         candidates={candidates}
         pools={pools}
         members={members}
@@ -505,14 +507,14 @@ export function GroupEditorPanel({
         <ConfirmDialog
           open={confirmDelete}
           onOpenChange={setConfirmDelete}
-          title={`删除组合「${initial.name}」？`}
-          description={`删除后 Agent 无法再调用 group/${initial.slug}；组合内原有的厂商模型不受影响。`}
-          confirmText="删除组合"
+          title={t("删除组合「{name}」？", { name: initial.name })}
+          description={t("删除后 Agent 无法再调用 group/{slug}；组合内原有的厂商模型不受影响。", { slug: initial.slug })}
+          confirmText={t("删除组合")}
           kind="danger"
           loading={busy}
           onConfirm={() => {
             setConfirmDelete(false)
-            void run(() => gatewayApi.groupDelete(initial.slug), `已删除组合「${initial.name}」`).then((ok) => {
+            void run(() => gatewayApi.groupDelete(initial.slug), t("已删除组合「{name}」", { name: initial.name })).then((ok) => {
               if (ok) onSaved()
             })
           }}
@@ -543,6 +545,7 @@ function GroupMemberPickerDialog({
   onChange: (next: RoutingMember[]) => void
   onClose: () => void
 }) {
+  const { t } = useI18n()
   const [search, setSearch] = useState("")
   const [vendor, setVendor] = useState<string>("all")
   const q = search.trim().toLowerCase()
@@ -561,13 +564,13 @@ function GroupMemberPickerDialog({
       onOpenChange={(next) => { if (!next) onClose() }}
       width="md"
       placement="top"
-      title={`选择加入「${groupName}」的模型`}
-      description={showRole ? "按难易省钱模式下，勾选后可在右侧切换「主力」或「轻量」。" : "同厂商多账号已自动合并成 1 条干净模型，勾选即可加入组合。"}
-      footerStart={`已选 ${members.length} 个模型`}
+      title={t("选择加入「{name}」的模型", { name: groupName })}
+      description={showRole ? t("按难易省钱模式下，勾选后可在右侧切换「主力」或「轻量」。") : t("同厂商多账号已自动合并成 1 条干净模型，勾选即可加入组合。")}
+      footerStart={t("已选 {count} 个模型", { count: members.length })}
       actions={
         <>
-          <Button kind="ghost" size="md" onClick={onClose}>取消</Button>
-          <Button kind="primary" size="md" icon="check" onClick={onClose}>完成</Button>
+          <Button kind="ghost" size="md" onClick={onClose}>{t("取消")}</Button>
+          <Button kind="primary" size="md" icon="check" onClick={onClose}>{t("完成", undefined, "action")}</Button>
         </>
       }
     >
@@ -577,12 +580,12 @@ function GroupMemberPickerDialog({
           icon="search"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder="搜索模型或厂商"
-          aria-label="搜索候选模型"
+          placeholder={t("搜索模型或厂商")}
+          aria-label={t("搜索候选模型")}
         />
         <div className="flex flex-wrap items-center gap-1.5">
           {[
-            { slug: "all", label: "全部" },
+            { slug: "all", label: t("全部") },
             ...pools.filter((p) => p.models.some((m) => m.enabled)).map((p) => ({ slug: p.pool_slug, label: p.vendor_name })),
           ].map((chip) => {
             const active = vendor === chip.slug
@@ -605,7 +608,7 @@ function GroupMemberPickerDialog({
         <div className="jn-scroll flex h-[320px] flex-col gap-1.5 overflow-y-auto pr-0.5 [scrollbar-gutter:stable]">
           {filtered.length === 0 ? (
             <p className="py-8 text-center text-xs text-jn-text-3">
-              {candidates.length === 0 ? "还没有已开启的厂商模型，请先在模型池里勾选开启模型。" : "没有匹配的模型。"}
+              {candidates.length === 0 ? t("还没有已开启的厂商模型，请先在模型池里勾选开启模型。") : t("没有匹配的模型。")}
             </p>
           ) : (
             filtered.map((item) => {
@@ -628,7 +631,7 @@ function GroupMemberPickerDialog({
                     <Checkbox
                       checked={checked}
                       disabled={disabled}
-                      aria-label={`选择 ${item.id}`}
+                      aria-label={t("选择 {id}", { id: item.id })}
                       onChange={() => onChange(toggleRoutingMember(members, target))}
                     />
                   </span>
@@ -652,7 +655,7 @@ function GroupMemberPickerDialog({
                         light ? "text-jn-text-2" : "text-jn-primary-ink",
                       )}
                     >
-                      {light ? "轻量" : "主力"}
+                      {light ? t("轻量") : t("主力")}
                       <Icon name="expand" size="xs" />
                     </button>
                   )}

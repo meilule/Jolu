@@ -2,6 +2,7 @@
  * 用量统计的账号筛选（画板 38「账号筛选」）：多选；切换供应商后清除不适用的账号。
  * 「未归属账号」与后端 `usage_stats::UNATTRIBUTED` 对应，指没有归账到任何连接的本机记录。
  */
+import { t } from "../i18n/core.ts"
 import { connectionProviderEntry } from "./providerCatalog.ts"
 import type { Connection, PlatformId } from "../types"
 
@@ -14,13 +15,13 @@ export function accountLabel(account: Account): string {
 }
 
 export function accountsTriggerLabel(value: readonly string[], accounts: readonly Account[]): string {
-  if (!value.length) return "全部账号"
+  if (!value.length) return t("全部账号")
   if (value.length === 1) {
-    if (value[0] === UNATTRIBUTED_ACCOUNT) return "未归属账号"
+    if (value[0] === UNATTRIBUTED_ACCOUNT) return t("未归属账号")
     const found = accounts.find((a) => a.id === value[0])
-    return found ? accountLabel(found) : "1 个账号"
+    return found ? accountLabel(found) : t("1 个账号")
   }
-  return `${value.length} 个账号`
+  return t("{count} 个账号", { count: value.length })
 }
 
 /** 供应商筛选下可选的账号 */

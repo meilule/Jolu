@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react"
 import { Coffee, Moon, Send, Terminal } from "lucide-react"
+import { useI18n } from "@/i18n"
 import { isTauri, listenEvent } from "@/lib/api"
 import { EVENTS, type WarmupOutcomeDto } from "@/lib/events"
 import { settingsApi, type AgentVersionRow } from "@/lib/settingsApi"
@@ -31,6 +32,7 @@ import { ActionButton, SettingsGroup, SettingsRow, Switch } from "./settingsUi"
  * - OTLP 导出会把用量数据送出本机（只送聚合值）。
  */
 export function OpsSection() {
+  const { t } = useI18n()
   const cfg = useSettings()
   const toast = useToast()
   const settings = cfg.settings
@@ -84,7 +86,7 @@ export function OpsSection() {
       toast.success(formatAgentUpdateToast(result))
       loadVersions(true)
     } catch (reason) {
-      toast.danger(`更新 ${row.name} 失败`, String(reason))
+      toast.danger(t("更新 {name} 失败", { name: row.name }), String(reason))
     } finally {
       setUpdatingAgent(null)
     }
@@ -94,9 +96,9 @@ export function OpsSection() {
     setBusy("keep-awake")
     try {
       await settingsApi.setKeepAwake(next)
-      toast.success(next ? "已开启保持唤醒" : "已关闭保持唤醒", next ? "运行期间系统不会进入睡眠" : "恢复系统默认电源策略")
+      toast.success(next ? t("已开启保持唤醒") : t("已关闭保持唤醒"), next ? t("运行期间系统不会进入睡眠") : t("恢复系统默认电源策略"))
     } catch (reason) {
-      toast.danger("保持唤醒设置未保存", String(reason))
+      toast.danger(t("保持唤醒设置未保存"), String(reason))
     } finally {
       setBusy(null)
     }
@@ -106,9 +108,9 @@ export function OpsSection() {
     setBusy("warmup")
     try {
       await settingsApi.setWarmup(next, normalizeWarmupHour(Number(hourDraft)))
-      toast.success(next ? "已开启每日 warm-up" : "已关闭每日 warm-up", next ? "每天会在设定时间发一条最小请求" : "不再自动发请求")
+      toast.success(next ? t("已开启每日 warm-up") : t("已关闭每日 warm-up"), next ? t("每天会在设定时间发一条最小请求") : t("不再自动发请求"))
     } catch (reason) {
-      toast.danger("warm-up 设置未保存", String(reason))
+      toast.danger(t("warm-up 设置未保存"), String(reason))
     } finally {
       setBusy(null)
     }
@@ -120,9 +122,9 @@ export function OpsSection() {
     setBusy("hour")
     try {
       await settingsApi.setWarmup(settings.warmup_enabled === true, hour)
-      toast.success("已更新触发时间", `每天 ${hour}:00 之后触发一次`)
+      toast.success(t("已更新触发时间"), t("每天 {hour}:00 之后触发一次", { hour }))
     } catch (reason) {
-      toast.danger("触发时间未保存", String(reason))
+      toast.danger(t("触发时间未保存"), String(reason))
     } finally {
       setBusy(null)
     }
@@ -134,9 +136,9 @@ export function OpsSection() {
     try {
       const next = await settingsApi.setOtlpEndpoint(value === "" ? null : value)
       setEndpointDraft(next.otlp_endpoint ?? "")
-      toast.success(value === "" ? "已关闭用量导出" : "已保存导出端点", value === "" ? "用量不再离开本机" : otlpEndpointHint(next.otlp_endpoint))
+      toast.success(value === "" ? t("已关闭用量导出") : t("已保存导出端点"), value === "" ? t("用量不再离开本机") : otlpEndpointHint(next.otlp_endpoint))
     } catch (reason) {
-      toast.danger("导出端点未保存", String(reason))
+      toast.danger(t("导出端点未保存"), String(reason))
     } finally {
       setBusy(null)
     }
@@ -145,15 +147,15 @@ export function OpsSection() {
   const exportNow = async () => {
     const endpoint = (settings.otlp_endpoint ?? "").trim()
     if (endpoint === "") {
-      toast.danger("还没有导出端点", "先在上面填写并保存一个 OTLP 端点")
+      toast.danger(t("还没有导出端点"), t("先在上面填写并保存一个 OTLP 端点"))
       return
     }
     setExporting(true)
     try {
       const result = await settingsApi.otlpExportUsage(endpoint, 1, null)
-      toast.success("已导出近 1 天用量", `${result.points} 组平台/模型聚合值 → ${result.endpoint}`)
+      toast.success(t("已导出近 1 天用量"), t("{points} 组平台/模型聚合值 → {endpoint}", { points: result.points, endpoint: result.endpoint }))
     } catch (reason) {
-      toast.danger("导出失败", String(reason))
+      toast.danger(t("导出失败"), String(reason))
     } finally {
       setExporting(false)
     }
@@ -165,16 +167,16 @@ export function OpsSection() {
     <>
       <SettingsGroup
         icon={Moon}
-        title="保持唤醒"
-        desc="运行期间不让系统进入睡眠，避免自动化任务被挂起。"
+        title={t("保持唤醒")}
+        desc={t("运行期间不让系统进入睡眠，避免自动化任务被挂起。")}
       >
         <SettingsRow
           className="min-h-[76px]"
-          title="保持系统唤醒"
-          desc="开启后 Jolu 在运行期间阻止系统睡眠（屏幕仍可关闭）。只影响本机电源策略，退出应用立刻恢复。非 Windows 系统不支持。"
+          title={t("保持系统唤醒")}
+          desc={t("开启后 Jolu 在运行期间阻止系统睡眠（屏幕仍可关闭）。只影响本机电源策略，退出应用立刻恢复。非 Windows 系统不支持。")}
           control={
             <Switch liquid
-              label="保持系统唤醒"
+              label={t("保持系统唤醒")}
               on={settings.keep_awake === true}
               disabled={disabled || busy === "keep-awake"}
               onChange={(next) => void toggleKeepAwake(next)}
@@ -185,16 +187,19 @@ export function OpsSection() {
 
       <SettingsGroup
         icon={Coffee}
-        title="每日 warm-up"
-        desc="每天定时发一条最小请求保活订阅通道。默认关闭。"
+        title={t("每日 warm-up")}
+        desc={t("每天定时发一条最小请求保活订阅通道。默认关闭。")}
       >
         <SettingsRow
           className="min-h-[76px]"
-          title="启用每日 warm-up"
-          desc={`会真实消耗额度：每天到点通过已接线的 Claude Code 或 Codex 发一句「Reply with just: ok」，跑成功才记为已完成，失败会留到下一次检查重试。当前状态：${warmupStateText(settings.warmup_enabled === true, settings.warmup_last_date, today, lastWarmup)}。`}
+          title={t("启用每日 warm-up")}
+          desc={t(
+            "会真实消耗额度：每天到点通过已接线的 Claude Code 或 Codex 发一句「Reply with just: ok」，跑成功才记为已完成，失败会留到下一次检查重试。当前状态：{state}。",
+            { state: warmupStateText(settings.warmup_enabled === true, settings.warmup_last_date, today, lastWarmup) },
+          )}
           control={
             <Switch liquid
-              label="启用每日 warm-up"
+              label={t("启用每日 warm-up")}
               on={settings.warmup_enabled === true}
               disabled={disabled || busy === "warmup"}
               onChange={(next) => void toggleWarmup(next)}
@@ -203,19 +208,19 @@ export function OpsSection() {
         />
         <SettingsRow
           className="min-h-[64px]"
-          title="触发时间"
-          desc="本地时间整点，0–23。到点后第一次调度检查就会发出（检查间隔 30 秒）。"
+          title={t("触发时间")}
+          desc={t("本地时间整点，0–23。到点后第一次调度检查就会发出（检查间隔 30 秒）。")}
           control={
             <div className="flex items-center gap-1.5">
               <input
                 value={hourDraft}
                 onChange={(event) => setHourDraft(event.target.value)}
                 inputMode="numeric"
-                aria-label="warm-up 触发小时"
+                aria-label={t("warm-up 触发小时")}
                 className="h-8 w-[64px] rounded-lg border border-jn-line bg-jn-surface px-2 text-center text-[12px] text-jn-text outline-none focus:border-jn-primary"
               />
-              <span className="text-[11px] text-jn-text-3">点</span>
-              <ActionButton disabled={disabled || busy === "hour"} onClick={() => void saveHour()}>保存</ActionButton>
+              <span className="text-[11px] text-jn-text-3">{t("点", undefined, "hour")}</span>
+              <ActionButton disabled={disabled || busy === "hour"} onClick={() => void saveHour()}>{t("保存")}</ActionButton>
             </div>
           }
         />
@@ -223,56 +228,56 @@ export function OpsSection() {
 
       <SettingsGroup
         icon={Send}
-        title="用量导出（OTLP）"
-        desc="把本机用量按 OTLP 指标推给自建的可观测端点。默认不导出。"
+        title={t("用量导出（OTLP）")}
+        desc={t("把本机用量按 OTLP 指标推给自建的可观测端点。默认不导出。")}
       >
         <SettingsRow
           className="min-h-[76px]"
-          title="OTLP 端点"
-          desc={`${OTLP_SCOPE_NOTICE} 留空即关闭。`}
+          title={t("OTLP 端点")}
+          desc={t("{notice} 留空即关闭。", { notice: t(OTLP_SCOPE_NOTICE) })}
           control={
             <div className="flex items-center gap-1.5">
               <input
                 value={endpointDraft}
                 onChange={(event) => setEndpointDraft(event.target.value)}
                 placeholder="http://localhost:4318"
-                aria-label="OTLP 端点"
+                aria-label={t("OTLP 端点")}
                 className="h-8 w-[220px] rounded-lg border border-jn-line bg-jn-surface px-2 text-[12px] text-jn-text outline-none focus:border-jn-primary"
               />
-              <ActionButton disabled={disabled || busy === "endpoint"} onClick={() => void saveEndpoint()}>保存</ActionButton>
+              <ActionButton disabled={disabled || busy === "endpoint"} onClick={() => void saveEndpoint()}>{t("保存")}</ActionButton>
             </div>
           }
         />
         <SettingsRow
           className="min-h-[64px]"
-          title="立即导出近 1 天"
+          title={t("立即导出近 1 天")}
           desc={otlpEndpointHint(settings.otlp_endpoint)}
           control={
             <ActionButton
               busy={exporting}
               disabled={disabled || !settings.otlp_endpoint}
               onClick={() => void exportNow()}
-            >立即导出</ActionButton>
+            >{t("立即导出")}</ActionButton>
           }
         />
       </SettingsGroup>
 
       <SettingsGroup
         icon={Terminal}
-        title="Agent 版本"
-        desc="检测各 Agent CLI 的本机版本与官方最新版；支持按原安装方式在 Jolu 内一键更新。"
+        title={t("Agent 版本")}
+        desc={t("检测各 Agent CLI 的本机版本与官方最新版；支持按原安装方式在 Jolu 内一键更新。")}
       >
         <div className="flex flex-col gap-2 border-t border-jn-line py-3.5">
           <div className="flex items-center justify-between">
             <span className="text-[11px] text-jn-text-3">
               {versions === null
-                ? "尚未检测"
+                ? t("尚未检测", undefined, "ops")
                 : (() => {
                     const foundCount = versions.filter((row) => row.found).length
                     const updateCount = versions.filter((row) => isAgentUpdateAvailable(row)).length
                     return updateCount > 0
-                      ? `已检测 ${versions.length} 个命令 · ${foundCount} 个已安装 · ${updateCount} 个有官方新版本`
-                      : `已检测 ${versions.length} 个命令 · ${foundCount} 个已安装`
+                      ? t("已检测 {total} 个命令 · {found} 个已安装 · {updates} 个有官方新版本", { total: versions.length, found: foundCount, updates: updateCount })
+                      : t("已检测 {total} 个命令 · {found} 个已安装", { total: versions.length, found: foundCount })
                   })()}
             </span>
             <ActionButton
@@ -280,18 +285,18 @@ export function OpsSection() {
               disabled={disabled || versionsLoading}
               onClick={() => loadVersions(versions !== null)}
             >
-              {versions === null ? "检测版本" : "重新检测"}
+              {versions === null ? t("检测版本") : t("重新检测")}
             </ActionButton>
           </div>
           {versionsError && (
             <div className="rounded-lg bg-jn-danger-soft px-2.5 py-2 text-[9px] text-jn-danger">
-              检测失败：{versionsError}
+              {t("检测失败：{error}", { error: versionsError })}
             </div>
           )}
           {versions !== null && (
             <div className="overflow-hidden rounded-lg border border-jn-line">
               <div className="grid grid-cols-[minmax(0,1fr)_130px_minmax(0,1.6fr)] items-center gap-2 bg-jn-surface px-2.5 py-1.5 text-[9px] font-medium text-jn-text-3">
-                <span>Agent</span><span>当前 / 最新</span><span>升级方式</span>
+                <span>Agent</span><span>{t("当前 / 最新")}</span><span>{t("升级方式")}</span>
               </div>
               {versions.map((row) => {
                 const hasUpdate = isAgentUpdateAvailable(row)
@@ -311,7 +316,7 @@ export function OpsSection() {
                         </span>
                       )}
                       {row.found && !hasUpdate && latestTag && (
-                        <span className="shrink-0 text-[9px] text-jn-text-3">最新</span>
+                        <span className="shrink-0 text-[9px] text-jn-text-3">{t("最新")}</span>
                       )}
                     </span>
                     <div className="flex min-w-0 items-center justify-between gap-2">
@@ -328,7 +333,7 @@ export function OpsSection() {
                           disabled={disabled || Boolean(updatingAgent)}
                           onClick={() => void updateAgent(row)}
                         >
-                          更新
+                          {t("更新")}
                         </ActionButton>
                       )}
                     </div>

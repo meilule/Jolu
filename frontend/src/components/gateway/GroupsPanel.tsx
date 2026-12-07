@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react"
+import { useI18n } from "@/i18n"
 import { isTauri } from "@/lib/api"
 import { gatewayApi, type CatalogModelDto } from "@/lib/gatewayApi"
 import { accountQueries, formatMoney } from "@/lib/accountDisplay"
@@ -34,6 +35,7 @@ export function GroupsPanel({ catalog, connections = [], busy, run, onChanged }:
   run: (work: () => Promise<unknown>, ok?: string, throwOnFailure?: boolean) => Promise<boolean>
   onChanged?: () => void
 }) {
+  const { t } = useI18n()
   const [groups, setGroups] = useState<RoutingGroupDto[] | null>(null)
   const [loadFailed, setLoadFailed] = useState(false)
   const [slug, setSlug] = useState<string | null>(null)
@@ -76,15 +78,15 @@ export function GroupsPanel({ catalog, connections = [], busy, run, onChanged }:
   const dirty = !!current && (current.strategy !== strategy || JSON.stringify(current.members) !== JSON.stringify(members))
   const intentErr = strategy === "intent" ? intentError(members, classifier, timeout) : null
   const strategyOptions = current && !ROUTING_STRATEGIES.some((item) => item.value === strategy)
-    ? [...ROUTING_STRATEGIES, { value: strategy, text: strategyText(strategy) }]
-    : ROUTING_STRATEGIES
+    ? [...ROUTING_STRATEGIES.map((item) => ({ value: item.value, label: t(item.text) })), { value: strategy, label: strategyText(strategy) }]
+    : ROUTING_STRATEGIES.map((item) => ({ value: item.value, label: t(item.text) }))
 
   const save = async () => {
     if (!current) return
     const patch = strategy === "intent"
       ? { strategy, members, intent: intentConfig(classifier, timeout) }
       : { strategy, members }
-    const ok = await run(() => gatewayApi.groupUpdate(current.slug, patch), "已保存分组")
+    const ok = await run(() => gatewayApi.groupUpdate(current.slug, patch), t("已保存分组"))
     if (ok) onChanged?.()
   }
 
@@ -110,14 +112,14 @@ export function GroupsPanel({ catalog, connections = [], busy, run, onChanged }:
   return (
     <div className="flex min-w-0 flex-col gap-3.5">
       {!isTauri ? (
-        <p className="rounded-jn-card border border-jn-line bg-jn-surface px-5 py-6 text-center text-[12px] text-jn-text-3 shadow-jn-surface">桌面端可用。</p>
+        <p className="rounded-jn-card border border-jn-line bg-jn-surface px-5 py-6 text-center text-[12px] text-jn-text-3 shadow-jn-surface">{t("桌面端可用。")}</p>
       ) : groups === null ? (
-        <p className="rounded-jn-card border border-jn-line bg-jn-surface px-5 py-6 text-center text-[12px] text-jn-text-3 shadow-jn-surface">{loadFailed ? "分组读取失败，请刷新重试。" : "读取分组…"}</p>
+        <p className="rounded-jn-card border border-jn-line bg-jn-surface px-5 py-6 text-center text-[12px] text-jn-text-3 shadow-jn-surface">{loadFailed ? t("分组读取失败，请刷新重试。") : t("读取分组…")}</p>
       ) : groups.length === 0 && !creating ? (
         <div className="flex flex-col items-center gap-3 rounded-jn-card border border-dashed border-jn-line px-5 py-10 text-center">
-          <span className="text-[13px] text-jn-text">还没有路由分组</span>
-          <span className="max-w-[480px] text-[12px] text-jn-text-3">把多个「来源/模型」组成 <code className="font-mono">group/分组</code>，工具选它就能按策略分摊与失败转移。</span>
-          <Button kind="primary" size="sm" icon="add" disabled={busy} onClick={() => { setCreating(true); setSlug(null) }}>新建第一个分组</Button>
+          <span className="text-[13px] text-jn-text">{t("还没有路由分组")}</span>
+          <span className="max-w-[480px] text-[12px] text-jn-text-3">{t("把多个「来源/模型」组成 group/分组，工具选它就能按策略分摊与失败转移。")}</span>
+          <Button kind="primary" size="sm" icon="add" disabled={busy} onClick={() => { setCreating(true); setSlug(null) }}>{t("新建第一个分组")}</Button>
         </div>
       ) : creating ? (
         <CreateForm catalog={catalog} busy={busy} groups={groups} onCancel={() => setCreating(false)} onCreated={() => { setCreating(false); reload() }} run={run} />
@@ -128,9 +130,9 @@ export function GroupsPanel({ catalog, connections = [], busy, run, onChanged }:
           <aside className="flex min-w-0 flex-col gap-1.5 rounded-jn-card border border-jn-line bg-jn-surface p-3 shadow-jn-surface">
             <div className="flex h-10 items-center gap-2 px-1">
               <Icon name="blocks" size="sm" className="text-jn-text-2" />
-              <span className="text-[14px] font-semibold text-jn-text">路由分组</span>
+              <span className="text-[14px] font-semibold text-jn-text">{t("路由分组")}</span>
               <span className="min-w-0 flex-1" />
-              <IconButton icon="add" label="新建分组" size="sm" disabled={busy} onClick={() => { setCreating(true); setSlug(null) }} />
+              <IconButton icon="add" label={t("新建分组")} size="sm" disabled={busy} onClick={() => { setCreating(true); setSlug(null) }} />
             </div>
             {groups.map((group) => {
               const active = group.slug === current?.slug
@@ -142,7 +144,7 @@ export function GroupsPanel({ catalog, connections = [], busy, run, onChanged }:
                   </span>
                   <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                     <span className={cn("truncate font-mono text-[13px] font-semibold", active ? "text-jn-primary-ink" : "text-jn-text")}>group/{group.slug}</span>
-                    <span className="truncate text-[11px] text-jn-text-3">{strategyText(group.strategy)} · {group.members.length} 个成员</span>
+                    <span className="truncate text-[11px] text-jn-text-3">{t("{strategy} · {count} 个成员", { strategy: strategyText(group.strategy), count: group.members.length })}</span>
                   </span>
                   <Icon name="next" size="sm" className="shrink-0 text-jn-text-3" />
                 </button>
@@ -158,46 +160,46 @@ export function GroupsPanel({ catalog, connections = [], busy, run, onChanged }:
                   <span className="truncate text-[18px] font-bold text-jn-text">{current.name}</span>
                   <span className="flex items-center gap-1.5">
                     <code className="font-mono text-[12.5px] font-semibold text-jn-primary-ink">group/{current.slug}</code>
-                    <CopyButton text={`group/${current.slug}`} label="复制分组 id" />
+                    <CopyButton text={`group/${current.slug}`} label={t("复制分组 id")} />
                   </span>
                 </span>
                 <span className="min-w-0 flex-1" />
-                <IconButton icon="delete" label={`删除分组 ${current.name}`} size="sm" disabled={busy} onClick={() => setConfirmDelete(current)} />
+                <IconButton icon="delete" label={t("删除分组 {name}", { name: current.name })} size="sm" disabled={busy} onClick={() => setConfirmDelete(current)} />
               </div>
 
               <div className="flex flex-col gap-2.5">
-                <span className="text-[13.5px] font-semibold text-jn-text">选择策略</span>
-                <div role="radiogroup" aria-label="选择策略" className="grid grid-cols-2 gap-2 @[700px]:grid-cols-4">
+                <span className="text-[13.5px] font-semibold text-jn-text">{t("选择策略")}</span>
+                <div role="radiogroup" aria-label={t("选择策略")} className="grid grid-cols-2 gap-2 @[700px]:grid-cols-4">
                   {strategyOptions.map((item) => (
                     <OptionTile
                       key={item.value}
                       active={strategy === item.value}
                       disabled={busy}
                       icon={strategy === item.value ? "check" : undefined}
-                      label={item.text}
+                      label={item.label}
                       onClick={() => setStrategy(item.value)}
                     />
                   ))}
                 </div>
-                <p className="text-[12px] text-jn-text-3">{strategyOrderNote(strategy) ?? "按策略决定这次请求用哪个成员。"}</p>
+                <p className="text-[12px] text-jn-text-3">{strategyOrderNote(strategy) ?? t("按策略决定这次请求用哪个成员。")}</p>
               </div>
               {strategy === "intent" && <IntentFields catalog={catalog} classifier={classifier} timeout={timeout} disabled={busy} onClassifier={setClassifier} onTimeout={setTimeoutMs} label={current.name} />}
 
               <div className="flex items-center gap-2">
-                <span className="text-[13.5px] font-semibold text-jn-text">成员模型</span>
+                <span className="text-[13.5px] font-semibold text-jn-text">{t("成员模型")}</span>
                 <span className="flex h-5 items-center rounded-full bg-jn-well px-2 text-[11px] font-bold text-jn-text-2">{members.length}</span>
                 <span className="min-w-0 flex-1" />
-                <Button kind="ghost" size="sm" icon="add" disabled={busy} onClick={() => setAdding(true)}>添加成员</Button>
+                <Button kind="ghost" size="sm" icon="add" disabled={busy} onClick={() => setAdding(true)}>{t("添加成员")}</Button>
               </div>
               <Dialog
                 open={adding}
                 onOpenChange={(open) => { if (!open) setAdding(false) }}
                 width="md"
                 placement="top"
-                title={`添加成员 · group/${current.slug}`}
-                description="勾选即加入，模型 id = 来源/模型；额度用满的成员会降低优先级，不会从分组移除。"
-                footerStart={`当前已选 ${members.length} 个成员`}
-                actions={<Button kind="primary" size="md" icon="check" onClick={() => setAdding(false)}>完成</Button>}
+                title={t("添加成员 · group/{slug}", { slug: current.slug })}
+                description={t("勾选即加入，模型 id = 来源/模型；额度用满的成员会降低优先级，不会从分组移除。")}
+                footerStart={t("当前已选 {count} 个成员", { count: members.length })}
+                actions={<Button kind="primary" size="md" icon="check" onClick={() => setAdding(false)}>{t("完成", undefined, "action")}</Button>}
               >
                 <MemberPicker catalog={catalog} members={members} disabled={busy} onChange={setMembers} showTier={strategy === "intent"} />
               </Dialog>
@@ -205,10 +207,10 @@ export function GroupsPanel({ catalog, connections = [], busy, run, onChanged }:
               <div className="overflow-x-auto">
               <div className="flex min-w-[620px] flex-col gap-0.5">
                 <div className={cn(MEMBER_COLUMNS, "px-2.5 pb-1 text-[11.5px] font-medium text-jn-text-3")}>
-                  <span>顺序</span><span>来源 / 模型</span><span>剩余额度</span><span>强度</span><span>权重</span><span>启用</span><span className="justify-self-end">操作</span>
+                  <span>{t("顺序")}</span><span>{t("来源 / 模型")}</span><span>{t("剩余额度")}</span><span>{t("强度")}</span><span>{t("权重")}</span><span>{t("启用")}</span><span className="justify-self-end">{t("操作")}</span>
                 </div>
                 {memberRows.length === 0 && (
-                  <p className="px-2.5 py-6 text-center text-[12px] text-jn-text-3">还没有成员；点「添加成员」从模型目录勾选。</p>
+                  <p className="px-2.5 py-6 text-center text-[12px] text-jn-text-3">{t("还没有成员；点「添加成员」从模型目录勾选。")}</p>
                 )}
                 {memberRows.map((row, index) => {
                   const id = routingMemberId(row.member)
@@ -220,28 +222,28 @@ export function GroupsPanel({ catalog, connections = [], busy, run, onChanged }:
                   return (
                     <div key={`${id}-${index}`} className={cn(MEMBER_COLUMNS, "h-[52px] items-center rounded-[14px] px-2.5", index % 2 === 0 && "bg-jn-well")}>
                       <span className="text-[12px] font-semibold tabular-nums text-jn-text-3">{String(index + 1).padStart(2, "0")}</span>
-                      <code className={cn("min-w-0 truncate font-mono text-[12px]", row.off ? "text-jn-warning" : "text-jn-text")} title={row.off ? "不在模型目录（来源下架或清单已刷新）" : id}>{id}</code>
+                      <code className={cn("min-w-0 truncate font-mono text-[12px]", row.off ? "text-jn-warning" : "text-jn-text")} title={row.off ? t("不在模型目录（来源下架或清单已刷新）") : id}>{id}</code>
                       <MemberQuotaCell connection={conn} />
                       {editing ? (
-                        <Select width="full" label={`${id} 的固定强度`} value={memberParts(row.member.model).effort ?? ""} disabled={busy}
+                        <Select width="full" label={t("{id} 的固定强度", { id })} value={memberParts(row.member.model).effort ?? ""} disabled={busy}
                           onChange={(value) => setMembers(setMemberEffort(members, row.member, value || null))}
-                          options={[{ value: "", label: "跟随请求" }, ...MEMBER_EFFORTS.map((effort) => ({ value: effort, label: effort }))]} />
+                          options={[{ value: "", label: t("跟随请求") }, ...MEMBER_EFFORTS.map((effort) => ({ value: effort, label: effort }))]} />
                       ) : (
-                        <span className="truncate text-[12px] text-jn-text-3" title="转发给这个成员时固定请求的思考强度">{efforts.length === 0 ? "不支持" : memberParts(row.member.model).effort ?? "跟随请求"}</span>
+                        <span className="truncate text-[12px] text-jn-text-3" title={t("转发给这个成员时固定请求的思考强度")}>{efforts.length === 0 ? t("不支持") : memberParts(row.member.model).effort ?? t("跟随请求")}</span>
                       )}
                       {editing ? (
-                        <Input size="md" type="number" min={1} max={100} value={weight} disabled={busy} aria-label={`${id} 的轮转权重`}
+                        <Input size="md" type="number" min={1} max={100} value={weight} disabled={busy} aria-label={t("{id} 的轮转权重", { id })}
                           onChange={(event) => setMembers(setMemberWeight(members, row.member, Number(event.target.value) || null))} className="h-8" />
                       ) : (
-                        <span className="text-[12px] tabular-nums text-jn-text-3" title="「轮转」策略下每轮出现几次">{weight}</span>
+                        <span className="text-[12px] tabular-nums text-jn-text-3" title={t("「轮转」策略下每轮出现几次")}>{weight}</span>
                       )}
                       <span className="flex items-center gap-1.5">
-                        <Switch checked={!paused} disabled={busy} label={`${id} ${paused ? "恢复" : "暂停"}`}
+                        <Switch checked={!paused} disabled={busy} label={paused ? t("{id} 恢复", { id }) : t("{id} 暂停", { id })}
                           onChange={() => setMembers(pauseMember(members, row.member, paused ? null : Date.now() + 30 * 60_000))} />
-                        <span className="text-[11px] text-jn-text-3">{paused ? pausedText(row.member, Date.now()) : "启用"}</span>
+                        <span className="text-[11px] text-jn-text-3">{paused ? pausedText(row.member, Date.now()) : t("启用")}</span>
                       </span>
                       <span className="flex items-center justify-self-end gap-0.5">
-                        <IconButton icon="edit" label={`编辑 ${id}`} size="sm" aria-pressed={editing} disabled={busy} onClick={() => setEditingMember(editing ? null : id)} />
+                        <IconButton icon="edit" label={t("编辑 {id}", { id })} size="sm" aria-pressed={editing} disabled={busy} onClick={() => setEditingMember(editing ? null : id)} />
                         <MemberMenu member={row.member} busy={busy} index={index} total={memberRows.length}
                           onMove={move} onRemove={() => setMembers(members.filter((item) => routingMemberId(item) !== id))}
                           onPause={(until) => setMembers(pauseMember(members, row.member, until))} paused={paused} />
@@ -251,13 +253,13 @@ export function GroupsPanel({ catalog, connections = [], busy, run, onChanged }:
                 })}
               </div>
               </div>
-              {members.length === 0 && <p className="text-[11px] text-jn-warning">至少保留一个成员。</p>}
+              {members.length === 0 && <p className="text-[11px] text-jn-warning">{t("至少保留一个成员。")}</p>}
               {intentErr && <p className="text-[11px] text-jn-warning">{intentErr}</p>}
 
               <div className="flex items-center gap-3">
-                <span className="text-[11px] text-jn-text-3">额度用满的成员会降低优先级，不会从分组移除。</span>
+                <span className="text-[11px] text-jn-text-3">{t("额度用满的成员会降低优先级，不会从分组移除。")}</span>
                 <span className="min-w-0 flex-1" />
-                <Button kind="primary" size="md" icon="success" disabled={busy || !dirty || members.length === 0 || !!intentErr} onClick={() => void save()}>保存更改</Button>
+                <Button kind="primary" size="md" icon="success" disabled={busy || !dirty || members.length === 0 || !!intentErr} onClick={() => void save()}>{t("保存更改")}</Button>
               </div>
             </section>
           )}
@@ -269,15 +271,15 @@ export function GroupsPanel({ catalog, connections = [], busy, run, onChanged }:
         <ConfirmDialog
           open
           onOpenChange={(open) => { if (!open) setConfirmDelete(null) }}
-          title={`删除路由分组「${confirmDelete.name}」？`}
-          description={`删除后模型 id group/${confirmDelete.slug} 不再可用；成员本身（来源与模型）和历史记录不受影响。`}
-          confirmText="删除分组"
+          title={t("删除路由分组「{name}」？", { name: confirmDelete.name })}
+          description={t("删除后模型 id group/{slug} 不再可用；成员本身（来源与模型）和历史记录不受影响。", { slug: confirmDelete.slug })}
+          confirmText={t("删除分组")}
           loading={busy}
           onConfirm={() => {
             const group = confirmDelete
             setConfirmDelete(null)
             void (async () => {
-              const ok = await run(() => gatewayApi.groupDelete(group.slug), "已删除路由分组", true)
+              const ok = await run(() => gatewayApi.groupDelete(group.slug), t("已删除路由分组"), true)
               if (ok) { setSlug(null); reload() }
             })()
           }}
@@ -289,6 +291,7 @@ export function GroupsPanel({ catalog, connections = [], busy, run, onChanged }:
 
 /** R1-19 成员表「剩余额度」单元格：读取缓存的真实额度 / 余额，未知显示「—」。 */
 function MemberQuotaCell({ connection }: { connection: Connection | null }) {
+  const { t } = useI18n()
   const queries = connection ? accountQueries(connection) : { quota: null, balance: null }
   const quota = useQuota(queries.quota, false, Boolean(isTauri && queries.quota))
   const balance = useBalance(isTauri ? queries.balance : null, Boolean(isTauri && queries.balance))
@@ -298,7 +301,7 @@ function MemberQuotaCell({ connection }: { connection: Connection | null }) {
     if (balance.state?.state === "ok" && typeof balance.state.balance === "number") {
       return <span className="tnum truncate font-mono text-xs font-semibold text-jn-text">{formatMoney(balance.state.balance, balance.state.currency)}</span>
     }
-    return <span className="truncate text-xs text-jn-text-3">按量</span>
+    return <span className="truncate text-xs text-jn-text-3">{t("按量")}</span>
   }
   const first = quota.state?.state === "ok"
     ? quota.state.windows.find((w) => typeof w.used_percent === "number") ?? null
@@ -313,10 +316,11 @@ function MemberQuotaCell({ connection }: { connection: Connection | null }) {
 }
 
 function CopyButton({ text, label }: { text: string; label: string }) {
+  const { t } = useI18n()
   const toast = useToast()
   return (
     <IconButton icon="copy" label={label} size="sm"
-      onClick={() => { void navigator.clipboard.writeText(text).then(() => toast.success("已复制")).catch(() => toast.danger("复制失败", "请手动选中复制")) }} />
+      onClick={() => { void navigator.clipboard.writeText(text).then(() => toast.success(t("已复制"))).catch(() => toast.danger(t("复制失败"), t("请手动选中复制"))) }} />
   )
 }
 
@@ -330,19 +334,20 @@ function MemberMenu({ member, busy, index, total, paused, onMove, onRemove, onPa
   onRemove: () => void
   onPause: (until: number | null) => void
 }) {
+  const { t } = useI18n()
   const [open, setOpen] = useState(false)
   return (
     <span className="relative">
-      <IconButton icon="more" label={`更多操作 ${routingMemberId(member)}`} size="sm" disabled={busy} aria-expanded={open} onClick={() => setOpen((value) => !value)} />
+      <IconButton icon="more" label={t("更多操作 {id}", { id: routingMemberId(member) })} size="sm" disabled={busy} aria-expanded={open} onClick={() => setOpen((value) => !value)} />
       {open && (
         <div role="menu" className="absolute top-8 right-0 z-10 w-44 rounded-[14px] border border-jn-line bg-jn-surface p-1.5 shadow-jn-surface" onMouseLeave={() => setOpen(false)}>
-          <MenuButton label="上移一位" disabled={busy || index === 0} onClick={() => { setOpen(false); onMove(member, -1) }} />
-          <MenuButton label="下移一位" disabled={busy || index === total - 1} onClick={() => { setOpen(false); onMove(member, 1) }} />
+          <MenuButton label={t("上移一位")} disabled={busy || index === 0} onClick={() => { setOpen(false); onMove(member, -1) }} />
+          <MenuButton label={t("下移一位")} disabled={busy || index === total - 1} onClick={() => { setOpen(false); onMove(member, 1) }} />
           {PAUSE_CHOICES.map((choice) => (
-            <MenuButton key={choice.minutes} label={`暂停 ${choice.text}`} disabled={busy} onClick={() => { setOpen(false); onPause(Date.now() + choice.minutes * 60_000) }} />
+            <MenuButton key={choice.minutes} label={t("暂停 {duration}", { duration: t(choice.text) })} disabled={busy} onClick={() => { setOpen(false); onPause(Date.now() + choice.minutes * 60_000) }} />
           ))}
-          {paused && <MenuButton label="立即恢复" disabled={busy} onClick={() => { setOpen(false); onPause(null) }} />}
-          <MenuButton label="移出分组" danger disabled={busy} onClick={() => { setOpen(false); onRemove() }} />
+          {paused && <MenuButton label={t("立即恢复")} disabled={busy} onClick={() => { setOpen(false); onPause(null) }} />}
+          <MenuButton label={t("移出分组")} danger disabled={busy} onClick={() => { setOpen(false); onRemove() }} />
         </div>
       )}
     </span>
@@ -368,20 +373,21 @@ function IntentFields({ catalog, classifier, timeout, disabled, onClassifier, on
   onTimeout: (value: string) => void
   label: string
 }) {
+  const { t } = useI18n()
   const ids = selectableCatalog(catalog).map((item) => routingMemberId({ slug: item.slug, model: item.model }))
   const options = classifier && !ids.includes(classifier) ? [classifier, ...ids] : ids
   return (
     <div className="flex flex-wrap items-end gap-3">
       <label className="flex min-w-[200px] flex-1 flex-col gap-1.5">
-        <span className="text-[11px] text-jn-text-3">判意图用的模型（选便宜、快的）</span>
-        <Select width="full" label={`「${label}」判意图用的模型`} value={classifier || null} disabled={disabled}
-          onChange={onClassifier} placeholder="选择模型…"
-          options={options.map((id) => ({ value: id, label: id + (ids.includes(id) ? "" : "（不在目录）") }))} />
+        <span className="text-[11px] text-jn-text-3">{t("判意图用的模型（选便宜、快的）")}</span>
+        <Select width="full" label={t("「{name}」判意图用的模型", { name: label })} value={classifier || null} disabled={disabled}
+          onChange={onClassifier} placeholder={t("选择模型…")}
+          options={options.map((id) => ({ value: id, label: ids.includes(id) ? id : t("{id}（不在目录）", { id }) }))} />
       </label>
       <label className="flex flex-col gap-1.5">
-        <span className="text-[11px] text-jn-text-3">判定超时（毫秒，可空）</span>
-        <Input size="md" value={timeout} disabled={disabled} inputMode="numeric" aria-label={`「${label}」的判定超时`}
-          placeholder={`默认 ${INTENT_TIMEOUT_RANGE.fallback}`} onChange={(event) => onTimeout(event.target.value)} className="w-[140px]" />
+        <span className="text-[11px] text-jn-text-3">{t("判定超时（毫秒，可空）")}</span>
+        <Input size="md" value={timeout} disabled={disabled} inputMode="numeric" aria-label={t("「{name}」的判定超时", { name: label })}
+          placeholder={t("默认 {ms}", { ms: INTENT_TIMEOUT_RANGE.fallback })} onChange={(event) => onTimeout(event.target.value)} className="w-[140px]" />
       </label>
     </div>
   )
@@ -395,6 +401,7 @@ function MemberPicker({ catalog, members, disabled, onChange, showTier }: {
   onChange: (next: RoutingMember[]) => void
   showTier?: boolean
 }) {
+  const { t } = useI18n()
   const [query, setQuery] = useState("")
   const q = query.trim().toLowerCase()
   const rows: { key: string; member: RoutingMember; off: boolean }[] = [
@@ -408,8 +415,8 @@ function MemberPicker({ catalog, members, disabled, onChange, showTier }: {
         icon="search"
         value={query}
         onChange={(event) => setQuery(event.target.value)}
-        placeholder="搜索来源或模型"
-        aria-label="搜索来源或模型"
+        placeholder={t("搜索来源或模型")}
+        aria-label={t("搜索来源或模型")}
       />
       <div className="jn-scroll h-[300px] overflow-y-auto rounded-[16px] border border-jn-line [scrollbar-gutter:stable]">
         {rows.map((row) => {
@@ -421,22 +428,22 @@ function MemberPicker({ catalog, members, disabled, onChange, showTier }: {
             <div key={row.key} className={cn("flex min-h-10 items-center gap-2.5 border-b border-jn-line px-3.5 py-1.5 last:border-b-0", selected ? "bg-jn-primary-wash/70" : "hover:bg-jn-well")}>
               <Checkbox checked={selected} disabled={disabled} label={routingMemberId(row.member)} onChange={() => onChange(toggleRoutingMember(members, row.member))} />
               <code className="min-w-0 flex-1 truncate font-mono text-[12px] text-jn-text">{routingMemberId(row.member)}</code>
-              {row.off && <Tag>不在目录</Tag>}
+              {row.off && <Tag>{t("不在目录")}</Tag>}
               {selected && (
                 <>
                   {showTier && (
                     <div className="w-[90px]">
-                      <Select variant="filter" width="full" label={`${routingMemberId(row.member)} 的意图档位`} value={isLightMember(currentMember) ? "light" : "strong"} disabled={disabled}
+                      <Select variant="filter" width="full" label={t("{id} 的意图档位", { id: routingMemberId(row.member) })} value={isLightMember(currentMember) ? "light" : "strong"} disabled={disabled}
                         onChange={(value) => onChange(setMemberTier(members, row.member, value === "light"))}
-                        options={[{ value: "strong", label: "强档" }, { value: "light", label: "轻档" }]} />
+                        options={[{ value: "strong", label: t("强档") }, { value: "light", label: t("轻档") }]} />
                     </div>
                   )}
                   <div className="w-[110px]">
-                    <Select variant="filter" width="full" label={`${routingMemberId(row.member)} 的固定档位`} value={memberParts(currentMember.model).effort ?? ""} disabled={disabled}
+                    <Select variant="filter" width="full" label={t("{id} 的固定档位", { id: routingMemberId(row.member) })} value={memberParts(currentMember.model).effort ?? ""} disabled={disabled}
                       onChange={(value) => onChange(setMemberEffort(members, row.member, value || null))}
-                      options={[{ value: "", label: "跟随请求" }, ...MEMBER_EFFORTS.map((effort) => ({ value: effort, label: effort }))]} />
+                      options={[{ value: "", label: t("跟随请求") }, ...MEMBER_EFFORTS.map((effort) => ({ value: effort, label: effort }))]} />
                   </div>
-                  <Input size="md" type="number" min={1} max={100} value={currentMember.weight ?? 1} disabled={disabled} aria-label={`${routingMemberId(row.member)} 的轮转权重`}
+                  <Input size="md" type="number" min={1} max={100} value={currentMember.weight ?? 1} disabled={disabled} aria-label={t("{id} 的轮转权重", { id: routingMemberId(row.member) })}
                     onChange={(event) => onChange(setMemberWeight(members, row.member, Number(event.target.value) || null))} className="h-8 w-14" />
                 </>
               )}
@@ -445,7 +452,7 @@ function MemberPicker({ catalog, members, disabled, onChange, showTier }: {
         })}
         {rows.length === 0 && (
           <p className="px-4 py-6 text-center text-[12px] text-jn-text-3">
-            {q ? "没有匹配的模型" : "模型目录为空：先在来源行「拉取」模型清单，再来勾选成员。"}
+            {q ? t("没有匹配的模型") : t("模型目录为空：先在来源行「拉取」模型清单，再来勾选成员。")}
           </p>
         )}
       </div>
@@ -462,6 +469,7 @@ function CreateForm({ catalog, busy, groups, run, onCancel, onCreated }: {
   onCancel: () => void
   onCreated: () => void
 }) {
+  const { t } = useI18n()
   const [name, setName] = useState("")
   const [slug, setSlug] = useState("")
   const [strategy, setStrategy] = useState("order")
@@ -475,35 +483,35 @@ function CreateForm({ catalog, busy, groups, run, onCancel, onCreated }: {
   const canCreate = !!name.trim() && !!slugTrimmed && !slugError && !slugTaken && members.length > 0 && !intentErr
   return (
     <section className="flex flex-col gap-3.5 rounded-jn-card border border-jn-line bg-jn-surface p-5 shadow-jn-surface" data-create-form>
-      <h3 className="text-[14px] font-bold text-jn-text">新建分组</h3>
+      <h3 className="text-[14px] font-bold text-jn-text">{t("新建分组")}</h3>
       <div className="flex flex-wrap items-end gap-3">
         <label className="flex min-w-[160px] flex-1 flex-col gap-1.5">
-          <span className="text-[11px] text-jn-text-3">名称</span>
-          <Input autoFocus size="lg" value={name} onChange={(event) => setName(event.target.value)} placeholder="如 编码主力" aria-label="分组名称" />
+          <span className="text-[11px] text-jn-text-3">{t("名称")}</span>
+          <Input autoFocus size="lg" value={name} onChange={(event) => setName(event.target.value)} placeholder={t("如 编码主力")} aria-label={t("分组名称")} />
         </label>
         <label className="flex min-w-[160px] flex-1 flex-col gap-1.5">
           <span className="text-[11px] text-jn-text-3">id</span>
-          <Input size="lg" value={slug} onChange={(event) => setSlug(event.target.value)} placeholder="如 coding" aria-label="分组 id" invalid={Boolean(slugError || slugTaken)} />
+          <Input size="lg" value={slug} onChange={(event) => setSlug(event.target.value)} placeholder={t("如 coding")} aria-label={t("分组 id")} invalid={Boolean(slugError || slugTaken)} />
         </label>
         <div className="flex w-[170px] flex-col gap-1.5">
-          <span className="text-[11px] text-jn-text-3">策略</span>
-          <Select width="full" label="新建分组的策略" value={strategy} disabled={busy} onChange={setStrategy}
-            options={ROUTING_STRATEGIES.map((item) => ({ value: item.value, label: item.text, hint: strategyOrderNote(item.value) || undefined }))} />
+          <span className="text-[11px] text-jn-text-3">{t("策略")}</span>
+          <Select width="full" label={t("新建分组的策略")} value={strategy} disabled={busy} onChange={setStrategy}
+            options={ROUTING_STRATEGIES.map((item) => ({ value: item.value, label: t(item.text), hint: strategyOrderNote(item.value) || undefined }))} />
         </div>
       </div>
       {slugError && <span className="text-[11px] text-jn-danger">{slugError}</span>}
-      {slugTaken && <span className="text-[11px] text-jn-danger">「{slugTrimmed}」已经有同 id 的分组。</span>}
-      {strategy === "intent" && <IntentFields catalog={catalog} classifier={classifier} timeout={timeout} disabled={busy} onClassifier={setClassifier} onTimeout={setTimeoutMs} label="新建分组" />}
-      <span className="text-[11px] text-jn-text-3">成员 · 勾选即加入，模型 id = 来源/模型</span>
+      {slugTaken && <span className="text-[11px] text-jn-danger">{t("「{slug}」已经有同 id 的分组。", { slug: slugTrimmed })}</span>}
+      {strategy === "intent" && <IntentFields catalog={catalog} classifier={classifier} timeout={timeout} disabled={busy} onClassifier={setClassifier} onTimeout={setTimeoutMs} label={t("新建分组")} />}
+      <span className="text-[11px] text-jn-text-3">{t("成员 · 勾选即加入，模型 id = 来源/模型")}</span>
       <MemberPicker catalog={catalog} members={members} disabled={busy} onChange={setMembers} showTier={strategy === "intent"} />
       <div className="flex items-center gap-2">
         <Button kind="primary" size="md" disabled={busy || !canCreate} onClick={async () => {
           const intent = strategy === "intent" ? intentConfig(classifier, timeout) : null
-          const ok = await run(() => gatewayApi.groupCreate(slugTrimmed, name.trim(), strategy, members, intent), `已新建分组「${name.trim()}」`)
+          const ok = await run(() => gatewayApi.groupCreate(slugTrimmed, name.trim(), strategy, members, intent), t("已新建分组「{name}」", { name: name.trim() }))
           if (ok) onCreated()
-        }}>创建</Button>
-        <Button kind="ghost" size="md" disabled={busy} onClick={onCancel}>取消</Button>
-        {members.length === 0 && <span className="text-[11px] text-jn-text-3">至少勾选一个成员。</span>}
+        }}>{t("创建")}</Button>
+        <Button kind="ghost" size="md" disabled={busy} onClick={onCancel}>{t("取消")}</Button>
+        {members.length === 0 && <span className="text-[11px] text-jn-text-3">{t("至少勾选一个成员。")}</span>}
       </div>
     </section>
   )

@@ -1,4 +1,5 @@
 import type { PlatformId } from "@/types"
+import { i18nKey, t } from "../i18n/core.ts"
 import { customPresetProviderId } from "./connectionIdentity.ts"
 export {
   connectionDisplayIdentity,
@@ -175,32 +176,32 @@ export const HUAWEICLOUD_PLAN_MODELS: readonly string[] = [
 ]
 
 const HUAWEICLOUD_BASE_URL_CHOICES: readonly BaseUrlChoice[] = [
-  { label: "Token Plan · OpenAI 兼容", value: "https://api.modelarts-maas.com/plan/v2", protocol: "openai", presetModels: HUAWEICLOUD_PLAN_MODELS, quotaSupport: "console-only" },
-  { label: "Token Plan · Anthropic 兼容", value: "https://api.modelarts-maas.com/plan/anthropic", protocol: "anthropic", presetModels: HUAWEICLOUD_PLAN_MODELS, quotaSupport: "console-only" },
-  { label: "按量付费 · OpenAI 兼容", value: "https://api.modelarts-maas.com/openai/v1", protocol: "openai" },
-  { label: "按量付费 · Anthropic 兼容", value: "https://api.modelarts-maas.com/anthropic", protocol: "anthropic" },
+  { label: i18nKey("Token Plan · OpenAI 兼容"), value: "https://api.modelarts-maas.com/plan/v2", protocol: "openai", presetModels: HUAWEICLOUD_PLAN_MODELS, quotaSupport: "console-only" },
+  { label: i18nKey("Token Plan · Anthropic 兼容"), value: "https://api.modelarts-maas.com/plan/anthropic", protocol: "anthropic", presetModels: HUAWEICLOUD_PLAN_MODELS, quotaSupport: "console-only" },
+  { label: i18nKey("按量付费 · OpenAI 兼容"), value: "https://api.modelarts-maas.com/openai/v1", protocol: "openai" },
+  { label: i18nKey("按量付费 · Anthropic 兼容"), value: "https://api.modelarts-maas.com/anthropic", protocol: "anthropic" },
 ]
 
 /** 华为云国际站 ModelArts MaaS（ap-southeast-1）官方推理端点（support.huaweicloud.com） */
 const HUAWEICLOUD_GLOBAL_BASE_URL_CHOICES: readonly BaseUrlChoice[] = [
-  { label: "国际站（ap-southeast-1）· OpenAI 兼容（v2）", value: "https://api-ap-southeast-1.modelarts-maas.com/v2", protocol: "openai" },
-  { label: "国际站（ap-southeast-1）· OpenAI 兼容（v1）", value: "https://api-ap-southeast-1.modelarts-maas.com/openai/v1", protocol: "openai" },
-  { label: "国际站（ap-southeast-1）· Anthropic 兼容", value: "https://api-ap-southeast-1.modelarts-maas.com/anthropic", protocol: "anthropic" },
+  { label: i18nKey("国际站（ap-southeast-1）· OpenAI 兼容（v2）"), value: "https://api-ap-southeast-1.modelarts-maas.com/v2", protocol: "openai" },
+  { label: i18nKey("国际站（ap-southeast-1）· OpenAI 兼容（v1）"), value: "https://api-ap-southeast-1.modelarts-maas.com/openai/v1", protocol: "openai" },
+  { label: i18nKey("国际站（ap-southeast-1）· Anthropic 兼容"), value: "https://api-ap-southeast-1.modelarts-maas.com/anthropic", protocol: "anthropic" },
 ]
 
 export const PROVIDERS: readonly ProviderEntry[] = [
   // 自定义供应商（D-11）：只有 API Key 方式，协议与地址由用户填写，不预填 Base URL
-  { id: "custom", platformId: "custom", name: "自定义供应商", access: "名称 / Base URL / API Key", subscription: "none", apiKey: "ready" },
-  { id: "claude", platformId: "claude", name: "Claude Code", access: "订阅账号 / API Key", subscription: "ready", apiKey: "ready", baseUrl: { value: "https://api.anthropic.com", locked: false } },
-  { id: "codex", platformId: "codex", name: "Codex", access: "订阅账号 / API Key", subscription: "ready", apiKey: "ready", baseUrl: { value: "https://api.openai.com/v1", locked: false } },
-  { id: "gemini", platformId: "gemini", name: "Gemini", access: "账号授权 / API Key", subscription: "ready", apiKey: "ready", baseUrl: { value: "https://generativelanguage.googleapis.com/v1beta/openai", locked: true } },
+  { id: "custom", platformId: "custom", name: i18nKey("自定义供应商"), access: i18nKey("名称 / Base URL / API Key"), subscription: "none", apiKey: "ready" },
+  { id: "claude", platformId: "claude", name: "Claude Code", access: i18nKey("订阅账号 / API Key"), subscription: "ready", apiKey: "ready", baseUrl: { value: "https://api.anthropic.com", locked: false } },
+  { id: "codex", platformId: "codex", name: "Codex", access: i18nKey("订阅账号 / API Key"), subscription: "ready", apiKey: "ready", baseUrl: { value: "https://api.openai.com/v1", locked: false } },
+  { id: "gemini", platformId: "gemini", name: "Gemini", access: i18nKey("账号授权 / API Key"), subscription: "ready", apiKey: "ready", baseUrl: { value: "https://generativelanguage.googleapis.com/v1beta/openai", locked: true } },
   /*
    * 画板 05 没有这张卡（待确认）。Antigravity 的额度由本机 agy 自己向 Google 查询并续期，
    * Jolu 只驱动它、不读取也不保存令牌，所以只有「本机登录」一条接入方式，没有 API Key。
    */
-  { id: "antigravity", platformId: "antigravity", name: "Antigravity", access: "本机登录 / 由 agy 查询额度", subscription: "ready", apiKey: "none" },
-  { id: "grok", platformId: "grok", name: "Grok", access: "按可用接入方式连接", subscription: "ready", apiKey: "ready", baseUrl: { value: "https://api.x.ai/v1", locked: true } },
-  { id: "opencode", platformId: "opencode", name: "OpenCode", access: "先选择模型服务", subscription: "ready", apiKey: "ready", baseUrl:{value:"https://opencode.ai/zen/go/v1",locked:true} },
+  { id: "antigravity", platformId: "antigravity", name: "Antigravity", access: i18nKey("本机登录 / 由 agy 查询额度"), subscription: "ready", apiKey: "none" },
+  { id: "grok", platformId: "grok", name: "Grok", access: i18nKey("按可用接入方式连接"), subscription: "ready", apiKey: "ready", baseUrl: { value: "https://api.x.ai/v1", locked: true } },
+  { id: "opencode", platformId: "opencode", name: "OpenCode", access: i18nKey("先选择模型服务"), subscription: "ready", apiKey: "ready", baseUrl:{value:"https://opencode.ai/zen/go/v1",locked:true} },
   /*
    * ZCode 有两个账号家族，登录与转发都走各自的上游，必须分开建条目：
    * - `bigmodel`（智谱中国版）：open.bigmodel.cn
@@ -208,177 +209,177 @@ export const PROVIDERS: readonly ProviderEntry[] = [
    * 以前只有一条、没有 edition，登录时统一传 "default"，后端只认 BigModel，
    * 导致 z.ai 账号授权后拿不到凭据（连接 secret 为空，网关报「缺少完整授权」）。
    */
-  { id: "zcode-bigmodel", platformId: "zcode", edition: "bigmodel", name: "ZCode 国内版", access: "BigModel 账号登录 / API Key", subscription: "ready", apiKey: "ready", baseUrl:{value:"https://open.bigmodel.cn/api/anthropic",locked:true}, baseUrlChoices:[
-    {label:"国内 Coding Plan · Anthropic",value:"https://open.bigmodel.cn/api/anthropic",protocol:"anthropic"},
-    {label:"国内 Coding Plan · OpenAI",value:"https://open.bigmodel.cn/api/coding/paas/v4",protocol:"openai"},
-    {label:"国内按量 · OpenAI",value:"https://open.bigmodel.cn/api/paas/v4",protocol:"openai"},
+  { id: "zcode-bigmodel", platformId: "zcode", edition: "bigmodel", name: i18nKey("ZCode 国内版"), access: i18nKey("BigModel 账号登录 / API Key"), subscription: "ready", apiKey: "ready", baseUrl:{value:"https://open.bigmodel.cn/api/anthropic",locked:true}, baseUrlChoices:[
+    {label:i18nKey("国内 Coding Plan · Anthropic"),value:"https://open.bigmodel.cn/api/anthropic",protocol:"anthropic"},
+    {label:i18nKey("国内 Coding Plan · OpenAI"),value:"https://open.bigmodel.cn/api/coding/paas/v4",protocol:"openai"},
+    {label:i18nKey("国内按量 · OpenAI"),value:"https://open.bigmodel.cn/api/paas/v4",protocol:"openai"},
   ] },
-  { id: "zcode", platformId: "zcode", edition: "zai", name: "ZCode 国际版", access: "Z.ai 账号登录 / API Key", subscription: "ready", apiKey: "ready", baseUrl:{value:"https://api.z.ai/api/anthropic",locked:true}, baseUrlChoices:[
-    {label:"国际 Coding Plan · Anthropic",value:"https://api.z.ai/api/anthropic",protocol:"anthropic"},
-    {label:"国际 Coding Plan · OpenAI",value:"https://api.z.ai/api/coding/paas/v4",protocol:"openai"},
-    {label:"国际按量 · OpenAI",value:"https://api.z.ai/api/paas/v4",protocol:"openai"},
+  { id: "zcode", platformId: "zcode", edition: "zai", name: i18nKey("ZCode 国际版"), access: i18nKey("Z.ai 账号登录 / API Key"), subscription: "ready", apiKey: "ready", baseUrl:{value:"https://api.z.ai/api/anthropic",locked:true}, baseUrlChoices:[
+    {label:i18nKey("国际 Coding Plan · Anthropic"),value:"https://api.z.ai/api/anthropic",protocol:"anthropic"},
+    {label:i18nKey("国际 Coding Plan · OpenAI"),value:"https://api.z.ai/api/coding/paas/v4",protocol:"openai"},
+    {label:i18nKey("国际按量 · OpenAI"),value:"https://api.z.ai/api/paas/v4",protocol:"openai"},
   ] },
-  { id: "qoder-cn", platformId: "qoder", edition: "cn", name: "Qoder CN", access: "账号登录 / 可用模型服务", subscription: "ready", apiKey: "none" },
-  { id: "qoder", platformId: "qoder", edition: "global", name: "Qoder", access: "账号登录 / 可用模型服务", subscription: "ready", apiKey: "none" },
-  { id: "workbuddy", platformId: "workbuddy", edition: "cn", name: "WorkBuddy", access: "账号登录 / 原工具配置模型", subscription: "ready", apiKey: "none" },
-  { id: "workbuddy-ai", platformId: "workbuddy", edition: "ai", name: "WorkBuddy AI", access: "账号登录 / 原工具配置模型", subscription: "ready", apiKey: "none" },
+  { id: "qoder-cn", platformId: "qoder", edition: "cn", name: "Qoder CN", access: i18nKey("账号登录 / 可用模型服务"), subscription: "ready", apiKey: "none" },
+  { id: "qoder", platformId: "qoder", edition: "global", name: "Qoder", access: i18nKey("账号登录 / 可用模型服务"), subscription: "ready", apiKey: "none" },
+  { id: "workbuddy", platformId: "workbuddy", edition: "cn", name: "WorkBuddy", access: i18nKey("账号登录 / 原工具配置模型"), subscription: "ready", apiKey: "none" },
+  { id: "workbuddy-ai", platformId: "workbuddy", edition: "ai", name: "WorkBuddy AI", access: i18nKey("账号登录 / 原工具配置模型"), subscription: "ready", apiKey: "none" },
   /*
    * 预设库（P4.1 + P0，对齐 magpie 的 provider presets）：OpenAI / Anthropic 兼容的常见厂商。
    * 都映射到 platformId "custom"（自定义连接），只预填名称、档位 Base URL、协议与套餐兜底模型，
    * 用户粘贴 Key 即可；不做任何厂商特化逻辑——按 AGENTS.md，不能凭 UI 推断能力。
    */
-  { id: "volcengine", platformId: "custom", name: "豆包（火山方舟）", access: "Coding / Agent Plan / 按量 API Key", subscription: "none", apiKey: "ready",
-    keywords: ["doubao", "ark", "volces", "字节", "火山引擎"],
+  { id: "volcengine", platformId: "custom", name: i18nKey("豆包（火山方舟）"), access: i18nKey("Coding / Agent Plan / 按量 API Key"), subscription: "none", apiKey: "ready",
+    /* i18n-ignore */ keywords: ["doubao", "ark", "volces", "字节", "火山引擎"],
     hostPatterns: ["ark.*.volces.com"],
     baseUrl: { value: "https://ark.cn-beijing.volces.com/api/coding/v3", locked: false },
     baseUrlChoices: [
-      { label: "Coding Plan · OpenAI 兼容", value: "https://ark.cn-beijing.volces.com/api/coding/v3", protocol: "openai", presetModels: VOLCENGINE_PLAN_MODELS, noRemoteModels: true, quotaSupport: "extras-aksk" },
-      { label: "Coding Plan · Anthropic 兼容", value: "https://ark.cn-beijing.volces.com/api/coding", protocol: "anthropic", presetModels: VOLCENGINE_PLAN_MODELS, noRemoteModels: true, quotaSupport: "extras-aksk" },
-      { label: "Agent Plan · OpenAI 兼容", value: "https://ark.cn-beijing.volces.com/api/plan/v3", protocol: "openai", presetModels: VOLCENGINE_PLAN_MODELS, noRemoteModels: true, quotaSupport: "extras-aksk" },
-      { label: "Agent Plan · Anthropic 兼容", value: "https://ark.cn-beijing.volces.com/api/plan", protocol: "anthropic", presetModels: VOLCENGINE_PLAN_MODELS, noRemoteModels: true, quotaSupport: "extras-aksk" },
-      { label: "按量付费 · OpenAI 兼容", value: "https://ark.cn-beijing.volces.com/api/v3", protocol: "openai" },
+      { label: i18nKey("Coding Plan · OpenAI 兼容"), value: "https://ark.cn-beijing.volces.com/api/coding/v3", protocol: "openai", presetModels: VOLCENGINE_PLAN_MODELS, noRemoteModels: true, quotaSupport: "extras-aksk" },
+      { label: i18nKey("Coding Plan · Anthropic 兼容"), value: "https://ark.cn-beijing.volces.com/api/coding", protocol: "anthropic", presetModels: VOLCENGINE_PLAN_MODELS, noRemoteModels: true, quotaSupport: "extras-aksk" },
+      { label: i18nKey("Agent Plan · OpenAI 兼容"), value: "https://ark.cn-beijing.volces.com/api/plan/v3", protocol: "openai", presetModels: VOLCENGINE_PLAN_MODELS, noRemoteModels: true, quotaSupport: "extras-aksk" },
+      { label: i18nKey("Agent Plan · Anthropic 兼容"), value: "https://ark.cn-beijing.volces.com/api/plan", protocol: "anthropic", presetModels: VOLCENGINE_PLAN_MODELS, noRemoteModels: true, quotaSupport: "extras-aksk" },
+      { label: i18nKey("按量付费 · OpenAI 兼容"), value: "https://ark.cn-beijing.volces.com/api/v3", protocol: "openai" },
     ] },
-  { id: "xiaomi", platformId: "mimo", name: "小米 MiMo", access: "小米账号登录 / Token Plan / 按量", subscription: "ready", apiKey: "ready",
-    keywords: ["mimo", "xiaomimimo", "token-plan", "小米账号"],
+  { id: "xiaomi", platformId: "mimo", name: i18nKey("小米 MiMo"), access: i18nKey("小米账号登录 / Token Plan / 按量"), subscription: "ready", apiKey: "ready",
+    /* i18n-ignore */ keywords: ["mimo", "xiaomimimo", "token-plan", "小米账号"],
     hostPatterns: ["*.xiaomimimo.com"],
     baseUrl: { value: "https://token-plan-cn.xiaomimimo.com/v1", locked: false },
     baseUrlChoices: [
-      { label: "Token Plan 国内 · OpenAI 兼容", value: "https://token-plan-cn.xiaomimimo.com/v1", protocol: "openai", quotaSupport: "key-plan" },
-      { label: "Token Plan 国内 · Anthropic 兼容", value: "https://token-plan-cn.xiaomimimo.com/anthropic", protocol: "anthropic", quotaSupport: "key-plan" },
-      { label: "Token Plan 新加坡 · OpenAI 兼容", value: "https://token-plan-sgp.xiaomimimo.com/v1", protocol: "openai", quotaSupport: "key-plan" },
-      { label: "Token Plan 欧洲 · OpenAI 兼容", value: "https://token-plan-ams.xiaomimimo.com/v1", protocol: "openai", quotaSupport: "key-plan" },
-      { label: "按量付费 · OpenAI 兼容", value: "https://api.xiaomimimo.com/v1", protocol: "openai", quotaSupport: "balance" },
-      { label: "按量付费 · Anthropic 兼容", value: "https://api.xiaomimimo.com/anthropic", protocol: "anthropic", quotaSupport: "balance" },
+      { label: i18nKey("Token Plan 国内 · OpenAI 兼容"), value: "https://token-plan-cn.xiaomimimo.com/v1", protocol: "openai", quotaSupport: "key-plan" },
+      { label: i18nKey("Token Plan 国内 · Anthropic 兼容"), value: "https://token-plan-cn.xiaomimimo.com/anthropic", protocol: "anthropic", quotaSupport: "key-plan" },
+      { label: i18nKey("Token Plan 新加坡 · OpenAI 兼容"), value: "https://token-plan-sgp.xiaomimimo.com/v1", protocol: "openai", quotaSupport: "key-plan" },
+      { label: i18nKey("Token Plan 欧洲 · OpenAI 兼容"), value: "https://token-plan-ams.xiaomimimo.com/v1", protocol: "openai", quotaSupport: "key-plan" },
+      { label: i18nKey("按量付费 · OpenAI 兼容"), value: "https://api.xiaomimimo.com/v1", protocol: "openai", quotaSupport: "balance" },
+      { label: i18nKey("按量付费 · Anthropic 兼容"), value: "https://api.xiaomimimo.com/anthropic", protocol: "anthropic", quotaSupport: "balance" },
     ] },
-  { id: "baidu-qianfan", platformId: "custom", name: "百度千帆", access: "Token Plan / 按量 API Key", subscription: "none", apiKey: "ready",
-    keywords: ["baidu", "qianfan", "ernie", "baidubce", "文心"],
+  { id: "baidu-qianfan", platformId: "custom", name: i18nKey("百度千帆"), access: i18nKey("Token Plan / 按量 API Key"), subscription: "none", apiKey: "ready",
+    /* i18n-ignore */ keywords: ["baidu", "qianfan", "ernie", "baidubce", "文心"],
     baseUrl: { value: "https://qianfan.baidubce.com/v2/tokenplan/personal", locked: false },
     baseUrlChoices: [
-      { label: "Token Plan 个人版 · OpenAI 兼容", value: "https://qianfan.baidubce.com/v2/tokenplan/personal", protocol: "openai", presetModels: QIANFAN_PLAN_MODELS, noRemoteModels: true, quotaSupport: "console-only" },
-      { label: "Token Plan 个人版 · Anthropic 兼容", value: "https://qianfan.baidubce.com/anthropic/tokenplan/personal", protocol: "anthropic", presetModels: QIANFAN_PLAN_MODELS, noRemoteModels: true, quotaSupport: "console-only" },
-      { label: "Token Plan 企业版 · OpenAI 兼容", value: "https://qianfan.baidubce.com/v2/tokenplan/team", protocol: "openai", presetModels: QIANFAN_PLAN_MODELS, noRemoteModels: true, quotaSupport: "console-only" },
-      { label: "Token Plan 企业版 · Anthropic 兼容", value: "https://qianfan.baidubce.com/anthropic/tokenplan/team", protocol: "anthropic", presetModels: QIANFAN_PLAN_MODELS, noRemoteModels: true, quotaSupport: "console-only" },
-      { label: "按量付费 · OpenAI 兼容", value: "https://qianfan.baidubce.com/v2", protocol: "openai" },
-      { label: "按量付费 · Anthropic 兼容", value: "https://qianfan.baidubce.com/anthropic", protocol: "anthropic" },
+      { label: i18nKey("Token Plan 个人版 · OpenAI 兼容"), value: "https://qianfan.baidubce.com/v2/tokenplan/personal", protocol: "openai", presetModels: QIANFAN_PLAN_MODELS, noRemoteModels: true, quotaSupport: "console-only" },
+      { label: i18nKey("Token Plan 个人版 · Anthropic 兼容"), value: "https://qianfan.baidubce.com/anthropic/tokenplan/personal", protocol: "anthropic", presetModels: QIANFAN_PLAN_MODELS, noRemoteModels: true, quotaSupport: "console-only" },
+      { label: i18nKey("Token Plan 企业版 · OpenAI 兼容"), value: "https://qianfan.baidubce.com/v2/tokenplan/team", protocol: "openai", presetModels: QIANFAN_PLAN_MODELS, noRemoteModels: true, quotaSupport: "console-only" },
+      { label: i18nKey("Token Plan 企业版 · Anthropic 兼容"), value: "https://qianfan.baidubce.com/anthropic/tokenplan/team", protocol: "anthropic", presetModels: QIANFAN_PLAN_MODELS, noRemoteModels: true, quotaSupport: "console-only" },
+      { label: i18nKey("按量付费 · OpenAI 兼容"), value: "https://qianfan.baidubce.com/v2", protocol: "openai" },
+      { label: i18nKey("按量付费 · Anthropic 兼容"), value: "https://qianfan.baidubce.com/anthropic", protocol: "anthropic" },
     ] },
-  { id: "tencent-cloud", platformId: "custom", name: "腾讯云混元 / TokenHub", access: "Token Plan / TokenHub 按量", subscription: "none", apiKey: "ready",
-    keywords: ["tencent", "hunyuan", "tokenhub", "lkeap", "混元"],
+  { id: "tencent-cloud", platformId: "custom", name: i18nKey("腾讯云混元 / TokenHub"), access: i18nKey("Token Plan / TokenHub 按量"), subscription: "none", apiKey: "ready",
+    /* i18n-ignore */ keywords: ["tencent", "hunyuan", "tokenhub", "lkeap", "混元"],
     legacyHosts: ["api.lkeap.cloud.tencent.com"],
     baseUrl: { value: "https://tokenhub.tencentmaas.com/plan/v3", locked: false },
     baseUrlChoices: [
-      { label: "Token Plan 国内（个人/企业）· OpenAI 兼容", value: "https://tokenhub.tencentmaas.com/plan/v3", protocol: "openai", presetModels: TENCENT_CHINA_PLAN_MODELS, quotaSupport: "extras-aksk" },
-      { label: "Token Plan 国内（个人/企业）· Anthropic 兼容", value: "https://tokenhub.tencentmaas.com/plan/anthropic", protocol: "anthropic", presetModels: TENCENT_CHINA_PLAN_MODELS, quotaSupport: "extras-aksk" },
-      { label: "TokenHub 国内按量 · OpenAI 兼容", value: "https://tokenhub.tencentmaas.com/v1", protocol: "openai" },
-      { label: "TokenHub 国内按量 · Anthropic 兼容", value: "https://tokenhub.tencentmaas.com", protocol: "anthropic" },
-      { label: "TokenHub 国际按量 · OpenAI 兼容", value: "https://tokenhub-intl.tencentmaas.com/v1", protocol: "openai" },
-      { label: "TokenHub 国际按量 · Anthropic 兼容", value: "https://tokenhub-intl.tencentmaas.com", protocol: "anthropic" },
-      { label: "企业套餐 国际 · OpenAI 兼容", value: "https://tokenhub-intl.tencentmaas.com/plan/v3", protocol: "openai", presetModels: TENCENT_ENTERPRISE_INTL_PLAN_MODELS, quotaSupport: "extras-aksk" },
-      { label: "企业套餐 国际 · Anthropic 兼容", value: "https://tokenhub-intl.tencentmaas.com/plan/anthropic", protocol: "anthropic", presetModels: TENCENT_ENTERPRISE_INTL_PLAN_MODELS, quotaSupport: "extras-aksk" },
+      { label: i18nKey("Token Plan 国内（个人/企业）· OpenAI 兼容"), value: "https://tokenhub.tencentmaas.com/plan/v3", protocol: "openai", presetModels: TENCENT_CHINA_PLAN_MODELS, quotaSupport: "extras-aksk" },
+      { label: i18nKey("Token Plan 国内（个人/企业）· Anthropic 兼容"), value: "https://tokenhub.tencentmaas.com/plan/anthropic", protocol: "anthropic", presetModels: TENCENT_CHINA_PLAN_MODELS, quotaSupport: "extras-aksk" },
+      { label: i18nKey("TokenHub 国内按量 · OpenAI 兼容"), value: "https://tokenhub.tencentmaas.com/v1", protocol: "openai" },
+      { label: i18nKey("TokenHub 国内按量 · Anthropic 兼容"), value: "https://tokenhub.tencentmaas.com", protocol: "anthropic" },
+      { label: i18nKey("TokenHub 国际按量 · OpenAI 兼容"), value: "https://tokenhub-intl.tencentmaas.com/v1", protocol: "openai" },
+      { label: i18nKey("TokenHub 国际按量 · Anthropic 兼容"), value: "https://tokenhub-intl.tencentmaas.com", protocol: "anthropic" },
+      { label: i18nKey("企业套餐 国际 · OpenAI 兼容"), value: "https://tokenhub-intl.tencentmaas.com/plan/v3", protocol: "openai", presetModels: TENCENT_ENTERPRISE_INTL_PLAN_MODELS, quotaSupport: "extras-aksk" },
+      { label: i18nKey("企业套餐 国际 · Anthropic 兼容"), value: "https://tokenhub-intl.tencentmaas.com/plan/anthropic", protocol: "anthropic", presetModels: TENCENT_ENTERPRISE_INTL_PLAN_MODELS, quotaSupport: "extras-aksk" },
     ] },
-  { id: "codearts", platformId: "codearts", edition: "cn", name: "华为云码道 国内版", access: "华为云 OAuth / MaaS API Key", subscription: "ready", apiKey: "ready",
-    keywords: ["huawei", "huaweicloud", "modelarts", "maas", "贵阳", "codearts", "码道", "华为", "agent", "pangu", "盘古", "签到"],
+  { id: "codearts", platformId: "codearts", edition: "cn", name: i18nKey("华为云码道 国内版"), access: i18nKey("华为云 OAuth / MaaS API Key"), subscription: "ready", apiKey: "ready",
+    /* i18n-ignore */ keywords: ["huawei", "huaweicloud", "modelarts", "maas", "贵阳", "codearts", "码道", "华为", "agent", "pangu", "盘古", "签到"],
     baseUrl: { value: "https://api.modelarts-maas.com/plan/v2", locked: false },
     baseUrlChoices: HUAWEICLOUD_BASE_URL_CHOICES },
-  { id: "codearts-global", platformId: "codearts", edition: "global", name: "华为云码道 国际版", access: "华为云国际站 OAuth / MaaS API Key", subscription: "ready", apiKey: "ready",
-    keywords: ["huawei", "huaweicloud", "modelarts", "maas", "codearts", "码道", "华为", "agent", "international", "global", "ap-southeast-1"],
+  { id: "codearts-global", platformId: "codearts", edition: "global", name: i18nKey("华为云码道 国际版"), access: i18nKey("华为云国际站 OAuth / MaaS API Key"), subscription: "ready", apiKey: "ready",
+    /* i18n-ignore */ keywords: ["huawei", "huaweicloud", "modelarts", "maas", "codearts", "码道", "华为", "agent", "international", "global", "ap-southeast-1"],
     hostPatterns: ["api-*.modelarts-maas.com"],
     baseUrl: { value: "https://api-ap-southeast-1.modelarts-maas.com/v2", locked: false },
     baseUrlChoices: HUAWEICLOUD_GLOBAL_BASE_URL_CHOICES },
-  { id: "modelscope", platformId: "custom", name: "魔搭（ModelScope）", access: "API-Inference Token", subscription: "none", apiKey: "ready",
-    keywords: ["modelscope", "魔搭", "moda"],
+  { id: "modelscope", platformId: "custom", name: i18nKey("魔搭（ModelScope）"), access: "API-Inference Token", subscription: "none", apiKey: "ready",
+    /* i18n-ignore */ keywords: ["modelscope", "魔搭", "moda"],
     baseUrl: { value: "https://api-inference.modelscope.cn/v1", locked: false } },
-  { id: "deepseek", platformId: "custom", name: "DeepSeek", access: "名称 / Base URL / API Key", subscription: "none", apiKey: "ready",
+  { id: "deepseek", platformId: "custom", name: "DeepSeek", access: i18nKey("名称 / Base URL / API Key"), subscription: "none", apiKey: "ready",
     baseUrl: { value: "https://api.deepseek.com/v1", locked: false },
     baseUrlChoices: [
-      { label: "OpenAI 兼容", value: "https://api.deepseek.com/v1", protocol: "openai", quotaSupport: "balance" },
-      { label: "Anthropic 兼容", value: "https://api.deepseek.com/anthropic", protocol: "anthropic", quotaSupport: "balance" },
+      { label: i18nKey("OpenAI 兼容"), value: "https://api.deepseek.com/v1", protocol: "openai", quotaSupport: "balance" },
+      { label: i18nKey("Anthropic 兼容"), value: "https://api.deepseek.com/anthropic", protocol: "anthropic", quotaSupport: "balance" },
     ] },
-  { id: "kimi", platformId: "custom", name: "Kimi（月之暗面）", access: "Kimi Code 套餐 / 按量 API Key", subscription: "none", apiKey: "ready",
+  { id: "kimi", platformId: "custom", name: i18nKey("Kimi（月之暗面）"), access: i18nKey("Kimi Code 套餐 / 按量 API Key"), subscription: "none", apiKey: "ready",
     keywords: ["moonshot", "kimi-code"],
     baseUrl: { value: "https://api.moonshot.cn/v1", locked: false },
     baseUrlChoices: [
-      { label: "按量 国内 · OpenAI 兼容", value: "https://api.moonshot.cn/v1", protocol: "openai", quotaSupport: "balance" },
-      { label: "按量 国内 · Anthropic 兼容", value: "https://api.moonshot.cn/anthropic", protocol: "anthropic", quotaSupport: "balance" },
-      { label: "Kimi Code 国内 · OpenAI 兼容", value: "https://api.kimi.com/coding/v1", protocol: "openai", quotaSupport: "key-plan" },
-      { label: "Kimi Code 国内 · Anthropic 兼容", value: "https://api.kimi.com/coding", protocol: "anthropic", quotaSupport: "key-plan" },
-      { label: "Kimi Code 国际 · OpenAI 兼容", value: "https://api.kimi.ai/coding/v1", protocol: "openai", quotaSupport: "key-plan" },
-      { label: "Kimi Code 国际 · Anthropic 兼容", value: "https://api.kimi.ai/coding", protocol: "anthropic", quotaSupport: "key-plan" },
-      { label: "按量 国际 · OpenAI 兼容", value: "https://api.moonshot.ai/v1", protocol: "openai", quotaSupport: "balance" },
-      { label: "按量 国际 · Anthropic 兼容", value: "https://api.moonshot.ai/anthropic", protocol: "anthropic", quotaSupport: "balance" },
+      { label: i18nKey("按量 国内 · OpenAI 兼容"), value: "https://api.moonshot.cn/v1", protocol: "openai", quotaSupport: "balance" },
+      { label: i18nKey("按量 国内 · Anthropic 兼容"), value: "https://api.moonshot.cn/anthropic", protocol: "anthropic", quotaSupport: "balance" },
+      { label: i18nKey("Kimi Code 国内 · OpenAI 兼容"), value: "https://api.kimi.com/coding/v1", protocol: "openai", quotaSupport: "key-plan" },
+      { label: i18nKey("Kimi Code 国内 · Anthropic 兼容"), value: "https://api.kimi.com/coding", protocol: "anthropic", quotaSupport: "key-plan" },
+      { label: i18nKey("Kimi Code 国际 · OpenAI 兼容"), value: "https://api.kimi.ai/coding/v1", protocol: "openai", quotaSupport: "key-plan" },
+      { label: i18nKey("Kimi Code 国际 · Anthropic 兼容"), value: "https://api.kimi.ai/coding", protocol: "anthropic", quotaSupport: "key-plan" },
+      { label: i18nKey("按量 国际 · OpenAI 兼容"), value: "https://api.moonshot.ai/v1", protocol: "openai", quotaSupport: "balance" },
+      { label: i18nKey("按量 国际 · Anthropic 兼容"), value: "https://api.moonshot.ai/anthropic", protocol: "anthropic", quotaSupport: "balance" },
     ] },
-  { id: "minimax", platformId: "minimax", edition: "cn", name: "MiniMax 国内版", access: "MiniMax Code 账号 / Coding Plan", subscription: "ready", apiKey: "ready",
-    keywords: ["minimaxi", "coding-plan", "minimax-code", "签到"],
+  { id: "minimax", platformId: "minimax", edition: "cn", name: i18nKey("MiniMax 国内版"), access: i18nKey("MiniMax Code 账号 / Coding Plan"), subscription: "ready", apiKey: "ready",
+    /* i18n-ignore */ keywords: ["minimaxi", "coding-plan", "minimax-code", "签到"],
     legacyHosts: ["api.minimax.cn", "api.minimax.chat"],
     baseUrl: { value: "https://api.minimaxi.com/v1", locked: false },
     baseUrlChoices: [
-      { label: "国内（含 Coding Plan）· OpenAI 兼容", value: "https://api.minimaxi.com/v1", protocol: "openai", quotaSupport: "key-plan" },
-      { label: "国内（含 Coding Plan）· Anthropic 兼容", value: "https://api.minimaxi.com/anthropic", protocol: "anthropic", quotaSupport: "key-plan" },
+      { label: i18nKey("国内（含 Coding Plan）· OpenAI 兼容"), value: "https://api.minimaxi.com/v1", protocol: "openai", quotaSupport: "key-plan" },
+      { label: i18nKey("国内（含 Coding Plan）· Anthropic 兼容"), value: "https://api.minimaxi.com/anthropic", protocol: "anthropic", quotaSupport: "key-plan" },
     ] },
-  { id: "minimax-global", platformId: "minimax", edition: "global", name: "MiniMax 国际版", access: "MiniMax Code 账号 / Coding Plan", subscription: "ready", apiKey: "ready",
-    keywords: ["minimax.io", "coding-plan", "minimax-code", "global", "签到"],
+  { id: "minimax-global", platformId: "minimax", edition: "global", name: i18nKey("MiniMax 国际版"), access: i18nKey("MiniMax Code 账号 / Coding Plan"), subscription: "ready", apiKey: "ready",
+    /* i18n-ignore */ keywords: ["minimax.io", "coding-plan", "minimax-code", "global", "签到"],
     baseUrl: { value: "https://api.minimax.io/v1", locked: false },
     baseUrlChoices: [
-      { label: "国际（含 Coding Plan）· OpenAI 兼容", value: "https://api.minimax.io/v1", protocol: "openai", quotaSupport: "key-plan" },
-      { label: "国际（含 Coding Plan）· Anthropic 兼容", value: "https://api.minimax.io/anthropic", protocol: "anthropic", quotaSupport: "key-plan" },
+      { label: i18nKey("国际（含 Coding Plan）· OpenAI 兼容"), value: "https://api.minimax.io/v1", protocol: "openai", quotaSupport: "key-plan" },
+      { label: i18nKey("国际（含 Coding Plan）· Anthropic 兼容"), value: "https://api.minimax.io/anthropic", protocol: "anthropic", quotaSupport: "key-plan" },
     ] },
-  { id: "stepfun", platformId: "custom", name: "StepFun（阶跃星辰）", access: "Step Plan / 按量 API Key", subscription: "none", apiKey: "ready",
-    keywords: ["step-plan", "阶跃"],
+  { id: "stepfun", platformId: "custom", name: i18nKey("StepFun（阶跃星辰）"), access: i18nKey("Step Plan / 按量 API Key"), subscription: "none", apiKey: "ready",
+    /* i18n-ignore */ keywords: ["step-plan", "阶跃"],
     baseUrl: { value: "https://api.stepfun.com/step_plan/v1", locked: false },
     baseUrlChoices: [
-      { label: "国内 Step Plan · OpenAI 兼容", value: "https://api.stepfun.com/step_plan/v1", protocol: "openai", quotaSupport: "extras-session" },
-      { label: "国内 Step Plan · Anthropic 兼容", value: "https://api.stepfun.com/step_plan", protocol: "anthropic", quotaSupport: "extras-session" },
-      { label: "国内按量 · OpenAI 兼容", value: "https://api.stepfun.com/v1", protocol: "openai", quotaSupport: "balance" },
-      { label: "国内按量 · Anthropic 兼容", value: "https://api.stepfun.com", protocol: "anthropic", quotaSupport: "balance" },
-      { label: "国际 Step Plan · OpenAI 兼容", value: "https://api.stepfun.ai/step_plan/v1", protocol: "openai", quotaSupport: "extras-session" },
-      { label: "国际 Step Plan · Anthropic 兼容", value: "https://api.stepfun.ai/step_plan", protocol: "anthropic", quotaSupport: "extras-session" },
-      { label: "国际按量 · OpenAI 兼容", value: "https://api.stepfun.ai/v1", protocol: "openai", quotaSupport: "balance" },
-      { label: "国际按量 · Anthropic 兼容", value: "https://api.stepfun.ai", protocol: "anthropic", quotaSupport: "balance" },
+      { label: i18nKey("国内 Step Plan · OpenAI 兼容"), value: "https://api.stepfun.com/step_plan/v1", protocol: "openai", quotaSupport: "extras-session" },
+      { label: i18nKey("国内 Step Plan · Anthropic 兼容"), value: "https://api.stepfun.com/step_plan", protocol: "anthropic", quotaSupport: "extras-session" },
+      { label: i18nKey("国内按量 · OpenAI 兼容"), value: "https://api.stepfun.com/v1", protocol: "openai", quotaSupport: "balance" },
+      { label: i18nKey("国内按量 · Anthropic 兼容"), value: "https://api.stepfun.com", protocol: "anthropic", quotaSupport: "balance" },
+      { label: i18nKey("国际 Step Plan · OpenAI 兼容"), value: "https://api.stepfun.ai/step_plan/v1", protocol: "openai", quotaSupport: "extras-session" },
+      { label: i18nKey("国际 Step Plan · Anthropic 兼容"), value: "https://api.stepfun.ai/step_plan", protocol: "anthropic", quotaSupport: "extras-session" },
+      { label: i18nKey("国际按量 · OpenAI 兼容"), value: "https://api.stepfun.ai/v1", protocol: "openai", quotaSupport: "balance" },
+      { label: i18nKey("国际按量 · Anthropic 兼容"), value: "https://api.stepfun.ai", protocol: "anthropic", quotaSupport: "balance" },
     ] },
-  { id: "qwen", platformId: "custom", name: "Qwen（通义千问）", access: "百炼 / 千问 / Qwen Cloud Token Plan / 按量", subscription: "none", apiKey: "ready",
-    keywords: ["bailian", "dashscope", "通义", "百炼", "千问", "alibaba", "qwencloud"],
+  { id: "qwen", platformId: "custom", name: i18nKey("Qwen（通义千问）"), access: i18nKey("百炼 / 千问 / Qwen Cloud Token Plan / 按量"), subscription: "none", apiKey: "ready",
+    /* i18n-ignore */ keywords: ["bailian", "dashscope", "通义", "百炼", "千问", "alibaba", "qwencloud"],
     hostPatterns: ["token-plan.*.maas.aliyuncs.com", "*.maas.qwencloudapi.com"],
     baseUrl: { value: "https://dashscope.aliyuncs.com/compatible-mode/v1", locked: false },
     baseUrlChoices: [
-      { label: "百炼 国内按量 · OpenAI 兼容", value: "https://dashscope.aliyuncs.com/compatible-mode/v1", protocol: "openai" },
-      { label: "百炼 国内按量 · Anthropic 兼容", value: "https://dashscope.aliyuncs.com/apps/anthropic", protocol: "anthropic" },
-      { label: "百炼 Token Plan · OpenAI 兼容", value: "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1", protocol: "openai", presetModels: ALIBABA_PLAN_MODELS, quotaSupport: "console-only" },
-      { label: "百炼 Token Plan · Anthropic 兼容", value: "https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic", protocol: "anthropic", presetModels: ALIBABA_PLAN_MODELS, quotaSupport: "console-only" },
-      { label: "千问平台 Token Plan · OpenAI 兼容", value: "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1", protocol: "openai", presetModels: ALIBABA_PLAN_MODELS, quotaSupport: "console-only" },
-      { label: "千问平台 Token Plan · Anthropic 兼容", value: "https://token-plan.maas.qianwenaiapi.com/apps/anthropic", protocol: "anthropic", presetModels: ALIBABA_PLAN_MODELS, quotaSupport: "console-only" },
-      { label: "阿里云国际 Token Plan · OpenAI 兼容", value: "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1", protocol: "openai", presetModels: ALIBABA_PLAN_MODELS, quotaSupport: "console-only" },
-      { label: "阿里云国际 Token Plan · Anthropic 兼容", value: "https://token-plan.ap-southeast-1.maas.aliyuncs.com/apps/anthropic", protocol: "anthropic", presetModels: ALIBABA_PLAN_MODELS, quotaSupport: "console-only" },
-      { label: "Qwen Cloud Token Plan · OpenAI 兼容", value: "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1", protocol: "openai", presetModels: ALIBABA_PLAN_MODELS, quotaSupport: "console-only" },
-      { label: "Qwen Cloud Token Plan · Anthropic 兼容", value: "https://token-plan.maas.qwencloudapi.com/apps/anthropic", protocol: "anthropic", presetModels: ALIBABA_PLAN_MODELS, quotaSupport: "console-only" },
-      { label: "国际 DashScope · OpenAI 兼容", value: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", protocol: "openai" },
-      { label: "国际 DashScope · Anthropic 兼容", value: "https://dashscope-intl.aliyuncs.com/apps/anthropic", protocol: "anthropic" },
+      { label: i18nKey("百炼 国内按量 · OpenAI 兼容"), value: "https://dashscope.aliyuncs.com/compatible-mode/v1", protocol: "openai" },
+      { label: i18nKey("百炼 国内按量 · Anthropic 兼容"), value: "https://dashscope.aliyuncs.com/apps/anthropic", protocol: "anthropic" },
+      { label: i18nKey("百炼 Token Plan · OpenAI 兼容"), value: "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1", protocol: "openai", presetModels: ALIBABA_PLAN_MODELS, quotaSupport: "console-only" },
+      { label: i18nKey("百炼 Token Plan · Anthropic 兼容"), value: "https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic", protocol: "anthropic", presetModels: ALIBABA_PLAN_MODELS, quotaSupport: "console-only" },
+      { label: i18nKey("千问平台 Token Plan · OpenAI 兼容"), value: "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1", protocol: "openai", presetModels: ALIBABA_PLAN_MODELS, quotaSupport: "console-only" },
+      { label: i18nKey("千问平台 Token Plan · Anthropic 兼容"), value: "https://token-plan.maas.qianwenaiapi.com/apps/anthropic", protocol: "anthropic", presetModels: ALIBABA_PLAN_MODELS, quotaSupport: "console-only" },
+      { label: i18nKey("阿里云国际 Token Plan · OpenAI 兼容"), value: "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1", protocol: "openai", presetModels: ALIBABA_PLAN_MODELS, quotaSupport: "console-only" },
+      { label: i18nKey("阿里云国际 Token Plan · Anthropic 兼容"), value: "https://token-plan.ap-southeast-1.maas.aliyuncs.com/apps/anthropic", protocol: "anthropic", presetModels: ALIBABA_PLAN_MODELS, quotaSupport: "console-only" },
+      { label: i18nKey("Qwen Cloud Token Plan · OpenAI 兼容"), value: "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1", protocol: "openai", presetModels: ALIBABA_PLAN_MODELS, quotaSupport: "console-only" },
+      { label: i18nKey("Qwen Cloud Token Plan · Anthropic 兼容"), value: "https://token-plan.maas.qwencloudapi.com/apps/anthropic", protocol: "anthropic", presetModels: ALIBABA_PLAN_MODELS, quotaSupport: "console-only" },
+      { label: i18nKey("国际 DashScope · OpenAI 兼容"), value: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", protocol: "openai" },
+      { label: i18nKey("国际 DashScope · Anthropic 兼容"), value: "https://dashscope-intl.aliyuncs.com/apps/anthropic", protocol: "anthropic" },
     ] },
-  { id: "openrouter", platformId: "custom", name: "OpenRouter", access: "OpenAI / Anthropic 兼容 API Key", subscription: "none", apiKey: "ready",
+  { id: "openrouter", platformId: "custom", name: "OpenRouter", access: i18nKey("OpenAI / Anthropic 兼容 API Key"), subscription: "none", apiKey: "ready",
     baseUrl: { value: "https://openrouter.ai/api/v1", locked: false },
     baseUrlChoices: [
-      { label: "OpenAI 兼容", value: "https://openrouter.ai/api/v1", protocol: "openai" },
-      { label: "Anthropic 兼容", value: "https://openrouter.ai/api", protocol: "anthropic" },
+      { label: i18nKey("OpenAI 兼容"), value: "https://openrouter.ai/api/v1", protocol: "openai" },
+      { label: i18nKey("Anthropic 兼容"), value: "https://openrouter.ai/api", protocol: "anthropic" },
     ] },
-  { id: "together", platformId: "custom", name: "Together", access: "名称 / Base URL / API Key", subscription: "none", apiKey: "ready", baseUrl: { value: "https://api.together.xyz/v1", locked: false } },
-  { id: "fireworks", platformId: "custom", name: "Fireworks", access: "名称 / Base URL / API Key", subscription: "none", apiKey: "ready", baseUrl: { value: "https://api.fireworks.ai/inference/v1", locked: false } },
-  { id: "siliconflow", platformId: "custom", name: "SiliconFlow（硅基流动）", access: "国内站 / 国际站 API Key", subscription: "none", apiKey: "ready",
-    keywords: ["siliconflow", "硅基", "siliconcloud"],
+  { id: "together", platformId: "custom", name: "Together", access: i18nKey("名称 / Base URL / API Key"), subscription: "none", apiKey: "ready", baseUrl: { value: "https://api.together.xyz/v1", locked: false } },
+  { id: "fireworks", platformId: "custom", name: "Fireworks", access: i18nKey("名称 / Base URL / API Key"), subscription: "none", apiKey: "ready", baseUrl: { value: "https://api.fireworks.ai/inference/v1", locked: false } },
+  { id: "siliconflow", platformId: "custom", name: i18nKey("SiliconFlow（硅基流动）"), access: i18nKey("国内站 / 国际站 API Key"), subscription: "none", apiKey: "ready",
+    /* i18n-ignore */ keywords: ["siliconflow", "硅基", "siliconcloud"],
     baseUrl: { value: "https://api.siliconflow.cn/v1", locked: false },
     baseUrlChoices: [
-      { label: "国内站（CNY）· OpenAI 兼容", value: "https://api.siliconflow.cn/v1", protocol: "openai", quotaSupport: "balance" },
-      { label: "国际站（USD）· OpenAI 兼容", value: "https://api.siliconflow.com/v1", protocol: "openai", quotaSupport: "balance" },
+      { label: i18nKey("国内站（CNY）· OpenAI 兼容"), value: "https://api.siliconflow.cn/v1", protocol: "openai", quotaSupport: "balance" },
+      { label: i18nKey("国际站（USD）· OpenAI 兼容"), value: "https://api.siliconflow.com/v1", protocol: "openai", quotaSupport: "balance" },
     ] },
-  { id: "groq", platformId: "custom", name: "Groq", access: "名称 / Base URL / API Key", subscription: "none", apiKey: "ready", baseUrl: { value: "https://api.groq.com/openai/v1", locked: false } },
-  { id: "ollama", platformId: "ollama", name: "Ollama", access: "订阅账号 / API Key", subscription: "ready", apiKey: "ready", baseUrl: { value: "http://127.0.0.1:11434/v1", locked: false }, baseUrlChoices: [
-    { label: "本机 · OpenAI 兼容", value: "http://127.0.0.1:11434/v1", protocol: "openai" },
-    { label: "本机 · Anthropic 兼容", value: "http://127.0.0.1:11434", protocol: "anthropic" },
-    { label: "Cloud · OpenAI 兼容", value: "https://ollama.com/v1", protocol: "openai" },
-    { label: "Cloud · Anthropic 兼容", value: "https://ollama.com", protocol: "anthropic" },
+  { id: "groq", platformId: "custom", name: "Groq", access: i18nKey("名称 / Base URL / API Key"), subscription: "none", apiKey: "ready", baseUrl: { value: "https://api.groq.com/openai/v1", locked: false } },
+  { id: "ollama", platformId: "ollama", name: "Ollama", access: i18nKey("订阅账号 / API Key"), subscription: "ready", apiKey: "ready", baseUrl: { value: "http://127.0.0.1:11434/v1", locked: false }, baseUrlChoices: [
+    { label: i18nKey("本机 · OpenAI 兼容"), value: "http://127.0.0.1:11434/v1", protocol: "openai" },
+    { label: i18nKey("本机 · Anthropic 兼容"), value: "http://127.0.0.1:11434", protocol: "anthropic" },
+    { label: i18nKey("Cloud · OpenAI 兼容"), value: "https://ollama.com/v1", protocol: "openai" },
+    { label: i18nKey("Cloud · Anthropic 兼容"), value: "https://ollama.com", protocol: "anthropic" },
   ] },
-  { id: "croli", platformId: "croli", name: "Croli", access: "浏览器授权 / 本机导入 / API Key", subscription: "ready", apiKey: "ready", baseUrl: { value: "https://ds.croli.net/v1", locked: true } },
-  { id: "lmstudio", platformId: "custom", name: "LM Studio（本机）", access: "名称 / Base URL / API Key", subscription: "none", apiKey: "ready", baseUrl: { value: "http://127.0.0.1:1234/v1", locked: false } },
+  { id: "croli", platformId: "croli", name: "Croli", access: i18nKey("浏览器授权 / 本机导入 / API Key"), subscription: "ready", apiKey: "ready", baseUrl: { value: "https://ds.croli.net/v1", locked: true } },
+  { id: "lmstudio", platformId: "custom", name: i18nKey("LM Studio（本机）"), access: i18nKey("名称 / Base URL / API Key"), subscription: "none", apiKey: "ready", baseUrl: { value: "http://127.0.0.1:1234/v1", locked: false } },
   // Trae 不在原画板里，按鼠鼠要求保留并已补进 Jolu.pen 画板 05 / 06 / 29
-  { id: "trae-cn", platformId: "trae", edition: "cn", name: "Trae CN", access: "账号登录 / 本机登录", subscription: "ready", apiKey: "none" },
-  { id: "trae", platformId: "trae", edition: "global", name: "Trae", access: "账号登录 / 本机登录", subscription: "ready", apiKey: "none" },
+  { id: "trae-cn", platformId: "trae", edition: "cn", name: "Trae CN", access: i18nKey("账号登录 / 本机登录"), subscription: "ready", apiKey: "none" },
+  { id: "trae", platformId: "trae", edition: "global", name: "Trae", access: i18nKey("账号登录 / 本机登录"), subscription: "ready", apiKey: "none" },
 ]
 
 export function providerEntry(id: ProviderId): ProviderEntry {
@@ -399,9 +400,9 @@ const PLATFORM_NAMES: Record<string, string> = {
   workbuddy: "WorkBuddy",
   trae: "Trae",
   minimax: "MiniMax",
-  codearts: "华为云码道 / MaaS",
+  codearts: i18nKey("华为云码道 / MaaS"),
   // 预设库（DeepSeek、Kimi…）都映射到 custom，汇总行只能给平台级名称
-  custom: "自定义供应商",
+  custom: i18nKey("自定义供应商"),
 }
 
 /**
@@ -428,14 +429,15 @@ export function providerName(platform: string): string {
   const entries = PROVIDERS.filter((entry) => entry.platformId === platform)
   // 多条目平台：返回平台级名称。目录里新增多版本平台却漏登时退回平台 id，
   // 宁可显示原始标识，也不把混合总量标成某一个版本。
-  if (entries.length > 1) return PLATFORM_NAMES[platform] ?? platform
+  if (entries.length > 1) return t(PLATFORM_NAMES[platform] ?? platform)
   // 单条目平台：条目即平台，沿用条目名
-  if (entries.length === 1) return entries[0].name
+  if (entries.length === 1) return t(entries[0].name)
   // 仅本机采集的 CLI 平台：优先返回对应 CLI 工具名（如 kimi → Kimi Code）
   if (LOCAL_PLATFORM_NAMES[platform]) return LOCAL_PLATFORM_NAMES[platform]
   // 没有这个 platformId：调用方可能传的是条目 id（如 zcode-bigmodel），按条目再查一次；
   // 都查不到就原样返回，不臆测名称
-  return PROVIDERS.find((entry) => entry.id === platform)?.name ?? platform
+  const entryName = PROVIDERS.find((entry) => entry.id === platform)?.name
+  return entryName ? t(entryName) : platform
 }
 
 /** 统计和会话筛选使用平台 ID，同一平台的多个供应商条目合并。 */
@@ -514,9 +516,12 @@ export function connectionProviderId(connection: ProviderConnection): ProviderId
 
 export function connectionProviderEntry(connection: ProviderConnection): ProviderEntry {
   const id = connectionProviderId(connection)
-  if (id) return providerEntry(id)
+  if (id) {
+    const entry = providerEntry(id)
+    return { ...entry, name: t(entry.name) }
+  }
   const entry = providerEntry(connection.platformId as PlatformId)
-  return { ...entry, name: `${entry.name} · 区域未知` }
+  return { ...entry, name: t("{name} · 区域未知", { name: t(entry.name) }) }
 }
 
 function normalizeBaseUrl(url: string): string {
@@ -529,12 +534,12 @@ export function entryCapabilityTags(entry: ProviderEntry): string[] {
   if (!choices?.length) return []
   const tags: string[] = []
   if (choices.some((c) => c.quotaSupport === "key-plan" || c.quotaSupport === "extras-aksk" || c.quotaSupport === "extras-session")) {
-    tags.push("套餐额度")
+    tags.push(t("套餐额度"))
   } else if (choices.some((c) => c.quotaSupport === "console-only" || (c.presetModels && c.presetModels.length > 0))) {
     tags.push("Token Plan")
   }
   if (choices.some((c) => c.quotaSupport === "balance")) {
-    tags.push("余额查询")
+    tags.push(t("余额查询"))
   }
   return tags
 }
@@ -620,11 +625,12 @@ export function modeAfterPlatformSwitch(
 
 /** 只提供一种方式时，向用户解释另一种为什么不在（画板 13「条件说明」） */
 export function singleModeReason(entry: ProviderEntry): string | null {
-  if (entry.platformId === "qoder" || entry.platformId === "workbuddy") return `${entry.name} 的自定义模型在 ${entry.name} 客户端内配置，Jolu 不代管密钥。`
+  const name = t(entry.name)
+  if (entry.platformId === "qoder" || entry.platformId === "workbuddy") return t("{name} 的自定义模型在 {name} 客户端内配置，Jolu 不代管密钥。", { name })
   if (showsModeTabs(entry)) return null
-  if (entry.apiKey === "pending") return "API Key 连接待接入；当前只提供订阅连接。"
-  if (entry.apiKey === "none") return `${entry.name} 暂不支持 API Key；当前只提供订阅连接。`
-  if (entry.subscription === "pending") return "订阅连接待接入；当前只提供 API Key 连接。"
+  if (entry.apiKey === "pending") return t("API Key 连接待接入；当前只提供订阅连接。")
+  if (entry.apiKey === "none") return t("{name} 暂不支持 API Key；当前只提供订阅连接。", { name })
+  if (entry.subscription === "pending") return t("订阅连接待接入；当前只提供 API Key 连接。")
   return null
 }
 
@@ -634,9 +640,9 @@ export type ApiProtocol = "openai" | "anthropic"
 export const API_PROTOCOLS: readonly ApiProtocol[] = ["openai", "anthropic"]
 
 export function protocolLabel(protocol: ApiProtocol | null): string {
-  if (protocol === "openai") return "OpenAI 兼容"
-  if (protocol === "anthropic") return "Anthropic 兼容"
-  return "未记录协议"
+  if (protocol === "openai") return t("OpenAI 兼容")
+  if (protocol === "anthropic") return t("Anthropic 兼容")
+  return t("未记录协议")
 }
 
 /** Base URL 输入框示例：OpenAI 兼容服务通常带 /v1，Anthropic 兼容服务填根地址 */
@@ -691,7 +697,7 @@ export function canStartVerify(busy: ModelBusy): boolean {
 
 /** 获取模型失败的提示文案：后端原因已带前缀时不重复 */
 export function modelFetchErrorText(error: string): string {
-  return error.startsWith("获取模型失败") ? error : `获取模型失败：${error}`
+  return error.startsWith(/* i18n-ignore */ "获取模型失败") ? error : t("获取模型失败：{error}", { error })
 }
 
 /** 编辑已保存连接的草稿（画板 27「编辑已保存的连接」） */
@@ -718,14 +724,14 @@ export function editSaveState(draft: EditDraft): { canSave: boolean; needsModel:
   if (!draft.nameValid) return { canSave: false, needsModel, reason: null }
   if (!draft.nameChanged && !replacing) return { canSave: false, needsModel, reason: null }
   if (needsModel && !(draft.modelReady && draft.model.trim())) {
-    return { canSave: false, needsModel, reason: "更换密钥后请重新获取模型；模型接口不可用时手填模型 ID 并验证模型。" }
+    return { canSave: false, needsModel, reason: t("更换密钥后请重新获取模型；模型接口不可用时手填模型 ID 并验证模型。") }
   }
   return { canSave: true, needsModel, reason: null }
 }
 
 /** 卡片右上角数量徽标 */
 export function connectionBadge(count: number): string {
-  return count > 0 ? `${count} 个账号` : "尚未连接"
+  return count > 0 ? t("{count} 个账号", { count }) : t("尚未连接")
 }
 
 /** 名称去首尾空白；同平台同方式重名时提示修改（画板 29「输入与模型」） */
@@ -736,10 +742,10 @@ export function validateConnectionName(
   kind: "auth" | "api",
 ): string | null {
   const trimmed = name.trim()
-  if (!trimmed) return "请填写连接名称"
-  if (trimmed.length > 80) return "连接名称最多 80 个字符"
+  if (!trimmed) return t("请填写连接名称")
+  if (trimmed.length > 80) return t("连接名称最多 80 个字符")
   if (existing.some((c) => connectionProviderId(c) === platform && c.kind === kind && c.baseName.trim() === trimmed)) {
-    return "同一平台已有同名连接，请修改名称"
+    return t("同一平台已有同名连接，请修改名称")
   }
   return null
 }
@@ -752,26 +758,26 @@ export function filterModels(models: readonly string[], query: string): string[]
 
 export const OPENCODE_SERVICES = [
   {id:"opencode-go",label:"OpenCode Go",mode:"apiKey",baseUrl:"https://opencode.ai/zen/go/v1",locked:true},
-  {id:"openai",label:"OpenAI 订阅",mode:"subscription",baseUrl:"",locked:true},
-  {id:"openai-compatible",label:"自定义 OpenAI 兼容服务",mode:"apiKey",baseUrl:"",locked:false},
+  {id:"openai",label:i18nKey("OpenAI 订阅"),mode:"subscription",baseUrl:"",locked:true},
+  {id:"openai-compatible",label:i18nKey("自定义 OpenAI 兼容服务"),mode:"apiKey",baseUrl:"",locked:false},
 ] as const
 
 const CHECKIN_PLATFORMS = new Set<PlatformId>(["codearts", "minimax", "qoder", "trae", "workbuddy", "zcode"])
 const LOCAL_PROVIDER_IDS = new Set<ProviderId>(["ollama", "lmstudio"])
 
 const EDITION_SHORT_LABELS: Readonly<Partial<Record<ProviderId, string>>> = {
-  "zcode-bigmodel": "国内版",
-  zcode: "国际版",
-  minimax: "国内版",
-  "minimax-global": "国际版",
-  codearts: "国内版",
-  "codearts-global": "国际版",
-  "qoder-cn": "国内版",
-  qoder: "国际版",
-  "trae-cn": "国内版",
-  trae: "国际版",
-  workbuddy: "国内版",
-  "workbuddy-ai": "AI 版",
+  "zcode-bigmodel": i18nKey("国内版"),
+  zcode: i18nKey("国际版"),
+  minimax: i18nKey("国内版"),
+  "minimax-global": i18nKey("国际版"),
+  codearts: i18nKey("国内版"),
+  "codearts-global": i18nKey("国际版"),
+  "qoder-cn": i18nKey("国内版"),
+  qoder: i18nKey("国际版"),
+  "trae-cn": i18nKey("国内版"),
+  trae: i18nKey("国际版"),
+  workbuddy: i18nKey("国内版"),
+  "workbuddy-ai": i18nKey("AI 版"),
 }
 
 const DIRECTORY_ORDER: readonly string[] = [
@@ -820,7 +826,7 @@ export function providerEditionSiblings(id: ProviderId): EditionSibling[] {
   if (group.length <= 1) return []
   return group.map((item) => ({
     id: item.id,
-    label: EDITION_SHORT_LABELS[item.id] ?? item.name,
+    label: t(EDITION_SHORT_LABELS[item.id] ?? item.name),
     entry: item,
   }))
 }
@@ -849,17 +855,17 @@ function directoryCardKey(entry: ProviderEntry): string {
 
 function summarizeDirectoryCard(entries: readonly ProviderEntry[], editionLabels: readonly string[]): string {
   const first = entries[0]
-  if (first.id === "custom") return "任意 OpenAI / Anthropic 兼容中转或自建网关"
+  if (first.id === "custom") return t("任意 OpenAI / Anthropic 兼容中转或自建网关")
   if (entries.length > 1) {
     const caps: string[] = []
-    if (entries.some((e) => e.subscription === "ready")) caps.push("账号登录")
+    if (entries.some((e) => e.subscription === "ready")) caps.push(t("账号登录"))
     const extraTags = entries.flatMap(entryCapabilityTags)
-    if (extraTags.includes("套餐额度")) caps.push("Coding Plan")
+    if (extraTags.includes(t("套餐额度"))) caps.push("Coding Plan")
     else if (entries.some((e) => e.apiKey === "ready")) caps.push("API Key")
     return `${editionLabels.join(" / ")}${caps.length ? ` · ${caps.join(" / ")}` : ""}`
   }
-  if (first.access !== "名称 / Base URL / API Key") return first.access
-  return first.baseUrl?.value ? first.baseUrl.value.replace(/^https?:\/\//, "") : first.access
+  if (first.access !== /* i18n-ignore */ "名称 / Base URL / API Key") return t(first.access)
+  return first.baseUrl?.value ? first.baseUrl.value.replace(/^https?:\/\//, "") : t(first.access)
 }
 
 export function providerDirectoryCards(options?: { includeCustom?: boolean }): ProviderDirectoryCard[] {
@@ -876,15 +882,15 @@ export function providerDirectoryCards(options?: { includeCustom?: boolean }): P
   const cards: ProviderDirectoryCard[] = []
   for (const [key, entries] of grouped) {
     const first = entries[0]
-    const editionLabels = entries.length > 1 ? entries.map((e) => EDITION_SHORT_LABELS[e.id] ?? e.name) : []
+    const editionLabels = entries.length > 1 ? entries.map((e) => t(EDITION_SHORT_LABELS[e.id] ?? e.name)) : []
     const capabilityTags = [...new Set(entries.flatMap(entryCapabilityTags))]
     const supportsSubscription = entries.some((e) => e.subscription === "ready")
     const supportsApiKey = entries.some((e) => e.apiKey === "ready")
     const supportsPlan =
-      supportsSubscription || capabilityTags.includes("套餐额度") || capabilityTags.includes("Token Plan")
+      supportsSubscription || capabilityTags.includes(t("套餐额度")) || capabilityTags.includes("Token Plan")
     cards.push({
       key,
-      name: entries.length > 1 ? (PLATFORM_NAMES[first.platformId] ?? first.name) : first.name,
+      name: entries.length > 1 ? t(PLATFORM_NAMES[first.platformId] ?? first.name) : t(first.name),
       logoId: first.id,
       defaultProviderId: first.id,
       entryIds: entries.map((e) => e.id),
@@ -914,17 +920,19 @@ export function matchesDirectoryQuery(card: ProviderDirectoryCard, rawQuery: str
   if (card.name.toLowerCase().includes(q) || card.summary.toLowerCase().includes(q)) return true
   if (card.editionLabels.some((label) => label.toLowerCase().includes(q))) return true
   if (card.capabilityTags.some((tag) => tag.toLowerCase().includes(q))) return true
-  if (card.key === "custom" && ["自定义", "中转", "网关", "relay", "proxy"].some((kw) => kw.includes(q) || q.includes(kw))) {
+  if (card.key === "custom" && [/* i18n-ignore */ "自定义", /* i18n-ignore */ "中转", /* i18n-ignore */ "网关", "custom", "relay", "proxy", "gateway"].some((kw) => kw.includes(q) || q.includes(kw))) {
     return true
   }
   return card.entries.some(
     (entry) =>
       entry.name.toLowerCase().includes(q) ||
+      t(entry.name).toLowerCase().includes(q) ||
       entry.id.toLowerCase().includes(q) ||
       entry.access.toLowerCase().includes(q) ||
+      t(entry.access).toLowerCase().includes(q) ||
       (entry.baseUrl?.value.toLowerCase().includes(q) ?? false) ||
       (entry.keywords?.some((kw) => kw.toLowerCase().includes(q)) ?? false) ||
-      (entry.baseUrlChoices?.some((c) => c.label.toLowerCase().includes(q) || c.value.toLowerCase().includes(q)) ?? false),
+      (entry.baseUrlChoices?.some((c) => c.label.toLowerCase().includes(q) || t(c.label).toLowerCase().includes(q) || c.value.toLowerCase().includes(q)) ?? false),
   )
 }
 

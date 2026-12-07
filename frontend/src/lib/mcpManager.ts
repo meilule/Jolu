@@ -1,4 +1,5 @@
 import type { McpHubAgentStatusDto, McpServerViewDto, McpTransport } from "./mcpApi"
+import { i18nKey, t } from "../i18n/core.ts"
 
 export interface McpFilters {
   scope: string
@@ -15,11 +16,11 @@ export const EMPTY_MCP_FILTERS: McpFilters = {
 }
 
 export const MCP_TRANSPORT_FILTER_OPTIONS = [
-  { value: "all", label: "全部方式" },
-  { value: "stdio", label: "本地命令" },
-  { value: "http", label: "远程 HTTP" },
-  { value: "sse", label: "远程 SSE" },
-  { value: "builtin", label: "仅内置" },
+  { value: "all", label: i18nKey("全部方式") },
+  { value: "stdio", label: i18nKey("本地命令") },
+  { value: "http", label: i18nKey("远程 HTTP") },
+  { value: "sse", label: i18nKey("远程 SSE") },
+  { value: "builtin", label: i18nKey("仅内置") },
 ] as const
 
 const AGENT_LABELS: Record<string, string> = {
@@ -86,9 +87,9 @@ export function mcpAgentDotClass(id: string): string {
 export function mcpDiscoveryHint(
   item: Pick<McpHubAgentStatusDto, "discovery" | "tool_count">,
 ): string | null {
-  if (item.discovery === "native") return "自带工具搜索"
-  if (item.discovery === "on_demand") return `${item.tool_count} 个工具 · 按需发现`
-  return item.tool_count > 0 ? `${item.tool_count} 个工具` : null
+  if (item.discovery === "native") return t("自带工具搜索")
+  if (item.discovery === "on_demand") return t("{count} 个工具 · 按需发现", { count: item.tool_count })
+  return item.tool_count > 0 ? t("{count} 个工具", { count: item.tool_count }) : null
 }
 
 export function projectShortName(dir: string): string {
@@ -98,10 +99,10 @@ export function projectShortName(dir: string): string {
 }
 
 export function mcpTransportLabel(server: Pick<McpServerViewDto, "builtin" | "transport">): string {
-  if (server.builtin) return "内置"
-  if (server.transport === "http") return "远程 HTTP"
-  if (server.transport === "sse") return "远程 SSE"
-  return "本地命令"
+  if (server.builtin) return t("内置")
+  if (server.transport === "http") return t("远程 HTTP")
+  if (server.transport === "sse") return t("远程 SSE")
+  return t("本地命令")
 }
 
 export function mcpScopeSummary(server: Pick<McpServerViewDto, "scope" | "project_dirs">): {
@@ -109,13 +110,13 @@ export function mcpScopeSummary(server: Pick<McpServerViewDto, "scope" | "projec
   label: string
 } {
   if (server.scope !== "project" || server.project_dirs.length === 0) {
-    return { isProject: false, label: "全局" }
+    return { isProject: false, label: t("全局") }
   }
   const first = projectShortName(server.project_dirs[0])
   if (server.project_dirs.length === 1) {
-    return { isProject: true, label: `项目 · ${first}` }
+    return { isProject: true, label: t("项目 · {name}", { name: first }) }
   }
-  return { isProject: true, label: `${first} 等 ${server.project_dirs.length} 个` }
+  return { isProject: true, label: t("{name} 等 {count} 个", { name: first, count: server.project_dirs.length }) }
 }
 
 export function mcpToolsSummary(server: Pick<McpServerViewDto, "cached_tools" | "disabled_tools" | "effective_mode">): {
@@ -125,14 +126,14 @@ export function mcpToolsSummary(server: Pick<McpServerViewDto, "cached_tools" | 
   const total = server.cached_tools.length
   const blocked = server.disabled_tools.length
   if (total === 0) {
-    if (blocked > 0) return { text: `已屏蔽 ${blocked} 项`, highlighted: true }
-    return { text: server.effective_mode === "direct" ? "直连" : "未检测", highlighted: false }
+    if (blocked > 0) return { text: t("已屏蔽 {count} 项", { count: blocked }), highlighted: true }
+    return { text: server.effective_mode === "direct" ? t("直连") : t("未检测", undefined, "mcp.tools"), highlighted: false }
   }
   const active = Math.max(0, total - blocked)
   if (blocked > 0) {
-    return { text: `${active} / ${total}（${blocked} 屏蔽）`, highlighted: true }
+    return { text: t("{active} / {total}（{blocked} 屏蔽）", { active, total, blocked }), highlighted: true }
   }
-  return { text: `${active} / ${total} 启用`, highlighted: false }
+  return { text: t("{active} / {total} 启用", { active, total }), highlighted: false }
 }
 
 export function filterMcpServers(servers: readonly McpServerViewDto[], filters: McpFilters): McpServerViewDto[] {
@@ -228,10 +229,10 @@ export function mcpStats(servers: readonly McpServerViewDto[]): McpStats {
 
   const attentionList = [...attentionAgents]
   const attentionNote = attentionCount === 0
-    ? "全部目标配置均保持一致"
+    ? t("全部目标配置均保持一致")
     : attentionList.length === 1
-      ? `${attentionList[0]} 有状态或改动待确认`
-      : `${attentionList.slice(0, 2).join("、")} 等 ${attentionCount} 处待确认`
+      ? t("{agent} 有状态或改动待确认", { agent: attentionList[0] })
+      : t("{agents} 等 {count} 处待确认", { agents: attentionList.slice(0, 2).join(t("、")), count: attentionCount })
 
   return {
     total: servers.length,
@@ -253,38 +254,41 @@ export function mcpStats(servers: readonly McpServerViewDto[]): McpStats {
 export function mcpRowStatus(server: McpServerViewDto): {
   tone: "success" | "warning" | "info" | "muted" | "neutral"
   label: string
-  actionLabel: "配置" | "处理" | "工具"
+  actionKind: "config" | "resolve" | "tools"
+  actionLabel: string
 } {
   if (!server.enabled) {
-    return { tone: "muted", label: "已停用", actionLabel: "配置" }
+    return { tone: "muted", label: t("已停用"), actionKind: "config", actionLabel: t("配置") }
   }
-  if (server.targets.some((t) => t.status === "hub_offline")) {
-    return { tone: "warning", label: "网关离线", actionLabel: "配置" }
+  if (server.targets.some((tgt) => tgt.status === "hub_offline")) {
+    return { tone: "warning", label: t("网关离线"), actionKind: "config", actionLabel: t("配置") }
   }
   if (server.attention_count > 0) {
-    const hasModified = server.targets.some((t) => t.status === "user_modified")
-    const hasForeign = server.targets.some((t) => t.status === "foreign_conflict")
+    const hasModified = server.targets.some((tgt) => tgt.status === "user_modified")
+    const hasForeign = server.targets.some((tgt) => tgt.status === "foreign_conflict")
     return {
       tone: "warning",
-      label: hasModified ? "有手动改动" : hasForeign ? "同名冲突" : "待处理",
-      actionLabel: "处理",
+      label: hasModified ? t("有手动改动") : hasForeign ? t("同名冲突") : t("待处理", undefined, "mcp.row"),
+      actionKind: "resolve",
+      actionLabel: t("处理"),
     }
   }
-  const selected = server.targets.filter((t) => t.selected)
+  const selected = server.targets.filter((tgt) => tgt.selected)
   if (selected.length === 0) {
-    return { tone: "neutral", label: "未分发", actionLabel: "配置" }
+    return { tone: "neutral", label: t("未分发"), actionKind: "config", actionLabel: t("配置") }
   }
   if (server.effective_mode === "hub" && server.synced_count > 0) {
     return {
       tone: "success",
-      label: server.runtime_running ? "运行中" : "已汇聚",
-      actionLabel: server.disabled_tools.length > 0 ? "工具" : "配置",
+      label: server.runtime_running ? t("运行中") : t("已汇聚"),
+      actionKind: server.disabled_tools.length > 0 ? "tools" : "config",
+      actionLabel: server.disabled_tools.length > 0 ? t("工具") : t("配置"),
     }
   }
   if (server.synced_count > 0) {
-    return { tone: server.hub_mode === "direct" ? "info" : "success", label: "已同步", actionLabel: "配置" }
+    return { tone: server.hub_mode === "direct" ? "info" : "success", label: t("已同步"), actionKind: "config", actionLabel: t("配置") }
   }
-  return { tone: "neutral", label: "待同步", actionLabel: "配置" }
+  return { tone: "neutral", label: t("待同步"), actionKind: "config", actionLabel: t("配置") }
 }
 
 export function mcpTargetSummary(server: McpServerViewDto): {
@@ -292,19 +296,19 @@ export function mcpTargetSummary(server: McpServerViewDto): {
   text: string
   muted: boolean
 } {
-  const selected = server.targets.filter((t) => t.selected)
+  const selected = server.targets.filter((tgt) => tgt.selected)
   if (selected.length === 0) {
-    return { dots: [], text: "尚未勾选目标", muted: true }
+    return { dots: [], text: t("尚未勾选目标"), muted: true }
   }
   if (!server.enabled) {
-    return { dots: [], text: `已记住 ${selected.length} 个目标`, muted: true }
+    return { dots: [], text: t("已记住 {count} 个目标", { count: selected.length }), muted: true }
   }
-  const active = selected.filter((t) => t.status !== "incompatible")
+  const active = selected.filter((tgt) => tgt.status !== "incompatible")
   const list = active.length > 0 ? active : selected
   const first = mcpAgentShortLabel(list[0].agent)
-  const text = list.length === 1 ? first : `${first} 等 ${list.length} 个`
+  const text = list.length === 1 ? first : t("{name} 等 {count} 个", { name: first, count: list.length })
   return {
-    dots: list.slice(0, 3).map((t) => mcpAgentDotClass(t.agent)),
+    dots: list.slice(0, 3).map((tgt) => mcpAgentDotClass(tgt.agent)),
     text,
     muted: false,
   }

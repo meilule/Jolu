@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState, useSyncExternalStore } from "react"
 import { EVENTS } from "@/lib/events"
+import { t, type LanguagePreference } from "@/i18n"
 import { api, isTauri, listenEvent, type AppSettings, type IslandStyle, DEFAULT_ISLAND_LINKAGE, type IslandLinkageDto } from "@/lib/api"
 import type { DefaultPage } from "@/lib/mainNavigation"
 import { settingsApi } from "@/lib/settingsApi"
@@ -25,6 +26,7 @@ const DEFAULTS: AppSettings = {
   island_source_id: "local:claude",
   always_on_top: true,
   theme: "light",
+  language: "zh-CN",
   island_opacity: 100,
   island_scale: 100,
   island_shrink_scale: 100,
@@ -94,7 +96,7 @@ async function reloadShared() {
       publish({ settings: next, error: null, ready: true })
     }
   } catch (reason) {
-    if (current()) publish({ error: `设置读取失败：${String(reason)}` })
+    if (current()) publish({ error: t("设置读取失败：{reason}", { reason: String(reason) }) })
   } finally {
     if (current()) publish({ loading: false })
   }
@@ -112,7 +114,7 @@ function ensureSubscribed() {
     publish({ settings: next, ready: true, error: null, loading: false })
   }).then(() => reloadShared()).catch((reason) => {
     subscribed = false
-    publish({ error: `设置同步失败：${String(reason)}`, loading: false })
+    publish({ error: t("设置同步失败：{reason}", { reason: String(reason) }), loading: false })
   })
 }
 
@@ -146,7 +148,7 @@ export function useSettings() {
         if (revision === started) publish({ settings: next })
         return true
       } catch (reason) {
-        setSaveError(`设置保存失败：${String(reason)}`)
+        setSaveError(t("设置保存失败：{reason}", { reason: String(reason) }))
         return false
       }
     })
@@ -211,6 +213,13 @@ export function useSettings() {
     [save],
   )
   const setTheme = useCallback((theme: "light" | "dark" | "system") => save("theme", () => api.setTheme(theme)), [save])
+  const setLanguage = useCallback((language: LanguagePreference) => {
+    if (!isTauri) {
+      publish({ settings: { ...shared.settings, language } })
+      return Promise.resolve(true)
+    }
+    return save("language", () => api.setLanguage(language))
+  }, [save])
   const setRetentionDays = useCallback((days: number | null) => save("retention_days", () => api.setRetentionDays(days)), [save])
   const setDisplayPreferences = useCallback((patch: Partial<Pick<AppSettings, "island_opacity" | "island_scale" | "island_shrink_scale" | "refresh_minutes">>) => {
     if (!isTauri) {
@@ -261,6 +270,6 @@ export function useSettings() {
 
   const { settings, ready, loading } = state
   const error = saveError ?? state.error
-  return { settings, ready, loading, saving, isSaving, error, reload: reloadShared, setIslandPlatform, setIslandConnection, setIslandSource, setDnd, setDockEnabled, setIslandHorizontalDockFull, setTopmost, setIslandVisible, setAutoCheckUpdates, setUpdateInterval, setCostCurrency, setSilentStartup, setProxy, setTheme, setRetentionDays, setDisplayPreferences, setIslandStyle, setIslandLinkage, setDefaultPage, setAppearance, setNetwork, setTaskNotify }
+  return { settings, ready, loading, saving, isSaving, error, reload: reloadShared, setIslandPlatform, setIslandConnection, setIslandSource, setDnd, setDockEnabled, setIslandHorizontalDockFull, setTopmost, setIslandVisible, setAutoCheckUpdates, setUpdateInterval, setCostCurrency, setSilentStartup, setProxy, setTheme, setLanguage, setRetentionDays, setDisplayPreferences, setIslandStyle, setIslandLinkage, setDefaultPage, setAppearance, setNetwork, setTaskNotify }
 }
 

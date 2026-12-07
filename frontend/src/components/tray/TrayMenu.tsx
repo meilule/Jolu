@@ -1,4 +1,5 @@
 import { Icon, type IconName } from "@/icons"
+import { t, translateDynamic, useI18n } from "@/i18n"
 import { cn } from "@/lib/utils"
 
 /**
@@ -29,28 +30,29 @@ export interface TrayState {
 
 export function trayItems(s: TrayState = {}): Item[] {
   return [
-    { label: "打开主面板", icon: "panelOpen" },
+    { label: t("打开主面板"), icon: "panelOpen" },
     s.refreshing
-      ? { label: "刷新中…", icon: "refresh", disabled: true }
-      : { label: "立即刷新", icon: "refresh", hint: "5m" },
+      ? { label: t("刷新中…"), icon: "refresh", disabled: true }
+      : { label: t("立即刷新"), icon: "refresh", hint: "5m" },
     { sep: true },
-    { label: "显示灵动岛", icon: s.islandHidden ? "eyeOff" : "eye", check: !s.islandHidden },
-    { label: "切换连接", icon: "connect", sub: true, disabled: !!s.islandHidden },
-    { label: "显示位置", icon: "move", sub: true, disabled: !!s.islandHidden },
-    { label: "始终置顶", icon: "pin", check: true },
+    { label: t("显示灵动岛"), icon: s.islandHidden ? "eyeOff" : "eye", check: !s.islandHidden },
+    { label: t("切换连接"), icon: "connect", sub: true, disabled: !!s.islandHidden },
+    { label: t("显示位置"), icon: "move", sub: true, disabled: !!s.islandHidden },
+    { label: t("始终置顶"), icon: "pin", check: true },
     s.dnd
-      ? { label: "免打扰", icon: "bellOff", accent: true, hint: "已开启" }
-      : { label: "免打扰", icon: "bellOff", hint: "关" },
+      ? { label: t("免打扰"), icon: "bellOff", accent: true, hint: t("已开启", undefined, "tray") }
+      : { label: t("免打扰"), icon: "bellOff", hint: t("关") },
     { sep: true },
-    { label: "重置窗口位置", icon: "scan" },
-    { label: "设置", icon: "sliders" },
-    { label: "关于 Jolu", icon: "info" },
+    { label: t("重置窗口位置"), icon: "scan" },
+    { label: t("设置"), icon: "sliders" },
+    { label: t("关于 Jolu"), icon: "info" },
     { sep: true },
-    { label: "退出 Jolu", icon: "logOut", danger: true },
+    { label: t("退出 Jolu"), icon: "logOut", danger: true },
   ]
 }
 
 export function TrayMenu({ state = {} }: { state?: TrayState }) {
+  useI18n()
   return (
     <div
       className="flex flex-col gap-0.5 rounded-[18px] border border-jn-line bg-jn-surface p-[7px] shadow-[0_12px_30px_var(--jn-shadow)]"
@@ -60,7 +62,7 @@ export function TrayMenu({ state = {} }: { state?: TrayState }) {
         <i className={cn("size-[7px] shrink-0 rounded-full", state.islandHidden ? "bg-jn-text-3" : "bg-jn-primary")} />
         <span className="min-w-0 flex-1 truncate text-xs font-bold text-jn-text">Jolu</span>
         <span className="text-[11px] font-medium text-jn-primary-ink">
-          {state.islandHidden ? "已隐藏" : "运行中 · 1 岛"}
+          {state.islandHidden ? t("已隐藏") : t("运行中 · 1 岛")}
         </span>
       </div>
       {trayItems(state).map((it, i) =>
@@ -127,6 +129,7 @@ export function TrayTooltip({
   quotas: { key: string; value: string }[]
   updated: string
 }) {
+  useI18n()
   return (
     <div className="flex w-[230px] flex-col gap-1 rounded-[14px] border border-jn-line bg-jn-surface px-3 py-2.5 shadow-[0_8px_24px_var(--jn-shadow)]">
       <span className="text-xs font-semibold text-jn-text">{app}</span>
@@ -134,7 +137,7 @@ export function TrayTooltip({
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         {quotas.map((q) => (
           <span key={q.key} className="flex items-center gap-1.5">
-            <span className="tnum font-mono text-[11px] text-jn-text-3">{q.key}</span>
+            <span className="tnum font-mono text-[11px] text-jn-text-3">{translateDynamic(q.key)}</span>
             <span className="tnum font-mono text-xs font-semibold text-jn-text">{q.value}</span>
           </span>
         ))}

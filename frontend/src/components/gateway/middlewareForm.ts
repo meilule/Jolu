@@ -5,15 +5,17 @@
  * 单个失败只跳过自己；保存时后端会在样例请求上试跑，跑不通的配置拒绝保存。
  */
 
+import { i18nKey, t } from "../../i18n/core.ts"
+
 export type MiddlewareKind = "model-map" | "param-override" | "system-prompt" | "word-guard" | "think-tags" | "js-hook"
 
 export const MIDDLEWARE_KINDS: readonly { id: MiddlewareKind; label: string; hint: string }[] = [
-  { id: "model-map", label: "模型改名", hint: "把 agent 发来的模型名映射成「来源/模型」，映射后的名字参与选路与记账" },
-  { id: "param-override", label: "参数覆盖", hint: "强制设置或删除请求体顶层参数，例如 max_tokens、temperature" },
-  { id: "system-prompt", label: "追加系统提示", hint: "在 agent 自己的系统提示之后追加一段，不替换原有内容" },
-  { id: "word-guard", label: "敏感词", hint: "拦截：命中整条请求拒发；遮盖：命中的词替换成 ***。只作用于请求" },
-  { id: "think-tags", label: "思考段处理", hint: "剥掉 <think>…</think> 与单独返回的思考内容，或把思考内容包进 <think> 放到正文前；流式回复逐事件处理" },
-  { id: "js-hook", label: "JS 钩子", hint: "本机 .mjs / .js 脚本的 onRequest（选路前改请求，改模型 / 流式 / 工具会回滚）与 onResponse（拿到完整回复副本）；需要本机装有 Node 或 Bun。待确认：无画板" },
+  { id: "model-map", label: i18nKey("模型改名"), hint: i18nKey("把 agent 发来的模型名映射成「来源/模型」，映射后的名字参与选路与记账") },
+  { id: "param-override", label: i18nKey("参数覆盖"), hint: i18nKey("强制设置或删除请求体顶层参数，例如 max_tokens、temperature") },
+  { id: "system-prompt", label: i18nKey("追加系统提示"), hint: i18nKey("在 agent 自己的系统提示之后追加一段，不替换原有内容") },
+  { id: "word-guard", label: i18nKey("敏感词"), hint: i18nKey("拦截：命中整条请求拒发；遮盖：命中的词替换成 ***。只作用于请求") },
+  { id: "think-tags", label: i18nKey("思考段处理"), hint: i18nKey("剥掉 <think>…</think> 与单独返回的思考内容，或把思考内容包进 <think> 放到正文前；流式回复逐事件处理") },
+  { id: "js-hook", label: i18nKey("JS 钩子"), hint: i18nKey("本机 .mjs / .js 脚本的 onRequest（选路前改请求，改模型 / 流式 / 工具会回滚）与 onResponse（拿到完整回复副本）；需要本机装有 Node 或 Bun。待确认：无画板") },
 ]
 
 /** 表单字段：各类型只用到其中几项。 */
@@ -45,7 +47,7 @@ function pairs(raw: string, what: string): { ok: true; rows: [string, string][] 
     const at = line.indexOf("=")
     const key = at > 0 ? line.slice(0, at).trim() : ""
     const value = at > 0 ? line.slice(at + 1).trim() : ""
-    if (!key || !value) return { ok: false, error: `${what}第 ${index + 1} 行需要写成「名称 = 值」` }
+    if (!key || !value) return { ok: false, error: t("{what}第 {line} 行需要写成「名称 = 值」", { what, line: index + 1 }) }
     rows.push([key, value])
   }
   return { ok: true, rows }
@@ -63,16 +65,16 @@ function jsonOrText(value: string): unknown {
 export function toConfig(kind: MiddlewareKind, fields: MiddlewareFields): ConfigResult {
   switch (kind) {
     case "model-map": {
-      const parsed = pairs(fields.mapping, "改名表")
+      const parsed = pairs(fields.mapping, t("改名表"))
       if (!parsed.ok) return parsed
-      if (parsed.rows.length === 0) return { ok: false, error: "至少写一条改名，例如 fast = zcode/GLM-5.2" }
+      if (parsed.rows.length === 0) return { ok: false, error: t("至少写一条改名，例如 fast = zcode/GLM-5.2") }
       return { ok: true, config: { mapping: Object.fromEntries(parsed.rows) } }
     }
     case "param-override": {
-      const parsed = pairs(fields.set, "设置项")
+      const parsed = pairs(fields.set, t("设置项"))
       if (!parsed.ok) return parsed
       const remove = list(fields.remove)
-      if (parsed.rows.length === 0 && remove.length === 0) return { ok: false, error: "至少设置或删除一个参数" }
+      if (parsed.rows.length === 0 && remove.length === 0) return { ok: false, error: t("至少设置或删除一个参数") }
       const config: Record<string, unknown> = {}
       if (parsed.rows.length > 0) config.set = Object.fromEntries(parsed.rows.map(([key, value]) => [key, jsonOrText(value)]))
       if (remove.length > 0) config.delete = remove
@@ -80,12 +82,12 @@ export function toConfig(kind: MiddlewareKind, fields: MiddlewareFields): Config
     }
     case "system-prompt": {
       const prompt = fields.prompt.trim()
-      return prompt ? { ok: true, config: { prompt } } : { ok: false, error: "请填写要追加的系统提示" }
+      return prompt ? { ok: true, config: { prompt } } : { ok: false, error: t("请填写要追加的系统提示") }
     }
     case "word-guard": {
       const block = list(fields.block)
       const mask = list(fields.mask)
-      if (block.length === 0 && mask.length === 0) return { ok: false, error: "拦截词与遮盖词至少填一项" }
+      if (block.length === 0 && mask.length === 0) return { ok: false, error: t("拦截词与遮盖词至少填一项") }
       const config: Record<string, unknown> = {}
       if (block.length > 0) config.block = block
       if (mask.length > 0) config.mask = mask
@@ -95,11 +97,11 @@ export function toConfig(kind: MiddlewareKind, fields: MiddlewareFields): Config
       return { ok: true, config: { mode: fields.mode } }
     case "js-hook": {
       const path = fields.path.trim()
-      if (!path) return { ok: false, error: "请填写钩子脚本的完整路径" }
+      if (!path) return { ok: false, error: t("请填写钩子脚本的完整路径") }
       const config: Record<string, unknown> = { path }
       if (fields.timeout.trim()) {
         const ms = Number(fields.timeout.trim())
-        if (!Number.isInteger(ms) || ms <= 0) return { ok: false, error: "超时请填正整数毫秒" }
+        if (!Number.isInteger(ms) || ms <= 0) return { ok: false, error: t("超时请填正整数毫秒") }
         config.timeoutMs = ms
       }
       return { ok: true, config }
@@ -138,9 +140,9 @@ export function summary(kind: string, config: unknown): string {
   const source = record(config)
   switch (kind) {
     case "model-map":
-      return `${Object.keys(record(source.mapping)).length} 条改名`
+      return t("{count} 条改名", { count: Object.keys(record(source.mapping)).length })
     case "param-override": {
-      const parts = [`设置 ${Object.keys(record(source.set)).length} 项`, `删除 ${strings(source.delete).length} 项`]
+      const parts = [t("设置 {count} 项", { count: Object.keys(record(source.set)).length }), t("删除 {count} 项", { count: strings(source.delete).length })]
       return parts.join(" · ")
     }
     case "system-prompt": {
@@ -148,13 +150,13 @@ export function summary(kind: string, config: unknown): string {
       return prompt.length > 24 ? `${prompt.slice(0, 24)}…` : prompt
     }
     case "word-guard":
-      return [`拦截 ${strings(source.block).length} 个词`, `遮盖 ${strings(source.mask).length} 个词`].join(" · ")
+      return [t("拦截 {count} 个词", { count: strings(source.block).length }), t("遮盖 {count} 个词", { count: strings(source.mask).length })].join(" · ")
     case "think-tags":
-      return source.mode === "wrap" ? "包进思考标签" : "剥掉思考段"
+      return source.mode === "wrap" ? t("包进思考标签") : t("剥掉思考段")
     case "js-hook":
-      return typeof source.path === "string" ? source.path.split(/[\\/]/).pop() ?? "" : "未设置脚本"
+      return typeof source.path === "string" ? source.path.split(/[\\/]/).pop() ?? "" : t("未设置脚本")
     default:
-      return "未知类型"
+      return t("未知类型")
   }
 }
 

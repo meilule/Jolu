@@ -10,10 +10,11 @@
  */
 
 import type { ClientKeySummaryDto, KeyBudgetDto } from "@/lib/gatewayApi"
+import { i18nKey, intlLocale, t } from "../../i18n/core.ts"
 
 /** 每日上限的展示文案：未设置时写「不限」，而不是 0。 */
 export function limitText(value: number | null | undefined): string {
-  return typeof value === "number" && value > 0 ? value.toLocaleString("zh-CN") : "不限"
+  return typeof value === "number" && value > 0 ? value.toLocaleString(intlLocale()) : t("不限")
 }
 
 /** 今日用量的展示：有限额时带进度感（`12 / 100`），无限额只给数字。 */
@@ -31,16 +32,16 @@ export function isExhausted(row: Pick<ClientKeySummaryDto, "today_requests" | "r
 
 /** 最近使用的相对时间；从未使用给明确文案，不显示 `1970`。 */
 export function lastUsedText(lastUsedMs: number | null | undefined, now: number): string {
-  if (!lastUsedMs) return "从未使用"
+  if (!lastUsedMs) return t("从未使用")
   const diff = Math.max(0, now - lastUsedMs)
   const minute = 60_000
   const hour = 60 * minute
   const day = 24 * hour
-  if (diff < minute) return "刚刚"
-  if (diff < hour) return `${Math.floor(diff / minute)} 分钟前`
-  if (diff < day) return `${Math.floor(diff / hour)} 小时前`
-  if (diff < 30 * day) return `${Math.floor(diff / day)} 天前`
-  return new Date(lastUsedMs).toLocaleDateString("zh-CN")
+  if (diff < minute) return t("刚刚")
+  if (diff < hour) return t("{n} 分钟前", { n: Math.floor(diff / minute) })
+  if (diff < day) return t("{n} 小时前", { n: Math.floor(diff / hour) })
+  if (diff < 30 * day) return t("{n} 天前", { n: Math.floor(diff / day) })
+  return new Date(lastUsedMs).toLocaleDateString(intlLocale())
 }
 
 /**
@@ -54,10 +55,10 @@ export function sharingWithoutKeys(shared: boolean, keyCount: number): boolean {
 }
 
 /** 签发结果页的说明文案：Key 已加密存库，后续随时可在列表里查看或一键复制。 */
-export const KEY_ONCE_NOTICE = "已加密保存在本机；后续若忘记，可在客户端 Key 列表中随时查看或一键复制。"
+export const KEY_ONCE_NOTICE = i18nKey("已加密保存在本机；后续若忘记，可在客户端 Key 列表中随时查看或一键复制。")
 
 /** Token 上限的口径说明：请求前按估算预扣，可能比实际用量更早拒绝。 */
-export const TOKENS_LIMIT_NOTICE = "每日 Token 上限按「输入 + 输出」计，请求前先按估算预扣、结束后按实际用量回冲，临近上限时可能提前拒绝；两项上限都在次日零点重置。"
+export const TOKENS_LIMIT_NOTICE = i18nKey("每日 Token 上限按「输入 + 输出」计，请求前先按估算预扣、结束后按实际用量回冲，临近上限时可能提前拒绝；两项上限都在次日零点重置。")
 
 /* ───── 签发约束：有效期、模型白名单、只读（后端 `issue_client_key` 的可选参数） ───── */
 
@@ -65,11 +66,11 @@ const DAY_MS = 24 * 60 * 60 * 1000
 
 /** 有效期选项：首项永不过期；后端要求到期时间在将来，所以只给正天数。 */
 export const EXPIRY_CHOICES: readonly { days: number | null; label: string }[] = [
-  { days: null, label: "永不过期" },
-  { days: 1, label: "1 天" },
-  { days: 7, label: "7 天" },
-  { days: 30, label: "30 天" },
-  { days: 90, label: "90 天" },
+  { days: null, label: i18nKey("永不过期") },
+  { days: 1, label: i18nKey("1 天", "expiry") },
+  { days: 7, label: i18nKey("7 天", "expiry") },
+  { days: 30, label: i18nKey("30 天", "expiry") },
+  { days: 90, label: i18nKey("90 天", "expiry") },
 ]
 
 /** 有效期 → 到期时间（毫秒）；null = 永不过期。 */
@@ -98,14 +99,14 @@ export function constraintTags(
 ): { text: string; danger: boolean }[] {
   const tags: { text: string; danger: boolean }[] = []
   if (typeof row.expires_ms === "number") {
-    if (isExpired(row, now)) tags.push({ text: "已过期", danger: true })
+    if (isExpired(row, now)) tags.push({ text: t("已过期"), danger: true })
     else {
       const days = Math.floor((row.expires_ms - now) / DAY_MS)
-      tags.push({ text: days < 1 ? "今天过期" : `${days} 天后过期`, danger: false })
+      tags.push({ text: days < 1 ? t("今天过期") : t("{days} 天后过期", { days }), danger: false })
     }
   }
-  if (row.models && row.models.length > 0) tags.push({ text: `限 ${row.models.length} 个模型`, danger: false })
-  if (row.read_only) tags.push({ text: "只读", danger: false })
+  if (row.models && row.models.length > 0) tags.push({ text: t("限 {count} 个模型", { count: row.models.length }), danger: false })
+  if (row.read_only) tags.push({ text: t("只读"), danger: false })
   return tags
 }
 
@@ -116,12 +117,12 @@ export const CONCURRENCY_CHOICES = [0, 1, 2, 3, 5, 10] as const
 export function concurrencyOptions(current: number | null | undefined): { value: number; label: string }[] {
   const values: number[] = [...CONCURRENCY_CHOICES]
   if (typeof current === "number" && current > 0 && !values.includes(current)) values.push(current)
-  return values.sort((a, b) => a - b).map((value) => ({ value, label: value === 0 ? "不限" : `${value} 个` }))
+  return values.sort((a, b) => a - b).map((value) => ({ value, label: value === 0 ? t("不限") : t("{count} 个", { count: value }, "concurrency") }))
 }
 
 /** 按 Key 出账：今日 / 本周 / 本月的 Token 与费用。没有数据（旧版后端）时为空。 */
 export function spendLines(row: Pick<ClientKeySummaryDto, "spend">): { label: string; tokens: string; cost: string }[] {
-  const labels = ["今日", "本周", "本月"]
+  const labels = [t("今日"), t("本周"), t("本月")]
   return (row.spend ?? []).slice(0, 3).map(([tokens, cost], index) => ({
     label: labels[index],
     tokens: compactTokens(tokens),
@@ -138,12 +139,12 @@ function compactTokens(n: number): string {
 
 /** 上限编辑表单：六个数字框（空串 = 不限）+ 账号范围（勾选的连接 id） */
 export const BUDGET_FIELDS: readonly { key: keyof KeyBudgetDto; label: string; money: boolean }[] = [
-  { key: "tokens_per_day", label: "每日 Token", money: false },
-  { key: "tokens_per_week", label: "每周 Token", money: false },
-  { key: "tokens_per_month", label: "每月 Token", money: false },
-  { key: "cost_per_day", label: "每日费用（$）", money: true },
-  { key: "cost_per_week", label: "每周费用（$）", money: true },
-  { key: "cost_per_month", label: "每月费用（$）", money: true },
+  { key: "tokens_per_day", label: i18nKey("每日 Token"), money: false },
+  { key: "tokens_per_week", label: i18nKey("每周 Token"), money: false },
+  { key: "tokens_per_month", label: i18nKey("每月 Token"), money: false },
+  { key: "cost_per_day", label: i18nKey("每日费用（$）"), money: true },
+  { key: "cost_per_week", label: i18nKey("每周费用（$）"), money: true },
+  { key: "cost_per_month", label: i18nKey("每月费用（$）"), money: true },
 ]
 
 export type BudgetForm = Record<keyof KeyBudgetDto, string>
@@ -164,8 +165,9 @@ export function budgetFromForm(form: BudgetForm): { budget: KeyBudgetDto; error?
     const text = form[field.key].trim()
     if (!text) { budget[field.key] = null; continue }
     const value = Number(text)
-    if (!Number.isFinite(value) || value <= 0) return { error: `${field.label}只能留空或填正数` }
-    if (!field.money && !Number.isInteger(value)) return { error: `${field.label}只能填整数` }
+    const label = t(field.label)
+    if (!Number.isFinite(value) || value <= 0) return { error: t("{label}只能留空或填正数", { label }) }
+    if (!field.money && !Number.isInteger(value)) return { error: t("{label}只能填整数", { label }) }
     budget[field.key] = value
   }
   return { budget }
@@ -176,9 +178,12 @@ export function budgetTags(row: Pick<ClientKeySummaryDto, "budget" | "accounts">
   const tags: string[] = []
   for (const field of BUDGET_FIELDS) {
     const value = row.budget?.[field.key]
-    if (typeof value === "number") tags.push(field.money ? `${field.label.replace("（$）", "")} $${value}` : `${field.label} ${compactTokens(value)}`)
+    if (typeof value === "number") {
+      const label = t(field.label)
+      tags.push(field.money ? `${label.replace(/(?:（\$）|\s*\(\$\))$/, "")} $${value}` : `${label} ${compactTokens(value)}`)
+    }
   }
-  if (row.accounts && row.accounts.length > 0) tags.push(`限 ${row.accounts.length} 个账号`)
+  if (row.accounts && row.accounts.length > 0) tags.push(t("限 {count} 个账号", { count: row.accounts.length }))
   return tags
 }
 

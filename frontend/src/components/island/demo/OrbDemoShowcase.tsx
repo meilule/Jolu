@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react"
+import { useI18n } from "@/i18n"
 import { cn } from "@/lib/utils"
 import type { IslandLinkageDto } from "@/lib/api"
 import type { BotExpr } from "@/lib/botExpression"
@@ -28,6 +29,7 @@ export function OrbDemoShowcase({
   spotlightTick?: number
   onHint?: (text: string) => void
 }) {
+  const { t } = useI18n()
   const orbEnabled = Boolean(linkage.bot_orb_enabled)
   const soundEnabled = orbEnabled && Boolean(linkage.bot_orb_sound) && !calmMode
   const touchEnabled = orbEnabled && Boolean(linkage.bot_orb_touch_play)
@@ -77,7 +79,7 @@ export function OrbDemoShowcase({
     event.stopPropagation()
     if (!orbEnabled) return
     if (!touchEnabled) {
-      onHint?.("触摸彩蛋已关闭 · 仅拖拽与 360° 轮盘")
+      onHint?.(t("触摸彩蛋已关闭 · 仅拖拽与 360° 轮盘"))
       return
     }
     setFlipCount((c) => c + 1)
@@ -86,7 +88,7 @@ export function OrbDemoShowcase({
       setSoundPulseSeq((s) => s + 1)
       playOrbChimeSound(false)
     }
-    onHint?.("触摸彩蛋 · 摸头杀 / 360° 翻滚 ✨")
+    onHint?.(t("触摸彩蛋 · 摸头杀 / 360° 翻滚 ✨"))
     window.clearTimeout(burstTimer.current)
     burstTimer.current = window.setTimeout(() => setHappyBurst(false), 1500)
   }
@@ -129,10 +131,10 @@ export function OrbDemoShowcase({
         )}
         <div className="flex flex-col leading-tight">
           <span className={cn("font-semibold", compact ? "text-[11px]" : "text-xs")}>
-            {orbEnabled ? "Bot 外出中" : "独立圆球已关闭"}
+            {orbEnabled ? t("Bot 外出中") : t("独立圆球已关闭")}
           </span>
           <span className="text-[10px] opacity-65">
-            {orbEnabled ? "拖回 60px 自动磁吸" : "Bot 常驻主胶囊内"}
+            {orbEnabled ? t("拖回 60px 自动磁吸") : t("Bot 常驻主胶囊内")}
           </span>
         </div>
       </m.div>
@@ -270,10 +272,10 @@ export function OrbDemoShowcase({
                 />
                 <span className="whitespace-nowrap">
                   {peekingAtEdge
-                    ? "贴边 / 全屏自动半隐"
+                    ? t("贴边 / 全屏自动半隐")
                     : touchEnabled
-                      ? "点圆球试翻滚 · 长按 360° 轮盘"
-                      : "长按呼出 360° 轮盘"}
+                      ? t("点圆球试翻滚 · 长按 360° 轮盘")
+                      : t("长按呼出 360° 轮盘")}
                 </span>
               </div>
             )}

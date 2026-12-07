@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react"
 import { Server } from "lucide-react"
+import { useI18n } from "@/i18n"
 import { isTauri } from "@/lib/api"
 import { settingsApi } from "@/lib/settingsApi"
 import { cn } from "@/lib/utils"
@@ -16,6 +17,7 @@ import { ActionButton, Notice, SelectButton, SettingsGroup, SettingsRow } from "
 const TONE = { ok: "text-jn-primary", warn: "text-jn-warning", muted: "text-jn-text-3" } as const
 
 export function WslWiringSection() {
+  const { t } = useI18n()
   const toast = useToast()
   const [distros, setDistros] = useState<string[] | null>(null)
   const [probeError, setProbeError] = useState<string | null>(null)
@@ -29,13 +31,13 @@ export function WslWiringSection() {
     let alive = true
     void settingsApi.wslProbeAgents().then((probe) => {
       if (!alive) return
-      if (!probe.available) { setProbeError(probe.reason ?? "WSL 不可用"); setDistros([]); return }
+      if (!probe.available) { setProbeError(probe.reason ?? t("WSL 不可用")); setDistros([]); return }
       // docker-desktop 一类不是给人用的发行版，仍列出来由用户选
       setDistros(probe.distros)
       setDistro(probe.default_distro ?? probe.distros[0] ?? "")
     }).catch((e) => { if (alive) { setProbeError(String(e)); setDistros([]) } })
     return () => { alive = false }
-  }, [])
+  }, [t])
 
   const load = async (name: string) => {
     if (!name) return
@@ -59,11 +61,11 @@ export function WslWiringSection() {
 
   const summary = state ? netSummary(state) : null
   return (
-    <SettingsGroup icon={Server} title="WSL 里的工具（待确认）" desc="把 WSL 发行版里的 Claude Code、Codex、OpenCode 接到模型路由；写的是发行版里的配置文件，断开时按快照还原">
+    <SettingsGroup icon={Server} title={t("WSL 里的工具（待确认）")} desc={t("把 WSL 发行版里的 Claude Code、Codex、OpenCode 接到模型路由；写的是发行版里的配置文件，断开时按快照还原")}>
       {probeError && <div className="border-t border-jn-line py-3"><Notice tone="danger">{probeError}</Notice></div>}
       {distros && distros.length > 0 && (
-        <SettingsRow title="发行版" desc={summary ? <span className={TONE[summary.tone]}>{summary.text}</span> : loading ? "正在读取发行版的网络情况…" : undefined}
-          control={<SelectButton label="发行版" value={distro} options={distros.map((d) => ({ value: d, label: d }))} onChange={setDistro} disabled={!isTauri || busy !== null} />} />
+        <SettingsRow title={t("发行版")} desc={summary ? <span className={TONE[summary.tone]}>{summary.text}</span> : loading ? t("正在读取发行版的网络情况…") : undefined}
+          control={<SelectButton label={t("发行版")} value={distro} options={distros.map((d) => ({ value: d, label: d }))} onChange={setDistro} disabled={!isTauri || busy !== null} />} />
       )}
       {state && state.agents.map((agent) => {
         const row = state.rows.find((r) => r.agent === agent)
@@ -72,8 +74,8 @@ export function WslWiringSection() {
           <SettingsRow key={agent} title={WSL_AGENT_LABELS[agent] ?? agent}
             desc={<span className={cn(TONE[status.tone])}>{status.text}{row ? ` · ${row.base}` : ""}</span>}
             control={status.wired
-              ? <ActionButton busy={busy === agent} disabled={busy !== null} onClick={() => void act(agent, false)}>断开并还原</ActionButton>
-              : <ActionButton tone="accent" busy={busy === agent} disabled={busy !== null || !summary?.canWire} onClick={() => void act(agent, true)}>接入</ActionButton>} />
+              ? <ActionButton busy={busy === agent} disabled={busy !== null} onClick={() => void act(agent, false)}>{t("断开并还原")}</ActionButton>
+              : <ActionButton tone="accent" busy={busy === agent} disabled={busy !== null || !summary?.canWire} onClick={() => void act(agent, true)}>{t("接入")}</ActionButton>} />
         )
       })}
     </SettingsGroup>

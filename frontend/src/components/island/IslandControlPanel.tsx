@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react"
+import { i18nKey, useI18n } from "@/i18n"
 import { api, isTauri, type AppSettings, type DockEdgeDto, type IslandStyle } from "@/lib/api"
 import { cloneActions, islandCount, islandProfile } from "@/lib/islandProfile"
 import { useSettings } from "@/hooks/useSettings"
@@ -6,11 +7,11 @@ import { cn } from "@/lib/utils"
 import { Icon, type IconName } from "@/icons"
 
 const DOCK_POSITIONS: { id: DockEdgeDto | "free"; label: string; icon: IconName }[] = [
-  { id: "free", label: "悬浮", icon: "appWindow" },
-  { id: "top", label: "顶", icon: "panelTop" },
-  { id: "bottom", label: "底", icon: "panelBottom" },
-  { id: "left", label: "左", icon: "panelLeft" },
-  { id: "right", label: "右", icon: "panelRight" },
+  { id: "free", label: i18nKey("悬浮"), icon: "appWindow" },
+  { id: "top", label: i18nKey("顶"), icon: "panelTop" },
+  { id: "bottom", label: i18nKey("底"), icon: "panelBottom" },
+  { id: "left", label: i18nKey("左"), icon: "panelLeft" },
+  { id: "right", label: i18nKey("右"), icon: "panelRight" },
 ]
 
 const SHRINK_SCALES = [75, 100, 125] as const
@@ -39,6 +40,7 @@ export function IslandControlPanel({
   orbDetached?: boolean
   onToggleOrb?: () => void
 }) {
+  const { t } = useI18n()
   const cfg = useSettings()
   const [busy, setBusy] = useState(false)
   const [confirmDestroy, setConfirmDestroy] = useState(false)
@@ -55,7 +57,7 @@ export function IslandControlPanel({
   const { canCreate, canDestroy } = cloneActions(total)
   const currentPos: DockEdgeDto | "free" = profile.dock.edge ?? "free"
   const cloneIndex = cloneId ? settings.island_clones.findIndex((c) => c.id === cloneId) : -1
-  const islandTitle = cloneId ? `分身 ${cloneIndex >= 0 ? cloneIndex + 1 : ""}`.trim() : "本体"
+  const islandTitle = cloneId ? t("分身 {index}", { index: cloneIndex >= 0 ? cloneIndex + 1 : "" }).trim() : t("本体")
 
   const run = async (fn: () => Promise<unknown>, okMsg?: string) => {
     if (busy) return
@@ -82,13 +84,13 @@ export function IslandControlPanel({
       <div className="cap-ctrl-head">
         <button type="button" onClick={onBack} className="cap-ctrl-back">
           <Icon name="arrowLeft" size="xs" />
-          <span>返回看板</span>
+          <span>{t("返回看板")}</span>
         </button>
         <span className="min-w-0 flex-1 truncate text-xs font-semibold text-[var(--pn-capsule-text)]">
-          {islandTitle} · 窗口控制
+          {t("{title} · 窗口控制", { title: islandTitle })}
         </span>
         <span className="tnum font-mono text-[10.5px] font-semibold text-[var(--pn-capsule-green)]">
-          {total}/8 岛
+          {t("{total}/8 岛", { total })}
         </span>
       </div>
 
@@ -96,42 +98,43 @@ export function IslandControlPanel({
       <div className="grid grid-cols-4 gap-1.5">
         <ControlTile
           icon="pin"
-          label={settings.always_on_top ? "已置顶" : "未置顶"}
+          label={settings.always_on_top ? t("已置顶") : t("未置顶")}
           active={settings.always_on_top}
           disabled={busy}
-          onClick={() => void run(() => cfg.setTopmost(!settings.always_on_top), settings.always_on_top ? "已取消置顶" : "已置顶")}
+          onClick={() => void run(() => cfg.setTopmost(!settings.always_on_top), settings.always_on_top ? t("已取消置顶") : t("已置顶"))}
         />
         <ControlTile
           icon="bellOff"
-          label={settings.dnd ? "免打扰开" : "免打扰"}
+          label={settings.dnd ? t("免打扰开") : t("免打扰")}
           active={settings.dnd}
           disabled={busy}
-          onClick={() => void run(() => cfg.setDnd(!settings.dnd), settings.dnd ? "已关闭免打扰" : "已开启免打扰")}
+          onClick={() => void run(() => cfg.setDnd(!settings.dnd), settings.dnd ? t("已关闭免打扰") : t("已开启免打扰"))}
         />
         <ControlTile
           icon="panelOpen"
-          label="主面板"
+          label={t("主面板")}
           disabled={busy}
           onClick={() => {
             if (isTauri) {
               void run(() => api.openMainSection("island")).then(() => onCollapse?.())
             } else {
-              onFeedback?.("预览：打开主面板")
+              onFeedback?.(t("预览：打开主面板"))
             }
           }}
         />
         <ControlTile
           icon="eyeOff"
-          label={total > 1 ? "隐藏全部" : "隐藏岛"}
+          label={total > 1 ? t("隐藏全部") : t("隐藏岛")}
           disabled={busy || !isTauri}
           onClick={() => void run(() => cfg.setIslandVisible(false))}
         />
       </div>
 
       {/* 一行 5 位停靠条（消灭二级子菜单） */}
-      <div className="cap-ctrl-pos" role="radiogroup" aria-label="停靠位置">
+      <div className="cap-ctrl-pos" role="radiogroup" aria-label={t("停靠位置")}>
         {DOCK_POSITIONS.map((pos) => {
           const active = currentPos === pos.id
+          const posLabel = t(pos.label)
           return (
             <button
               key={pos.id}
@@ -143,13 +146,13 @@ export function IslandControlPanel({
                 if (isTauri) {
                   void run(() => api.islandPosition(pos.id === "free" ? null : pos.id, cloneId))
                 } else {
-                  onFeedback?.(`预览：切换至${pos.label}`)
+                  onFeedback?.(t("预览：切换至{pos}", { pos: posLabel }))
                 }
               }}
               className={cn("cap-ctrl-pos-btn", active && "cap-ctrl-pos-btn-on")}
             >
               <Icon name={pos.icon} size="xs" />
-              <span>{pos.label}</span>
+              <span>{posLabel}</span>
             </button>
           )
         })}
@@ -158,7 +161,7 @@ export function IslandControlPanel({
       {/* 经典样式专属：停靠条尺寸快调 */}
       {style === "classic" && (
         <div className="cap-ctrl-shrink">
-          <span className="text-[11px] font-medium text-[var(--pn-capsule-text-2)]">停靠条尺寸</span>
+          <span className="text-[11px] font-medium text-[var(--pn-capsule-text-2)]">{t("停靠条尺寸")}</span>
           <div className="cap-ctrl-seg">
             {SHRINK_SCALES.map((pct) => {
               const active = settings.island_shrink_scale === pct
@@ -180,11 +183,11 @@ export function IslandControlPanel({
 
       {/* 样式快切 + 开启分身 + 灵动岛设置 */}
       <div className="flex items-center gap-1.5">
-        <div className="cap-ctrl-seg" role="radiogroup" aria-label="灵动岛样式">
+        <div className="cap-ctrl-seg" role="radiogroup" aria-label={t("灵动岛样式")}>
           {(
             [
-              ["classic", "经典"],
-              ["capsule", "胶囊"],
+              ["classic", t("经典")],
+              ["capsule", t("胶囊")],
             ] as const
           ).map(([id, label]) => {
             const active = style === id
@@ -197,7 +200,7 @@ export function IslandControlPanel({
                 disabled={busy}
                 onClick={() => {
                   if (active) return
-                  void run(() => cfg.setIslandStyle(id), id === "capsule" ? "已切至胶囊样式" : "已切至经典样式")
+                  void run(() => cfg.setIslandStyle(id), id === "capsule" ? t("已切至胶囊样式") : t("已切至经典样式"))
                 }}
                 className={cn("cap-ctrl-seg-btn", active && "cap-ctrl-seg-btn-on")}
               >
@@ -210,11 +213,11 @@ export function IslandControlPanel({
         <button
           type="button"
           disabled={busy || !canCreate || !isTauri}
-          onClick={() => void run(() => api.islandAction("clone_create", cloneId), "已开启新分身")}
+          onClick={() => void run(() => api.islandAction("clone_create", cloneId), t("已开启新分身"))}
           className="cap-ctrl-action flex-1"
         >
           <Icon name="copyPlus" size="xs" className="text-[var(--pn-capsule-green)]" />
-          <span>开启分身</span>
+          <span>{t("开启分身")}</span>
         </button>
 
         <button
@@ -224,13 +227,13 @@ export function IslandControlPanel({
             if (isTauri) {
               void run(() => api.openMainSection("island")).then(() => onCollapse?.())
             } else {
-              onFeedback?.("预览：打开灵动岛设置")
+              onFeedback?.(t("预览：打开灵动岛设置"))
             }
           }}
           className="cap-ctrl-action text-[var(--pn-capsule-green)]"
         >
           <Icon name="sliders" size="xs" />
-          <span>设置</span>
+          <span>{t("设置")}</span>
         </button>
       </div>
 
@@ -247,7 +250,7 @@ export function IslandControlPanel({
             className="cap-ctrl-action flex-1 text-[var(--pn-capsule-green)]"
           >
             <Icon name={orbDetached ? "dock" : "bot"} size="xs" />
-            <span>{orbDetached ? "召回独立圆球" : "放出独立 Bot 圆球"}</span>
+            <span>{orbDetached ? t("召回独立圆球") : t("放出独立 Bot 圆球")}</span>
           </button>
         </div>
       )}
@@ -259,11 +262,11 @@ export function IslandControlPanel({
             <button
               type="button"
               disabled={busy || !isTauri}
-              onClick={() => void run(() => api.islandAction("clone_promote", cloneId), "已设为主关注")}
+              onClick={() => void run(() => api.islandAction("clone_promote", cloneId), t("已设为主关注"))}
               className="cap-ctrl-action flex-1 text-[var(--pn-capsule-green)]"
             >
               <Icon name="crown" size="xs" />
-              <span>以此分身为主</span>
+              <span>{t("以此分身为主")}</span>
             </button>
           )}
           {canDestroy && (
@@ -281,7 +284,7 @@ export function IslandControlPanel({
               className={cn("cap-ctrl-action cap-ctrl-danger", !cloneId && "flex-1")}
             >
               <Icon name="delete" size="xs" />
-              <span>{confirmDestroy ? "再点确认销毁" : cloneId ? "销毁此分身" : "销毁此岛"}</span>
+              <span>{confirmDestroy ? t("再点确认销毁") : cloneId ? t("销毁此分身") : t("销毁此岛")}</span>
             </button>
           )}
         </div>

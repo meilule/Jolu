@@ -6,6 +6,8 @@
  * 按 Jolu.pen 画板确认后移入主界面。
  */
 
+import { i18nKey, intlLocale, t } from "../../i18n/core.ts"
+
 /** 模型目录条目（结构与 `CatalogModelDto` 一致；只依赖字段形状，测试不必引入 Tauri 桥接）。 */
 export interface CatalogEntry {
   id: string
@@ -76,12 +78,12 @@ export function setMemberWeight(members: RoutingMember[], member: RoutingMember,
  * 成员都没有额度数据时退回顺序；额度用满的成员排到最后（不剔除）。
  */
 export const ROUTING_STRATEGIES: readonly { value: string; text: string }[] = [
-  { value: "order", text: "顺序（失败换下一个）" },
-  { value: "rotate", text: "轮转（逐请求换）" },
-  { value: "usage", text: "用量最少优先" },
-  { value: "smart", text: "智能（重置最近的先用）" },
-  { value: "pace", text: "配速（余量最足的先用）" },
-  { value: "intent", text: "按意图（小模型分强 / 轻档）" },
+  { value: "order", text: i18nKey("顺序（失败换下一个）") },
+  { value: "rotate", text: i18nKey("轮转（逐请求换）") },
+  { value: "usage", text: i18nKey("用量最少优先") },
+  { value: "smart", text: i18nKey("智能（重置最近的先用）") },
+  { value: "pace", text: i18nKey("配速（余量最足的先用）") },
+  { value: "intent", text: i18nKey("按意图（小模型分强 / 轻档）") },
 ]
 
 /** 判定超时范围（毫秒），与后端 `intent::MIN_TIMEOUT_MS` / `MAX_TIMEOUT_MS` 一致 */
@@ -103,17 +105,17 @@ export function setMemberTier(members: RoutingMember[], member: RoutingMember, l
  */
 export function intentError(members: RoutingMember[], classifier: string, timeout: string): string | null {
   const id = classifier.trim()
-  if (!id) return "选一个判意图用的模型。"
-  if (id.startsWith("group/")) return "判意图用的模型不能是路由分组。"
+  if (!id) return t("选一个判意图用的模型。")
+  if (id.startsWith("group/")) return t("判意图用的模型不能是路由分组。")
   const slash = id.indexOf("/")
-  if (slash <= 0 || slash === id.length - 1) return "判意图用的模型要写成「来源/模型」。"
+  if (slash <= 0 || slash === id.length - 1) return t("判意图用的模型要写成「来源/模型」。")
   if (timeout.trim()) {
     const ms = Number(timeout.trim())
     if (!Number.isInteger(ms) || ms < INTENT_TIMEOUT_RANGE.min || ms > INTENT_TIMEOUT_RANGE.max) {
-      return `判定超时要在 ${INTENT_TIMEOUT_RANGE.min}–${INTENT_TIMEOUT_RANGE.max} 毫秒之间。`
+      return t("判定超时要在 {min}–{max} 毫秒之间。", { min: INTENT_TIMEOUT_RANGE.min, max: INTENT_TIMEOUT_RANGE.max })
     }
   }
-  if (!members.some(isLightMember) || members.every(isLightMember)) return "强档和轻档都至少要有一个成员。"
+  if (!members.some(isLightMember) || members.every(isLightMember)) return t("强档和轻档都至少要有一个成员。")
   return null
 }
 
@@ -129,19 +131,20 @@ export function intentConfig(classifier: string, timeout: string): IntentConfig 
  */
 export function strategyOrderNote(strategy: string): string {
   switch (strategy) {
-    case "order": return "按列表顺序用，前一个失败或用满才换下一个；前面的恢复后，会话会回到它。"
-    case "rotate": return "每个请求换下一个成员，列表顺序只决定起点。"
-    case "usage": return "用量最少的先用；列表顺序只在用量相同时决定先后。"
-    case "smart": return "额度最快重置的先用；列表顺序只在重置时间相同时决定先后。还没有额度数据的成员（如刚加的账号）排在最后。"
-    case "pace": return "本周期余量最足的先用；列表顺序只在余量相同时决定先后。还没有额度数据的成员排在最后。"
-    case "intent": return "每个新提问先让判定模型分强档或轻档，按列表顺序用该档成员，另一档留作兜底；工具调用的中间步骤沿用上次判定，判不出时走强档。每个新提问会多一次判定调用，用量记在路由流水里。"
+    case "order": return t("按列表顺序用，前一个失败或用满才换下一个；前面的恢复后，会话会回到它。")
+    case "rotate": return t("每个请求换下一个成员，列表顺序只决定起点。")
+    case "usage": return t("用量最少的先用；列表顺序只在用量相同时决定先后。")
+    case "smart": return t("额度最快重置的先用；列表顺序只在重置时间相同时决定先后。还没有额度数据的成员（如刚加的账号）排在最后。")
+    case "pace": return t("本周期余量最足的先用；列表顺序只在余量相同时决定先后。还没有额度数据的成员排在最后。")
+    case "intent": return t("每个新提问先让判定模型分强档或轻档，按列表顺序用该档成员，另一档留作兜底；工具调用的中间步骤沿用上次判定，判不出时走强档。每个新提问会多一次判定调用，用量记在路由流水里。")
     default: return ""
   }
 }
 
 /** 策略显示文案；未知值原样返回，不悄悄替换成默认策略。 */
 export function strategyText(strategy: string): string {
-  return ROUTING_STRATEGIES.find((item) => item.value === strategy)?.text ?? strategy
+  const found = ROUTING_STRATEGIES.find((item) => item.value === strategy)
+  return found ? t(found.text) : strategy
 }
 
 /** 成员的模型 id：`来源slug/模型`。 */
@@ -161,10 +164,10 @@ export function hasRoutingMember(members: RoutingMember[], member: RoutingMember
 
 /** 暂停时长选项（分钟）：到期自动恢复，与后端 `GroupMember::is_paused` 一致。 */
 export const PAUSE_CHOICES: readonly { minutes: number; text: string }[] = [
-  { minutes: 30, text: "30 分钟" },
-  { minutes: 60, text: "1 小时" },
-  { minutes: 240, text: "4 小时" },
-  { minutes: 1440, text: "24 小时" },
+  { minutes: 30, text: i18nKey("30 分钟") },
+  { minutes: 60, text: i18nKey("1 小时") },
+  { minutes: 240, text: i18nKey("4 小时") },
+  { minutes: 1440, text: i18nKey("24 小时") },
 ]
 
 /** 同一成员：来源相同、基础模型相同（固定档位不影响身份——目录里只有基础模型） */
@@ -186,7 +189,7 @@ export function isMemberPaused(member: RoutingMember, now: number): boolean {
 export function pausedText(member: RoutingMember, now: number): string {
   if (!isMemberPaused(member, now)) return ""
   const until = new Date(member.paused_until_ms as number)
-  return `暂停至 ${until.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}`
+  return t("暂停至 {time}", { time: until.toLocaleTimeString(intlLocale(), { hour: "2-digit", minute: "2-digit" }) })
 }
 
 /** 勾选 / 取消勾选一个成员：已存在则移除，否则追加到末尾。 */
@@ -205,8 +208,8 @@ export function offCatalogMembers(members: RoutingMember[], models: CatalogEntry
 /** 分组 id 校验：小写字母数字连字符、不以连字符开头；返回错误文案，合法或未填时为 null（未填由按钮禁用负责）。 */
 export function routingSlugError(slug: string): string | null {
   if (!slug) return null
-  if (!/^[a-z0-9-]+$/.test(slug)) return "只能使用小写字母、数字和连字符。"
-  if (slug.startsWith("-")) return "不能以连字符开头。"
+  if (!/^[a-z0-9-]+$/.test(slug)) return t("只能使用小写字母、数字和连字符。")
+  if (slug.startsWith("-")) return t("不能以连字符开头。")
   return null
 }
 
@@ -218,9 +221,9 @@ export const SIMPLE_GROUP_MODES: readonly {
   title: string
   description: string
 }[] = [
-  { key: "order", title: "按顺序兜底", description: "一直用排第 1 的模型，没额度或限流自动换下一个" },
-  { key: "pace", title: "余量多先用", description: "自动挑剩余额度多、或快到期重置的模型先用" },
-  { key: "intent", title: "按难易自动省钱", description: "简单问题走轻量模型，复杂编程走主力强模型" },
+  { key: "order", title: i18nKey("按顺序兜底"), description: i18nKey("一直用排第 1 的模型，没额度或限流自动换下一个") },
+  { key: "pace", title: i18nKey("余量多先用"), description: i18nKey("自动挑剩余额度多、或快到期重置的模型先用") },
+  { key: "intent", title: i18nKey("按难易自动省钱"), description: i18nKey("简单问题走轻量模型，复杂编程走主力强模型") },
 ]
 
 export function toSimpleGroupMode(strategy: string): SimpleGroupMode {
@@ -231,10 +234,10 @@ export function toSimpleGroupMode(strategy: string): SimpleGroupMode {
 
 export function simpleModeLabel(strategy: string): string {
   const mode = toSimpleGroupMode(strategy)
-  if (mode === "intent") return "按难易省钱"
-  if (mode === "pace") return "余量多先用"
-  if (strategy === "rotate") return "轮流分摊"
-  return "按顺序兜底"
+  if (mode === "intent") return t("按难易省钱")
+  if (mode === "pace") return t("余量多先用")
+  if (strategy === "rotate") return t("轮流分摊")
+  return t("按顺序兜底")
 }
 
 /** 根据用户填写的组合名称自动生成合法的调用 slug（纯中文名兜底为 combo-N） */

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useI18n } from "@/i18n"
 import { animate, SPRING, useMotionValue } from "@/motion"
 import { FollowingBar, SignalRing } from "@/components/island/IslandLinkageBits"
 import { CapsuleIsland } from "@/components/island/CapsuleIsland"
@@ -13,6 +14,7 @@ import { useIslandWindowShell } from "@/hooks/useIslandWindowShell"
 import { api, isTauri, listenEvent, type IslandHitRectDto } from "@/lib/api"
 import { playOrbPopSound, playOrbRecallSound } from "@/lib/botOrbAudio"
 import { evaluatePullOut } from "@/lib/botOrbPhysics"
+import { useBotOrbConfig } from "@/hooks/useBotOrbConfig"
 import { EVENTS } from "@/lib/events"
 import { createIslandConnectionControl } from "@/lib/islandConnectionActions"
 import type { BotExpr, BotProp, BotShot } from "@/lib/botExpression"
@@ -28,6 +30,7 @@ import { LiveCountsContext } from "@/lib/liveCounts"
 const PEEK_DELAY_MS = 400
 
 export function CapsuleWindow() {
+  const { t } = useI18n()
   const menuBusy = useRef(false)
   const stageRef = useRef<HTMLDivElement>(null)
   const capsuleHoverRef = useRef(false)
@@ -131,6 +134,9 @@ export function CapsuleWindow() {
 
   const orbEnabled = Boolean(linkage.bot_orb_enabled)
   const orbMuted = Boolean(settings.dnd) || !linkage.bot_orb_sound
+  const { config: orbConfig } = useBotOrbConfig()
+  const pullThresholdRef = useRef(orbConfig.pullThresholdPx)
+  pullThresholdRef.current = orbConfig.pullThresholdPx
 
   const detachBotOrb = useCallback((screenX?: number, screenY?: number) => {
     if (!orbEnabled) return
@@ -146,7 +152,7 @@ export function CapsuleWindow() {
     }
     if (!isTauri) {
       setOrbDetached(true)
-      showQuickFeedback("预览：已拔出独立 Bot 圆球（可点顶栏「独立圆球」页签完整体验）")
+      showQuickFeedback(t("预览：已拔出独立 Bot 圆球（可点顶栏「独立圆球」页签完整体验）"))
       return
     }
     void api
@@ -156,15 +162,15 @@ export function CapsuleWindow() {
         setOrbDetached(isMine)
         setOrbApproaching(isMine && Boolean(st.approaching))
       })
-      .catch((err) => showQuickFeedback(`放出圆球失败：${String(err)}`))
-  }, [orbEnabled, orbMuted, cloneId, showQuickFeedback, reportHitRegion, pullX, pullY, pullScale])
+      .catch((err) => showQuickFeedback(t("放出圆球失败：{err}", { err: String(err) })))
+  }, [orbEnabled, orbMuted, cloneId, showQuickFeedback, reportHitRegion, pullX, pullY, pullScale, t])
 
   const recallBotOrb = useCallback(() => {
     playOrbRecallSound(orbMuted)
     setOrbApproaching(false)
     if (!isTauri) {
       setOrbDetached(false)
-      showQuickFeedback("预览：已召回小 Bot 回巢")
+      showQuickFeedback(t("预览：已召回小 Bot 回巢"))
       return
     }
     void api
@@ -173,8 +179,8 @@ export function CapsuleWindow() {
         setOrbDetached(false)
         setOrbApproaching(false)
       })
-      .catch((err) => showQuickFeedback(`召回失败：${String(err)}`))
-  }, [orbMuted, showQuickFeedback])
+      .catch((err) => showQuickFeedback(t("召回失败：{err}", { err: String(err) })))
+  }, [orbMuted, showQuickFeedback, t])
 
   // 通知后端展开态变化
   useEffect(() => {
@@ -214,14 +220,14 @@ export function CapsuleWindow() {
   const handleTheaterAction = useCallback((action: TheaterAction) => {
     theater.dismissCue()
     if (!isTauri) {
-      if (action.kind !== "none") showQuickFeedback(`预览：触发「${action.kind}」跳转`)
+      if (action.kind !== "none") showQuickFeedback(t("预览：触发「{kind}」跳转", { kind: action.kind }))
       return
     }
     if (action.kind === "checkin") void api.openMainSection("checkin").catch(() => {})
     else if (action.kind === "usage") void api.openMainUsage(data.platform, data.usageConnectionId ?? null).catch(() => {})
     else if (action.kind === "gateway") void api.openMainSection("gateway").catch(() => {})
     else if (action.kind === "session") void api.openMainSession(action.platform, action.sessionId).catch(() => {})
-  }, [theater, data.platform, data.usageConnectionId, showQuickFeedback])
+  }, [theater, data.platform, data.usageConnectionId, showQuickFeedback, t])
 
   // ---------- I-24 按住 Bot 拉丝拖出独立圆球（取消主胶囊长按横条，避免妨碍拖出） ----------
   const onBotFacePointerDown = useCallback((event: React.PointerEvent) => {
@@ -265,7 +271,7 @@ export function CapsuleWindow() {
       }
       if (!pullingOut) return
 
-      const evalRes = evaluatePullOut(dx, dy)
+      const evalRes = evaluatePullOut(dx, dy, pullThresholdRef.current)
       if (evalRes.phase === "snapped") {
         snappedOut = true
         suppressPokeClickRef.current = true
@@ -482,7 +488,7 @@ export function CapsuleWindow() {
                   onOpenUsage={() => {
                     theater.dismissRecapToday()
                     if (isTauri) void api.openMainUsage(null, null).catch(() => {})
-                    else showQuickFeedback("预览：打开今日用量")
+                    else showQuickFeedback(t("预览：打开今日用量"))
                   }}
                   onDismiss={theater.dismissRecapToday}
                   onClearAchievements={theater.resetAchievements}
@@ -528,21 +534,21 @@ export function CapsuleWindow() {
               className={`rounded border px-2 py-0.5 ${previewBubble ? "border-jn-primary text-jn-primary-ink" : "border-jn-line text-jn-text-2"}`}
               onClick={() => setPreviewBubble((v) => !v)}
             >
-              液体气泡：{previewBubble ? "开" : "关"}
+              {previewBubble ? t("液体气泡：开") : t("液体气泡：关")}
             </button>
             <button
               type="button"
               className={`rounded border px-2 py-0.5 ${theater.recapOpen ? "border-jn-primary text-jn-primary-ink" : "border-jn-line text-jn-text-2"}`}
               onClick={() => theater.setRecapOpen((v) => !v)}
             >
-              今日回顾：{theater.recapOpen ? "开" : "关"}
+              {theater.recapOpen ? t("今日回顾：开") : t("今日回顾：关")}
             </button>
             <button
               type="button"
               className="rounded border border-jn-line px-2 py-0.5 text-jn-text-2"
               onClick={() => setPreviewLightBg((v) => !v)}
             >
-              桌面壁纸：{previewLightBg ? "浅色" : "深色"}
+              {previewLightBg ? t("桌面壁纸：浅色") : t("桌面壁纸：深色")}
             </button>
           </div>
 

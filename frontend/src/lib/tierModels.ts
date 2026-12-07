@@ -5,17 +5,29 @@
  * effort 表与后端 `gateway::wiring_store::tier_efforts` 一致（按 Claude Code 实际对各模型
  * 发送的范围）；后端保存前还会再校验一次，这里只用来决定界面上给哪些选项。
  */
+import { i18nKey, t } from "../i18n/core.ts"
 import type { TierModels } from "./gatewayApi"
 
 export const TIERS = ["opus", "sonnet", "haiku", "fable"] as const
 export type Tier = (typeof TIERS)[number]
 
-export const TIER_LABELS: Record<Tier, string> = { opus: "Opus 档", sonnet: "Sonnet 档", haiku: "Haiku 档", fable: "Fable 档" }
+export const TIER_LABELS: Record<Tier, string> = {
+  opus: i18nKey("Opus 档"),
+  sonnet: i18nKey("Sonnet 档"),
+  haiku: i18nKey("Haiku 档"),
+  fable: i18nKey("Fable 档"),
+}
 
 export const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const
 const EFFORT_WORDS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 
-export const EFFORT_LABELS: Record<string, string> = { low: "低", medium: "中", high: "高", xhigh: "很高", max: "最高" }
+export const EFFORT_LABELS: Record<string, string> = {
+  low: i18nKey("低"),
+  medium: i18nKey("中"),
+  high: i18nKey("高"),
+  xhigh: i18nKey("很高"),
+  max: i18nKey("最高"),
+}
 
 /** `来源/模型[1m]:effort` → 模型与 effort；冒号后不是 effort 词的属于模型名（`qwen3:32b`） */
 export function parseTierValue(value: string): { model: string; effort: string | null } {
@@ -101,7 +113,7 @@ export function tierModelsFrom(draft: TierDraft, mainModel: string, subagent: st
 /** 档位行的说明：跟随时写清跟随的是谁，自选时写实际值 */
 export function tierSummary(draft: TierDraft, tier: Tier, mainModel: string): string {
   const model = draft.models[tier]
-  if (!model) return `跟随主模型 · ${mainModel || "未选"}`
+  if (!model) return t("跟随主模型 · {model}", { model: mainModel || t("未选") })
   const effort = draft.efforts[tier]
-  return `自选 · ${composeTierValue(model, effort && tierEfforts(model).includes(effort) ? effort : null)}`
+  return t("自选 · {value}", { value: composeTierValue(model, effort && tierEfforts(model).includes(effort) ? effort : null) })
 }

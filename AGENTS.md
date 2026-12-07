@@ -10,7 +10,7 @@ Windows 桌面 AI 工具管理器。前端 `frontend/`：React 19 + TypeScript +
   - **独立窗口仍按 `docs/ui/Jolu.pen`：** 灵动岛窗口、托盘摘要、右键菜单等不在主窗口 R1 范围内；新主窗口组件只用 `jn-*` 令牌。
 - **`jolu-new.pen` 是明文 JSON（schema 2.25），可直接解析**；`Jolu.pen` 是加密文件，只能通过 Pencil MCP 读取（`get_app_state`，`execute` 里的 `Get` / `GetVariables` / `TakeScreenshot`），禁止用 Read、Grep 或文本编辑器打开。未经鼠鼠明确要求，不修改任一份 `.pen`。
 - **新界面的令牌只有一个来源**：`frontend/src/theme/tokens.css` 由 `scripts/dev/extract-pen-tokens.py` 从 `jolu-new.pen` 的变量生成，**不要手改**；改颜色改设计稿后重跑脚本。动效时长/曲线在 `motion/tokens.ts` 与 `theme/motion.css` 各一份，由 `motion/tokens.test.mjs` 比对，改一处必须两处同改。
-- **新代码守三条规矩**（由 `scripts/dev/check-frontend-architecture.mjs` 检查，规则暂只对 `ui/` `icons/` `motion/` `features/` `theme/` 生效）：图标只从 `@/icons` 拿、动效只从 `@/motion` 拿、不写十六进制色值。
+- **新代码守四条规矩**（由 `scripts/dev/check-frontend-architecture.mjs` 检查，生效范围含 `ui/` `icons/` `motion/` `features/` `theme/` `i18n/` 及已重构灵动岛模块）：图标只从 `@/icons` 拿、动效只从 `@/motion` 拿、不写十六进制色值、单文件 ≤ 600 行。
 - 按模块找画板。画板按序号成对出现，奇数是浅色、偶数是深色；先看画板本身，再看旁边的「画板序号与标题」和行标题里的说明：
 
   | 顶层画板 | 画板 | 内容 | 现有实现（截至 2026-10-22） |
@@ -67,6 +67,7 @@ backend/                    Tauri 2 + Rust；capabilities/、icons/、windows/ �
     infra/                  跨领域底层设施（paths、filelock、steady、proc、net、stall、redact、validation、updater）
 frontend/src/
   ui/  icons/  motion/  theme/  新版主窗口基础组件、语义图标、动效封装与令牌（受 check-frontend-architecture.mjs 约束）
+  i18n/                     国际化运行时（core.ts、index.ts）与英文词典（locales/en/*.ts、dynamic.ts，受 check-i18n.mjs 约束）
   components/<区域>/        agents、automation、brand、checkin、gateway、island、panel、providers、sessions、settings、skills、tray、ui、usage
   hooks/                    React hooks
   lib/                      纯逻辑、API 桥接、平台目录；测试与源文件同目录
@@ -103,10 +104,12 @@ scripts/
 pnpm install && pnpm --dir frontend install
 pnpm dev                                    # 只启动前端预览，http://localhost:5173（被占用时顺延）
 pnpm tauri dev                              # 启动桌面应用（自动拉起前端；5173 被占用时由 scripts/dev/tauri.mjs 顺延端口并同步 devUrl）
+pnpm run check                              # 一键运行前端架构、后端架构、i18n 与 typecheck 门禁
 pnpm --dir frontend typecheck
 node scripts/dev/check-frontend-architecture.mjs  # 前端新目录架构门禁检查
 node scripts/dev/check-backend-architecture.mjs   # 后端分层、行数上限与零环门禁检查
-node --test frontend/src/lib/*.test.mjs frontend/src/hooks/*.test.mjs # 前端纯逻辑与共享状态测试
+node scripts/dev/check-i18n.mjs                 # 前端国际化 AST 与英文词典门禁检查
+node --test frontend/src/i18n/*.test.mjs frontend/src/lib/*.test.mjs frontend/src/hooks/*.test.mjs # 前端纯逻辑、i18n 与共享状态测试
 node --test scripts/release/*.test.mjs scripts/dev/*.test.mjs         # 发布与架构守卫脚本测试
 cargo test --manifest-path backend/Cargo.toml
 ```
@@ -122,6 +125,7 @@ cargo test --manifest-path backend/Cargo.toml
 - 不得删除旧账号、历史统计和原始会话文件；数据结构变更需要提供可恢复的迁移。
 - 产品名：给用户看的地方写 `Jolu`；包名、标识符、文件前缀和 URL 写 `jolu`；环境变量用 `JOLU_` 前缀。本项目是新仓库，不保留任何旧项目的兼容或迁移逻辑。官网地址暂时置空。
 - 涉及第三方库、SDK、CLI 或认证协议时，先用 Context7（`npx ctx7@latest`）核对文档。
+- **国际化规范**（由 `scripts/dev/check-i18n.mjs` 守卫）：默认语言固定为 `"zh-CN"`，支持 `"zh-CN" | "en" | "system"`（`设置 → 常规 → 界面语言`）；所有用户可见文案须使用 `t("中文", params?, context?)` 并在 `frontend/src/i18n/locales/en/` 补齐英文译文（动态来自后端的短语放 `locales/en/dynamic.ts` 经 `translateDynamic` 处理）。禁止以 `${...}` 动态拼接作为 `t()` 首参，禁止向 `.toLocale*` 硬编码 `"zh-CN"`（改用 `intlLocale`），禁止在模块顶层直接求值 `t()`（静态配置表用 `i18nKey(...)` 标注并在渲染/调用时再 `t(...)`）；React 组件须通过 `useI18n()` / `useT()` 获取随语言变化更新引用的 `t` 并在 `useMemo` 依赖中带上 `t` 或 `locale`；`lib/*.ts` 必须通过相对路径 `../i18n/core.ts` 导入（保证 `node --test` 可执行）；词典中禁止单文件重复键、未引用孤儿键与意外残留汉字（多语示例须加 `/* i18n-ignore */`）。后端面向用户的通知（`app/notify.rs`）、托盘摘要（`app/tray/summary.rs`）与启动窗口（`app/windows.rs`）须通过 `settings::is_english` 同步输出英文。统一核心术语：`灵动岛 → Island`、`供应商 → Providers`、`一键签到 → Check-in`、`用量统计 → Usage`、`会话线程 → Sessions`、`自动化 → Automation`、`扩展与工具 → Extensions`、`模型路由 → Model Routing`、`独立圆球 → Bot Orb`。
 
 ## 5. 验证与 Git
 

@@ -1,4 +1,5 @@
 import type { PlatformId } from "@/types"
+import { i18nKey, t } from "../../i18n/core.ts"
 import type {
   PlaceholderWindow,
   ProviderDescriptor,
@@ -36,9 +37,9 @@ const W5H: ProviderWindow = {
   countsAsPlan: true,
   // 订阅窗口：弧段环（A3-5 / A3-6），几何与改造前一致
   ringGeometry: "arc",
-  shortLabel: "5 小时",
+  shortLabel: i18nKey("5 小时"),
   chipLabel: "5h",
-  placeholderName: "5 小时额度",
+  placeholderName: i18nKey("5 小时额度"),
   badgeTone: "purple",
   ringColor: RING_CYAN,
 }
@@ -48,9 +49,9 @@ const W7D: ProviderWindow = {
   unit: "percent",
   countsAsPlan: true,
   ringGeometry: "arc",
-  shortLabel: "7 天",
+  shortLabel: i18nKey("7 天", "quotaWindow"),
   chipLabel: "7d",
-  placeholderName: "周额度",
+  placeholderName: i18nKey("周额度"),
   badgeTone: "green",
   ringColor: RING_GREEN,
 }
@@ -132,8 +133,8 @@ const WOLLAMA_INCLUDED: ProviderWindow = {
   unit: "currency",
   countsAsPlan: true,
   ringGeometry: "arc",
-  shortLabel: "本期",
-  chipLabel: "本期",
+  shortLabel: i18nKey("本期"),
+  chipLabel: i18nKey("本期"),
   placeholderName: null,
   badgeTone: "green",
   ringColor: RING_GREEN,
@@ -144,7 +145,7 @@ const WOLLAMA_SESSION: ProviderWindow = {
   unit: "percent",
   countsAsPlan: true,
   ringGeometry: "arc",
-  shortLabel: "会话",
+  shortLabel: i18nKey("会话", "quotaWindow"),
   chipLabel: "session",
   placeholderName: null,
   badgeTone: "purple",
@@ -156,7 +157,7 @@ const WOLLAMA_WEEKLY: ProviderWindow = {
   unit: "percent",
   countsAsPlan: true,
   ringGeometry: "arc",
-  shortLabel: "每周",
+  shortLabel: i18nKey("每周"),
   chipLabel: "weekly",
   placeholderName: null,
   badgeTone: "green",
@@ -189,9 +190,9 @@ const DEFAULT_RING_GEOMETRY: RingGeometry = "arc"
 /** 改动前 `remainingDisplay` 对没有平台分支的走法：一律「未接入在线剩余额度」 */
 const NO_ONLINE_REMAINING: ProviderRemaining = {
   kind: "unsupported",
-  title: "剩余额度",
-  source: "在线账号",
-  reason: "当前未接入在线剩余额度查询。",
+  title: i18nKey("剩余额度"),
+  source: i18nKey("在线账号"),
+  reason: i18nKey("当前未接入在线剩余额度查询。"),
 }
 
 /**
@@ -253,21 +254,21 @@ export const PROVIDERS: Readonly<Partial<Record<PlatformId, ProviderDescriptor>>
         kind: "online",
         // 4.8：本机这条路有两个来源——找到 BigModel 编码套餐 Key 时查 5 小时 / 周窗口，否则用官方客户端令牌
         // 查账号套餐（如 ZCode Start Plan 的每日额度桶）。原文案只写了 BigModel Key（文案无画板，待确认）
-        title: "ZCode 套餐剩余",
-        source: "本机 ZCode 登录账号 / BigModel 编码套餐 Key",
+        title: i18nKey("ZCode 套餐剩余"),
+        source: i18nKey("本机 ZCode 登录账号 / BigModel 编码套餐 Key"),
         api: {
-          title: "ZCode · BigModel 套餐剩余",
-          source: "本机 ZCode BigModel Coding Plan API Key",
-          reason: "当前 API 连接未绑定本机 ZCode BigModel Key。",
+          title: i18nKey("ZCode · BigModel 套餐剩余"),
+          source: i18nKey("本机 ZCode BigModel Coding Plan API Key"),
+          reason: i18nKey("当前 API 连接未绑定本机 ZCode BigModel Key。"),
         },
-        loadingReason: "正在查询 ZCode 套餐额度…",
-        windowLabels: { "5h": "5 小时剩余", "7d": "周剩余" },
-        windowLabelFallback: "剩余额度",
+        loadingReason: i18nKey("正在查询 ZCode 套餐额度…"),
+        windowLabels: { "5h": i18nKey("5 小时剩余"), "7d": i18nKey("周剩余") },
+        windowLabelFallback: i18nKey("剩余额度"),
         labelFromWindowName: true,
         unknownText: "-",
         preferRemainingText: true,
         okWhenValueUnknown: true,
-        emptyReason: "来源未提供可计算的剩余额度。",
+        emptyReason: i18nKey("来源未提供可计算的剩余额度。"),
       },
     },
     tone: DEFAULT_TONE,
@@ -284,20 +285,20 @@ export const PROVIDERS: Readonly<Partial<Record<PlatformId, ProviderDescriptor>>
     labels: {
       remaining: {
         kind: "online",
-        title: "Grok · SuperGrok 剩余额度",
-        source: "本机 Grok OAuth · 订阅额度",
+        title: i18nKey("Grok · SuperGrok 剩余额度"),
+        source: i18nKey("本机 Grok OAuth · 订阅额度"),
         api: {
-          title: "xAI API 预付余额",
-          source: "xAI 团队钱包",
-          reason: "此余额需要独立的 Management Key 和团队 ID；API Key 无法读取。",
+          title: i18nKey("xAI API 预付余额"),
+          source: i18nKey("xAI 团队钱包"),
+          reason: i18nKey("此余额需要独立的 Management Key 和团队 ID；API Key 无法读取。"),
         },
-        loadingReason: "正在查询订阅额度…",
-        windowLabels: { "7d": "SuperGrok 周剩余", "30d": "SuperGrok 月剩余" },
-        windowLabelFallback: "SuperGrok 剩余",
+        loadingReason: i18nKey("正在查询订阅额度…"),
+        windowLabels: { "7d": i18nKey("SuperGrok 周剩余"), "30d": i18nKey("SuperGrok 月剩余") },
+        windowLabelFallback: i18nKey("SuperGrok 剩余"),
         unknownText: "—",
         preferRemainingText: false,
         okWhenValueUnknown: false,
-        emptyReason: "来源未提供可计算的已用百分比。",
+        emptyReason: i18nKey("来源未提供可计算的已用百分比。"),
       },
     },
     tone: DEFAULT_TONE,
@@ -313,9 +314,9 @@ export const PROVIDERS: Readonly<Partial<Record<PlatformId, ProviderDescriptor>>
     labels: {
       remaining: {
         kind: "unsupported",
-        title: "Gemini 剩余额度",
-        source: "Gemini API 项目 / 账号",
-        reason: "本机 Gemini CLI 记录只包含消耗；当前未接入可验证的在线剩余额度查询。",
+        title: i18nKey("Gemini 剩余额度"),
+        source: i18nKey("Gemini API 项目 / 账号"),
+        reason: i18nKey("本机 Gemini CLI 记录只包含消耗；当前未接入可验证的在线剩余额度查询。"),
       },
     },
     tone: DEFAULT_TONE,
@@ -331,9 +332,9 @@ export const PROVIDERS: Readonly<Partial<Record<PlatformId, ProviderDescriptor>>
     labels: {
       remaining: {
         kind: "unsupported",
-        title: "Qoder 剩余积分",
-        source: "Qoder 账号 Credits",
-        reason: "本机记录是已上报积分；账号剩余积分需接入已登录的 Qoder Agent SDK。",
+        title: i18nKey("Qoder 剩余积分"),
+        source: i18nKey("Qoder 账号 Credits"),
+        reason: i18nKey("本机记录是已上报积分；账号剩余积分需接入已登录的 Qoder Agent SDK。"),
       },
     },
     tone: DEFAULT_TONE,
@@ -349,9 +350,9 @@ export const PROVIDERS: Readonly<Partial<Record<PlatformId, ProviderDescriptor>>
     labels: {
       remaining: {
         kind: "unsupported",
-        title: "Trae 剩余额度",
-        source: "Trae 个人 / 企业账号",
-        reason: "企业额度查询需要管理员授权；个人账号暂无可验证的剩余额度接口。",
+        title: i18nKey("Trae 剩余额度"),
+        source: i18nKey("Trae 个人 / 企业账号"),
+        reason: i18nKey("企业额度查询需要管理员授权；个人账号暂无可验证的剩余额度接口。"),
       },
     },
     tone: DEFAULT_TONE,
@@ -367,9 +368,9 @@ export const PROVIDERS: Readonly<Partial<Record<PlatformId, ProviderDescriptor>>
     labels: {
       remaining: {
         kind: "unsupported",
-        title: "WorkBuddy 剩余积分",
-        source: "WorkBuddy 个人账号",
-        reason: "本机记录是已上报积分；个人剩余积分需第三方应用授权及积分读取权限。",
+        title: i18nKey("WorkBuddy 剩余积分"),
+        source: i18nKey("WorkBuddy 个人账号"),
+        reason: i18nKey("本机记录是已上报积分；个人剩余积分需第三方应用授权及积分读取权限。"),
       },
     },
     tone: DEFAULT_TONE,
@@ -384,21 +385,21 @@ export const PROVIDERS: Readonly<Partial<Record<PlatformId, ProviderDescriptor>>
     labels: {
       remaining: {
         kind: "online",
-        title: "Ollama 套餐剩余",
-        source: "本机 Ollama 登录 · /api/balance",
+        title: i18nKey("Ollama 套餐剩余"),
+        source: i18nKey("本机 Ollama 登录 · /api/balance"),
         api: {
           title: "Ollama Cloud API",
-          source: "Ollama Cloud 余额",
-          reason: "API Key 连接按 Cloud /api/balance 查询套餐与已购额度。",
+          source: i18nKey("Ollama Cloud 余额"),
+          reason: i18nKey("API Key 连接按 Cloud /api/balance 查询套餐与已购额度。"),
         },
-        loadingReason: "正在查询 Ollama 套餐余额…",
-        windowLabels: { included: "每月剩余", session: "会话剩余", weekly: "每周剩余", credits: "已购额度" },
-        windowLabelFallback: "Ollama 额度",
+        loadingReason: i18nKey("正在查询 Ollama 套餐余额…"),
+        windowLabels: { included: i18nKey("每月剩余"), session: i18nKey("会话剩余"), weekly: i18nKey("每周剩余"), credits: i18nKey("已购额度") },
+        windowLabelFallback: i18nKey("Ollama 额度"),
         labelFromWindowName: true,
         unknownText: "-",
         preferRemainingText: false,
         okWhenValueUnknown: true,
-        emptyReason: "Ollama 未返回可展示的套餐余额。",
+        emptyReason: i18nKey("Ollama 未返回可展示的套餐余额。"),
       },
     },
     tone: DEFAULT_TONE,
@@ -413,21 +414,21 @@ export const PROVIDERS: Readonly<Partial<Record<PlatformId, ProviderDescriptor>>
     labels: {
       remaining: {
         kind: "online",
-        title: "Croli 积分与免费额度",
-        source: "Croli 账户积分（导入本机登录态）",
+        title: i18nKey("Croli 积分与免费额度"),
+        source: i18nKey("Croli 账户积分（导入本机登录态）"),
         api: {
-          title: "Croli 网关 API Key",
+          title: i18nKey("Croli 网关 API Key"),
           source: "https://ds.croli.net/v1",
-          reason: "纯 API Key 模式不读取积分额度；模型调用不受影响。",
+          reason: i18nKey("纯 API Key 模式不读取积分额度；模型调用不受影响。"),
         },
-        loadingReason: "正在查询 Croli 积分与免费额度…",
-        windowLabels: { "1d": "今日免费额度", credits: "积分余额" },
-        windowLabelFallback: "Croli 积分",
+        loadingReason: i18nKey("正在查询 Croli 积分与免费额度…"),
+        windowLabels: { "1d": i18nKey("今日免费额度"), credits: i18nKey("积分余额") },
+        windowLabelFallback: i18nKey("Croli 积分"),
         labelFromWindowName: true,
         unknownText: "—",
         preferRemainingText: true,
         okWhenValueUnknown: true,
-        emptyReason: "Croli 未返回可展示的积分余额。",
+        emptyReason: i18nKey("Croli 未返回可展示的积分余额。"),
       },
     },
     tone: DEFAULT_TONE,
@@ -442,21 +443,21 @@ export const PROVIDERS: Readonly<Partial<Record<PlatformId, ProviderDescriptor>>
     labels: {
       remaining: {
         kind: "online",
-        title: "小米 MiMo 订阅额度",
-        source: "小米账号授权 / Token Plan Key",
+        title: i18nKey("小米 MiMo 订阅额度"),
+        source: i18nKey("小米账号授权 / Token Plan Key"),
         api: {
-          title: "小米 MiMo Token Plan",
+          title: i18nKey("小米 MiMo Token Plan"),
           source: "token-plan-*.xiaomimimo.com",
-          reason: "Token Plan（tp-）密钥直接读取本期套餐 credits 额度；按量密钥查官方钱包余额。",
+          reason: i18nKey("Token Plan（tp-）密钥直接读取本期套餐 credits 额度；按量密钥查官方钱包余额。"),
         },
-        loadingReason: "正在查询小米 MiMo 额度…",
-        windowLabels: { "7d": "周剩余", credits: "套餐额度" },
-        windowLabelFallback: "MiMo 额度",
+        loadingReason: i18nKey("正在查询小米 MiMo 额度…"),
+        windowLabels: { "7d": i18nKey("周剩余"), credits: i18nKey("套餐额度") },
+        windowLabelFallback: i18nKey("MiMo 额度"),
         labelFromWindowName: true,
         unknownText: "—",
         preferRemainingText: true,
         okWhenValueUnknown: true,
-        emptyReason: "当前账号暂无可展示的 MiMo 订阅额度窗口。",
+        emptyReason: i18nKey("当前账号暂无可展示的 MiMo 订阅额度窗口。"),
       },
     },
     tone: DEFAULT_TONE,
@@ -471,21 +472,21 @@ export const PROVIDERS: Readonly<Partial<Record<PlatformId, ProviderDescriptor>>
     labels: {
       remaining: {
         kind: "online",
-        title: "MiniMax 套餐与积分",
-        source: "MiniMax Code 账号授权 / Coding Plan Key",
+        title: i18nKey("MiniMax 套餐与积分"),
+        source: i18nKey("MiniMax Code 账号授权 / Coding Plan Key"),
         api: {
           title: "MiniMax Coding Plan",
           source: "api.minimaxi.com / api.minimax.io",
-          reason: "Coding Plan（sk-cp-）密钥直接读取 5 小时与周套餐额度。",
+          reason: i18nKey("Coding Plan（sk-cp-）密钥直接读取 5 小时与周套餐额度。"),
         },
-        loadingReason: "正在查询 MiniMax 额度与积分…",
-        windowLabels: { "5h": "5 小时剩余", "7d": "周剩余", credits: "积分剩余" },
-        windowLabelFallback: "MiniMax 额度",
+        loadingReason: i18nKey("正在查询 MiniMax 额度与积分…"),
+        windowLabels: { "5h": i18nKey("5 小时剩余"), "7d": i18nKey("周剩余"), credits: i18nKey("积分剩余") },
+        windowLabelFallback: i18nKey("MiniMax 额度"),
         labelFromWindowName: true,
         unknownText: "—",
         preferRemainingText: true,
         okWhenValueUnknown: true,
-        emptyReason: "当前账号暂无可展示的 MiniMax 额度窗口。",
+        emptyReason: i18nKey("当前账号暂无可展示的 MiniMax 额度窗口。"),
       },
     },
     tone: DEFAULT_TONE,
@@ -500,21 +501,21 @@ export const PROVIDERS: Readonly<Partial<Record<PlatformId, ProviderDescriptor>>
     labels: {
       remaining: {
         kind: "online",
-        title: "华为云码道积分与免费额度",
-        source: "华为云 OAuth 授权 / 本机客户端导入",
+        title: i18nKey("华为云码道积分与免费额度"),
+        source: i18nKey("华为云 OAuth 授权 / 本机客户端导入"),
         api: {
-          title: "华为云 MaaS",
+          title: i18nKey("华为云 MaaS"),
           source: "api.modelarts-maas.com / api-ap-southeast-1.modelarts-maas.com",
-          reason: "华为云 MaaS Token Plan / 按量付费通过 API Key 推理，余量需在华为云控制台查看。",
+          reason: i18nKey("华为云 MaaS Token Plan / 按量付费通过 API Key 推理，余量需在华为云控制台查看。"),
         },
-        loadingReason: "正在查询华为云码道积分与每日免费额度…",
-        windowLabels: { "1d": "每日免费剩余", credits: "总积分剩余" },
-        windowLabelFallback: "码道额度",
+        loadingReason: i18nKey("正在查询华为云码道积分与每日免费额度…"),
+        windowLabels: { "1d": i18nKey("每日免费剩余"), credits: i18nKey("总积分剩余") },
+        windowLabelFallback: i18nKey("码道额度"),
         labelFromWindowName: true,
         unknownText: "—",
         preferRemainingText: true,
         okWhenValueUnknown: true,
-        emptyReason: "当前账号暂无可展示的华为云码道积分或 Token 套餐窗口。",
+        emptyReason: i18nKey("当前账号暂无可展示的华为云码道积分或 Token 套餐窗口。"),
       },
     },
     tone: DEFAULT_TONE,
@@ -620,12 +621,14 @@ export function windowRingGeometry(key: string, platform?: string | null): RingG
 
 /** 环图例短名；未声明（或条目没给短名）时返回 null，由调用方回落后端窗口名 */
 export function windowShortLabel(key: string): string | null {
-  return WINDOW_INDEX.get(key)?.shortLabel ?? null
+  const label = WINDOW_INDEX.get(key)?.shortLabel ?? null
+  return label ? t(label, undefined, key === "session" || key === "7d" ? "quotaWindow" : undefined) : null
 }
 
 /** 胶囊芯片名；未声明时返回 null，由调用方回落后端窗口名 */
 export function windowChipLabel(key: string): string | null {
-  return WINDOW_INDEX.get(key)?.chipLabel ?? null
+  const label = WINDOW_INDEX.get(key)?.chipLabel ?? null
+  return label ? t(label) : null
 }
 
 /** 这个 key 是否补未知占位行（`authQuotaRows`） */

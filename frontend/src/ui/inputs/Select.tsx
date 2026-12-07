@@ -24,6 +24,7 @@
 import type { ReactNode } from "react"
 import * as Menu from "@radix-ui/react-dropdown-menu"
 import { cn } from "@/lib/utils"
+import { useI18n } from "@/i18n"
 import { Icon } from "@/icons"
 import { TactileButton, useGlidePill } from "@/motion"
 
@@ -70,13 +71,14 @@ export function Select({
   value,
   options,
   onChange,
-  placeholder = "请选择",
+  placeholder,
   variant = "field",
   width = "md",
   disabled = false,
   label,
   className,
 }: SelectProps) {
+  const { t } = useI18n()
   const selected = options.find((option) => option.value === value)
   const glide = useGlidePill()
   return (
@@ -96,7 +98,7 @@ export function Select({
           )}
         >
           <span className={cn("min-w-0 truncate text-[13px]", selected ? "text-jn-text" : "text-jn-text-3")}>
-            {selected?.label ?? placeholder}
+            {selected?.label ?? placeholder ?? t("请选择")}
           </span>
           <Icon name="expand" size="sm" className="jn-chevron shrink-0 text-jn-text-3" />
         </TactileButton>

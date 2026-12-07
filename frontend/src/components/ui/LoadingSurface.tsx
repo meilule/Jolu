@@ -1,5 +1,6 @@
 import type { ReactNode } from "react"
 import { cn } from "@/lib/utils"
+import { useI18n } from "@/i18n"
 import { useContentMotion } from "@/lib/motion"
 import { METRIC_GRID } from "./MetricGrid"
 
@@ -10,13 +11,15 @@ function Bar({ className }: { className?: string }) {
 }
 
 /** 首帧显示布局占位；等待期间持续柔光，不人为延迟已就绪的数据。 */
-export function LoadingSurface({ layout = "table", label = "正在加载", className }: {
+export function LoadingSurface({ layout = "table", label, className }: {
   layout?: SkeletonLayout; label?: string; className?: string
 }) {
+  const { t } = useI18n()
+  const resolvedLabel = label ?? t("正在加载")
   const rows = <div className="flex flex-col gap-5">{Array.from({ length: 5 }, (_, i) => <div key={i} className="flex items-center gap-4"><Bar className="size-8 shrink-0" /><div className="flex flex-1 flex-col gap-2"><Bar className={i % 2 ? "w-2/3" : "w-1/2"} /><Bar className="h-2 w-1/3" /></div><Bar className="w-16" /></div>)}</div>
   const card = <div className="flex h-[100px] flex-col gap-2 rounded-jn-card border border-jn-line bg-jn-surface p-3.5 shadow-jn-surface"><Bar className="w-1/3" /><Bar className="h-7 w-2/3" /><Bar className="h-2 w-1/2" /></div>
-  return <div role="status" aria-label={label} aria-busy="true" className={cn("loading-surface min-w-0 w-full",layout==="accounts"&&"flex min-h-0 flex-col", className)}>
-    <span className="sr-only">{label}</span>
+  return <div role="status" aria-label={resolvedLabel} aria-busy="true" className={cn("loading-surface min-w-0 w-full",layout==="accounts"&&"flex min-h-0 flex-col", className)}>
+    <span className="sr-only">{resolvedLabel}</span>
     <div aria-hidden className={cn("skeleton-content flex flex-col gap-3",layout==="accounts"&&"min-h-0 flex-1")}>
       {layout === "providers" ? <><Bar className="h-7 w-44" /><div className="@container min-w-0"><div className="grid grid-cols-1 gap-4 @[620px]:grid-cols-2 @[920px]:grid-cols-3 @[1200px]:grid-cols-4">{Array.from({ length: 10 }, (_, i) => <div key={i} className="flex h-[160px] flex-col gap-4 rounded-jn-card border border-jn-line bg-jn-surface p-4 shadow-jn-surface"><Bar className="size-6" /><Bar className="w-2/3" /><Bar className="h-8 w-full" /></div>)}</div></div></>
       : layout === "accounts" ? <><Bar className="h-9 w-44 shrink-0" /><Bar className="h-9 w-2/3 shrink-0" /><div className="@container min-h-0 flex-1"><div className="grid content-start gap-3 grid-cols-1 @[620px]:grid-cols-2 @[920px]:grid-cols-3 @[1200px]:grid-cols-4">{Array.from({length:8},(_,i)=><div key={i} className="flex min-h-0 flex-col gap-3 rounded-jn-card border border-jn-line bg-jn-surface p-3 shadow-jn-surface"><Bar className="h-6 w-3/4" /><Bar className="h-2 w-2/3" /><Bar className="h-7" /><Bar className="h-7" /><Bar className="mt-auto h-7" /></div>)}</div></div></>

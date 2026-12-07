@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react"
+import { useI18n } from "@/i18n"
 import { cn } from "@/lib/utils"
 import {
   mcpApi,
@@ -51,6 +52,7 @@ export function McpScopeToolsTab({
   runtimeError: string | null
   onReload: () => void
 }) {
+  const { t } = useI18n()
   const toast = useToast()
   const [toolQuery, setToolQuery] = useState("")
   const [probing, setProbing] = useState(false)
@@ -93,7 +95,7 @@ export function McpScopeToolsTab({
       const folder = await mcpApi.pickFolder()
       if (folder) addProject(folder)
     } catch (err) {
-      toast.danger("选择项目目录失败", err instanceof Error ? err.message : String(err))
+      toast.danger(t("选择项目目录失败"), err instanceof Error ? err.message : String(err))
     }
   }
 
@@ -111,7 +113,7 @@ export function McpScopeToolsTab({
 
   const handleProbe = async () => {
     if (isNew || !serverName.trim()) {
-      toast.info("请先保存此 MCP 条目后再拉取子工具列表")
+      toast.info(t("请先保存此 MCP 条目后再拉取子工具列表"))
       return
     }
     setProbing(true)
@@ -119,12 +121,12 @@ export function McpScopeToolsTab({
     try {
       const res = await mcpApi.probeTools(serverName)
       onToolsChange(res.tools)
-      toast.success(`已检测到 ${res.tools.length} 个子工具`, "可按需关闭危险或冗余子工具")
+      toast.success(t("已检测到 {count} 个子工具", { count: res.tools.length }), t("可按需关闭危险或冗余子工具"))
       onReload()
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       setProbeError(msg)
-      toast.danger("拉取工具列表失败", msg)
+      toast.danger(t("拉取工具列表失败"), msg)
     } finally {
       setProbing(false)
     }
@@ -135,10 +137,10 @@ export function McpScopeToolsTab({
     setRestarting(true)
     try {
       await mcpApi.restartProcess(serverName)
-      toast.success(`已重启 ${serverName}`, "共享进程已释放，下次调用时自动拉起")
+      toast.success(t("已重启 {name}", { name: serverName }), t("共享进程已释放，下次调用时自动拉起"))
       onReload()
     } catch (err) {
-      toast.danger("重启失败", err instanceof Error ? err.message : String(err))
+      toast.danger(t("重启失败"), err instanceof Error ? err.message : String(err))
     } finally {
       setRestarting(false)
     }
@@ -152,9 +154,9 @@ export function McpScopeToolsTab({
       {/* 区块 1：生效范围与接入方式 */}
       <section className="flex flex-col gap-3 rounded-[18px] bg-jn-well p-4">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-[12.5px] font-semibold text-jn-text">生效范围</span>
-          <div className="inline-flex items-center gap-0.5 rounded-full bg-jn-surface p-0.5" role="radiogroup" aria-label="生效范围">
-            {([["global", "全局"], ["project", "指定项目"]] as const).map(([val, label]) => {
+          <span className="text-[12.5px] font-semibold text-jn-text">{t("生效范围")}</span>
+          <div className="inline-flex items-center gap-0.5 rounded-full bg-jn-surface p-0.5" role="radiogroup" aria-label={t("生效范围")}>
+            {([["global", t("全局")], ["project", t("指定项目")]] as const).map(([val, label]) => {
               const active = scope === val
               return (
                 <button
@@ -187,7 +189,7 @@ export function McpScopeToolsTab({
                   <span className="truncate font-mono">{dir}</span>
                   <button
                     type="button"
-                    aria-label={`移除项目 ${dir}`}
+                    aria-label={t("移除项目 {dir}", { dir })}
                     onClick={() => removeProject(dir)}
                     className="grid size-4 shrink-0 place-items-center rounded text-jn-text-3 hover:bg-jn-well hover:text-jn-text"
                   >
@@ -201,7 +203,7 @@ export function McpScopeToolsTab({
                 className="inline-flex h-[30px] items-center gap-1 rounded-[10px] border border-jn-line bg-jn-surface px-2.5 text-[11px] font-semibold text-jn-primary-ink hover:bg-jn-primary-wash/50"
               >
                 <Icon name="add" size="xs" />
-                <span>添加项目</span>
+                <span>{t("添加项目")}</span>
               </button>
             </div>
 
@@ -216,7 +218,7 @@ export function McpScopeToolsTab({
                   >
                     <span className="truncate font-mono text-jn-text">{p.path}</span>
                     <span className="shrink-0 text-[10.5px] text-jn-text-3">
-                      {p.source === "session" ? "会话记录" : "Skills 目录"}
+                      {p.source === "session" ? t("会话记录") : t("Skills 目录")}
                     </span>
                   </button>
                 ))}
@@ -226,13 +228,13 @@ export function McpScopeToolsTab({
                   className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-xs font-semibold text-jn-primary-ink hover:bg-jn-well"
                 >
                   <Icon name="openFolder" size="xs" />
-                  <span>浏览选择其他文件夹…</span>
+                  <span>{t("浏览选择其他文件夹…")}</span>
                 </button>
               </div>
             )}
 
             <p className="text-[10.5px] text-jn-text-3">
-              支持同时绑定多个项目（复用 Skills 目录）；Claude Code / Qoder 项目级配置首次需在工具内批准。
+              {t("支持同时绑定多个项目（复用 Skills 目录）；Claude Code / Qoder 项目级配置首次需在工具内批准。")}
             </p>
           </div>
         )}
@@ -240,9 +242,9 @@ export function McpScopeToolsTab({
         <span className="h-px w-full bg-jn-line" />
 
         <div className="flex items-center justify-between gap-2">
-          <span className="text-[12.5px] font-semibold text-jn-text">接入方式</span>
-          <div className="inline-flex items-center gap-0.5 rounded-full bg-jn-surface p-0.5" role="radiogroup" aria-label="接入方式">
-            {([["auto", "跟随网关汇聚"], ["direct", "保持直连例外"]] as const).map(([val, label]) => {
+          <span className="text-[12.5px] font-semibold text-jn-text">{t("接入方式")}</span>
+          <div className="inline-flex items-center gap-0.5 rounded-full bg-jn-surface p-0.5" role="radiogroup" aria-label={t("接入方式")}>
+            {([["auto", t("跟随网关汇聚")], ["direct", t("保持直连例外")]] as const).map(([val, label]) => {
               const active = hubMode === val
               return (
                 <button
@@ -264,8 +266,8 @@ export function McpScopeToolsTab({
         </div>
         <p className="text-[11px] text-jn-text-3">
           {hubMode === "auto" && hubEnabled
-            ? "多 Agent 共用 1 个共享进程，下方子工具开关对所有汇聚接入的 Agent 即时热更新生效。"
-            : "直连模式写入各工具原配置（适合依赖工作目录的 MCP）；原生单工具屏蔽支持 Codex、Gemini CLI、OpenCode、Qwen Code、Kimi Code、Pi、Antigravity，其余需开启汇聚生效。"}
+            ? t("多 Agent 共用 1 个共享进程，下方子工具开关对所有汇聚接入的 Agent 即时热更新生效。")
+            : t("直连模式写入各工具原配置（适合依赖工作目录的 MCP）；原生单工具屏蔽支持 Codex、Gemini CLI、OpenCode、Qwen Code、Kimi Code、Pi、Antigravity，其余需开启汇聚生效。")}
         </p>
       </section>
 
@@ -273,11 +275,13 @@ export function McpScopeToolsTab({
       <section className="flex flex-col gap-2.5 rounded-[18px] bg-jn-well p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <span className="text-[13px] font-semibold text-jn-text">子工具开关</span>
+            <span className="text-[13px] font-semibold text-jn-text">{t("子工具开关")}</span>
             <span className="text-[11.5px] font-medium text-jn-text-3">
               {tools.length > 0
-                ? `已启用 ${enabledCount} / ${tools.length}${disabledTools.length > 0 ? ` · 屏蔽 ${disabledTools.length} 项` : ""}`
-                : "尚未拉取工具列表"}
+                ? disabledTools.length > 0
+                  ? t("已启用 {enabled} / {total} · 屏蔽 {blocked} 项", { enabled: enabledCount, total: tools.length, blocked: disabledTools.length })
+                  : t("已启用 {enabled} / {total}", { enabled: enabledCount, total: tools.length })
+                : t("尚未拉取工具列表")}
             </span>
           </div>
           <div className="flex items-center gap-2.5">
@@ -289,7 +293,7 @@ export function McpScopeToolsTab({
                 className="inline-flex items-center gap-1 text-[11px] font-medium text-jn-text-2 hover:text-jn-text disabled:opacity-50"
               >
                 <Icon name="retry" size="xs" />
-                <span>{restarting ? "重启中…" : "重启进程"}</span>
+                <span>{restarting ? t("重启中…") : t("重启进程")}</span>
               </button>
             )}
             <button
@@ -299,7 +303,7 @@ export function McpScopeToolsTab({
               className="inline-flex items-center gap-1 text-[11.5px] font-semibold text-jn-primary-ink hover:underline disabled:opacity-50"
             >
               <Icon name="refresh" size="xs" className={probing ? "animate-spin" : undefined} />
-              <span>{probing ? "检测中…" : "拉取工具列表"}</span>
+              <span>{probing ? t("检测中…") : t("拉取工具列表")}</span>
             </button>
           </div>
         </div>
@@ -307,7 +311,7 @@ export function McpScopeToolsTab({
         {effectiveError && (
           <div role="alert" className="flex items-center justify-between gap-2 rounded-[12px] bg-jn-danger-soft px-3 py-2 text-[11.5px] text-jn-danger">
             <span className="min-w-0 truncate" title={effectiveError}>{effectiveError}</span>
-            <Button size="sm" kind="danger" loading={probing} onClick={() => void handleProbe()}>重试</Button>
+            <Button size="sm" kind="danger" loading={probing} onClick={() => void handleProbe()}>{t("重试")}</Button>
           </div>
         )}
 
@@ -320,8 +324,8 @@ export function McpScopeToolsTab({
                   icon="search"
                   value={toolQuery}
                   onChange={(e) => setToolQuery(e.target.value)}
-                  placeholder={`筛选 ${tools.length} 个子工具名称或用途…`}
-                  aria-label="筛选子工具"
+                  placeholder={t("筛选 {count} 个子工具名称或用途…", { count: tools.length })}
+                  aria-label={t("筛选子工具")}
                   className="h-8 bg-jn-surface text-[11.5px]"
                 />
               </div>
@@ -330,14 +334,14 @@ export function McpScopeToolsTab({
                 onClick={() => setAllTools(true)}
                 className="shrink-0 text-[11px] font-semibold text-jn-text-2 hover:text-jn-text"
               >
-                全启
+                {t("全启")}
               </button>
               <button
                 type="button"
                 onClick={() => setAllTools(false)}
                 className="shrink-0 text-[11px] font-medium text-jn-text-3 hover:text-jn-text"
               >
-                全关
+                {t("全关")}
               </button>
             </div>
 
@@ -359,7 +363,7 @@ export function McpScopeToolsTab({
                         </span>
                         {!enabled && (
                           <span className="rounded-full bg-jn-well px-1.5 py-0.5 text-[10px] font-semibold text-jn-text-3">
-                            已屏蔽
+                            {t("已屏蔽")}
                           </span>
                         )}
                       </div>
@@ -369,7 +373,7 @@ export function McpScopeToolsTab({
                     </div>
                     <Switch
                       checked={enabled}
-                      aria-label={`启用子工具 ${tool.name}`}
+                      aria-label={t("启用子工具 {name}", { name: tool.name })}
                       onChange={(next) => toggleTool(tool.name, next)}
                     />
                   </div>
@@ -379,12 +383,12 @@ export function McpScopeToolsTab({
           </>
         ) : (
           <div className="flex flex-col items-start gap-2 rounded-[12px] bg-jn-surface px-3.5 py-3.5 text-xs text-jn-text-3">
-            <span>{isNew ? "请先保存此 MCP，再点击右上角「拉取工具列表」检测可用子工具。" : "点击右上角「拉取工具列表」，即可列出并按需屏蔽危险或冗余子工具。"}</span>
+            <span>{isNew ? t("请先保存此 MCP，再点击右上角「拉取工具列表」检测可用子工具。") : t("点击右上角「拉取工具列表」，即可列出并按需屏蔽危险或冗余子工具。")}</span>
           </div>
         )}
 
         <p className="text-[11px] text-jn-text-3">
-          关闭的子工具自动从 tools/list 隐藏并拦截调用；直连模式同步写入支持原生禁用字段的 Agent。
+          {t("关闭的子工具自动从 tools/list 隐藏并拦截调用；直连模式同步写入支持原生禁用字段的 Agent。")}
         </p>
       </section>
     </>

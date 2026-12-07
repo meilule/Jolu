@@ -1,5 +1,6 @@
 import type { McpTransport } from "./mcpApi.ts"
 import { looksLikePlaintextSecret, parseArgsInput, suggestEnvVarName } from "./mcpManager.ts"
+import { t } from "../i18n/core.ts"
 
 export interface ParsedMcpDraft {
   name: string
@@ -328,7 +329,7 @@ function tryParseCommandLine(text: string): ParsedMcpDraft | null {
 /** 将粘贴的 JSON / JSONC / claude mcp add 命令解析为标准 MCP 表单草稿。 */
 export function parseMcpPaste(raw: string): McpPasteResult {
   const trimmed = raw.trim()
-  if (!trimmed) return { ok: false, error: "请先粘贴 MCP 的 JSON 配置或安装命令" }
+  if (!trimmed) return { ok: false, error: t("请先粘贴 MCP 的 JSON 配置或安装命令") }
 
   const fenced = trimmed.match(/^```(?:jsonc?|bash|sh|shell)?\s*\r?\n([\s\S]*?)\r?\n```$/i)
   const content = (fenced ? fenced[1] : trimmed).trim()
@@ -337,7 +338,7 @@ export function parseMcpPaste(raw: string): McpPasteResult {
   if (jsonVal !== null) {
     const drafts = extractDraftsFromJson(jsonVal)
     if (drafts.length > 0) return { ok: true, drafts, sourceKind: "json" }
-    return { ok: false, error: "JSON 格式有效，但未找到含 command 或 url 的 MCP 条目" }
+    return { ok: false, error: t("JSON 格式有效，但未找到含 command 或 url 的 MCP 条目") }
   }
 
   const cmdDraft = tryParseCommandLine(content)
@@ -345,7 +346,7 @@ export function parseMcpPaste(raw: string): McpPasteResult {
     return { ok: true, drafts: [cmdDraft], sourceKind: "command" }
   }
 
-  return { ok: false, error: "未能识别格式：支持粘贴官方 mcpServers JSON、单条配置对象或 claude mcp add 命令" }
+  return { ok: false, error: t("未能识别格式：支持粘贴官方 mcpServers JSON、单条配置对象或 claude mcp add 命令") }
 }
 
 /** 将草稿中的明文密钥键批量转为 ${ENV_VAR} 引用，方便粘贴官方示例后一键合规。 */

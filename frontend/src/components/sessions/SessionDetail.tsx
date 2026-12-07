@@ -1,5 +1,6 @@
 import * as Menu from "@radix-ui/react-dropdown-menu"
 import { useEffect, useRef, useState, type ReactNode } from "react"
+import { useI18n } from "@/i18n"
 import { useContentMotion } from "@/lib/motion"
 import { LoadingSurface } from "@/components/ui/LoadingSurface"
 import { cn } from "@/lib/utils"
@@ -32,6 +33,7 @@ export function SessionDetail({ session, connections, onDrillUsage, onContinue, 
   onCreateAutomation: () => void
   onCompress: () => void
 }) {
+  const { t } = useI18n()
   const toast = useToast()
   const [tab, setTab] = useState<DetailTab>("messages")
   const [page, setPage] = useState<MessagePageDto | null>(null)
@@ -80,25 +82,25 @@ export function SessionDetail({ session, connections, onDrillUsage, onContinue, 
         setMessages((value) => [...result.messages, ...value])
       })
       .catch((reason: unknown) => {
-        if (current === revision.current) toast.danger("读取更早消息失败", reason instanceof Error ? reason.message : String(reason))
+        if (current === revision.current) toast.danger(t("读取更早消息失败"), reason instanceof Error ? reason.message : String(reason))
       })
       .finally(() => { if (current === revision.current) setLoadingMore(false) })
   }
 
   const copy = (text: string, what: string) => {
-    void navigator.clipboard.writeText(text).then(() => toast.success("已复制", what), () => toast.danger("复制失败", "请手动选择文字复制"))
+    void navigator.clipboard.writeText(text).then(() => toast.success(t("已复制"), what), () => toast.danger(t("复制失败"), t("请手动选择文字复制")))
   }
 
   const resumable = canContinue(session.platform) && session.has_source
   const compressButton = (
     <Button kind="soft" size="sm" icon="compress" disabled={!canCompress(session.platform)} onClick={onCompress}>
-      压缩会话
+      {t("压缩会话")}
     </Button>
   )
   const glide = useGlidePill()
   const continueButton = (
     <Button kind="primary" size="sm" icon="external" disabled={!resumable} onClick={onContinue}>
-      在 {name} 中继续
+      {t("在 {name} 中继续", { name })}
     </Button>
   )
 
@@ -111,14 +113,14 @@ export function SessionDetail({ session, connections, onDrillUsage, onContinue, 
         </div>
         <Menu.Root modal={false}>
           <Menu.Trigger asChild>
-            <IconButton icon="more" label="更多会话操作" size="sm" kind="ghost" />
+            <IconButton icon="more" label={t("更多会话操作")} size="sm" kind="ghost" />
           </Menu.Trigger>
           <Menu.Portal>
             <Menu.Content ref={glide} align="end" sideOffset={6} className="jn-popover z-[140] w-[200px] rounded-[16px] border border-jn-line bg-jn-surface p-1.5 shadow-jn-surface">
-              <MenuItem icon="copy" onSelect={() => copy(session.session_id, "会话 ID")}>复制会话 ID</MenuItem>
-              <MenuItem icon="folder" disabled={!session.cwd} onSelect={() => session.cwd && copy(session.cwd, "项目路径")}>复制项目路径</MenuItem>
-              <MenuItem icon="navUsage" onSelect={onDrillUsage}>查看用量明细</MenuItem>
-              <MenuItem icon="external" disabled={!resumable} onSelect={onContinue}>在原工具中继续</MenuItem>
+              <MenuItem icon="copy" onSelect={() => copy(session.session_id, t("会话 ID"))}>{t("复制会话 ID")}</MenuItem>
+              <MenuItem icon="folder" disabled={!session.cwd} onSelect={() => session.cwd && copy(session.cwd, t("项目路径"))}>{t("复制项目路径")}</MenuItem>
+              <MenuItem icon="navUsage" onSelect={onDrillUsage}>{t("查看用量明细")}</MenuItem>
+              <MenuItem icon="external" disabled={!resumable} onSelect={onContinue}>{t("在原工具中继续")}</MenuItem>
             </Menu.Content>
           </Menu.Portal>
         </Menu.Root>
@@ -128,17 +130,17 @@ export function SessionDetail({ session, connections, onDrillUsage, onContinue, 
         <StatusPill tone={session.status === "done" || session.status === "running" ? "success" : session.status === "failed" ? "danger" : "neutral"}>
           {statusLabel(session.status)}
         </StatusPill>
-        <Chip>{account ? accountLabel(account) : "未归属账号"}</Chip>
-        <Chip>{page ? (page.available ? `${page.total} 条消息` : "无消息正文") : "— 条消息"}</Chip>
-        <Chip>{formatTokens(consumption(session))} Token</Chip>
+        <Chip>{account ? accountLabel(account) : t("未归属账号")}</Chip>
+        <Chip>{page ? (page.available ? t("{total} 条消息", { total: page.total }) : t("无消息正文")) : t("— 条消息")}</Chip>
+        <Chip>{t("{tokens} Token", { tokens: formatTokens(consumption(session)) })}</Chip>
         <span className="min-w-0 flex-1" />
         <Tabs
           style="segment"
           value={tab}
           onChange={setTab}
           items={[
-            { key: "messages", label: "消息记录" },
-            { key: "info", label: "会话信息" },
+            { key: "messages", label: t("消息记录") },
+            { key: "info", label: t("会话信息") },
           ]}
         />
       </div>
@@ -146,14 +148,14 @@ export function SessionDetail({ session, connections, onDrillUsage, onContinue, 
       <div ref={bodyMotion} className="-mr-2 min-h-0 flex-1 overflow-y-auto border-t border-jn-line pt-3 pr-2">
         {tab === "messages" ? (
           error ? (
-            <StateBox title="会话源暂时不可读" note="读取失败不代表会话结束；旧记录保留。" action={<Button kind="soft" size="sm" icon="retry" onClick={load}>重新读取</Button>} detail={error} />
+            <StateBox title={t("会话源暂时不可读")} note={t("读取失败不代表会话结束；旧记录保留。")} action={<Button kind="soft" size="sm" icon="retry" onClick={load}>{t("重新读取")}</Button>} detail={error} />
           ) : !page ? (
-            <LoadingSurface layout="messages" label="正在读取消息" />
+            <LoadingSurface layout="messages" label={t("正在读取消息")} />
           ) : !page.available ? (
             <StateBox
-              title="这个来源未保留消息正文"
-              note="会话标题和 Token 仍可查看。不会将统计记录拼成对话内容。"
-              action={<Button kind="soft" size="sm" icon="next" onClick={() => setTab("info")}>查看会话信息</Button>}
+              title={t("这个来源未保留消息正文")}
+              note={t("会话标题和 Token 仍可查看。不会将统计记录拼成对话内容。")}
+              action={<Button kind="soft" size="sm" icon="next" onClick={() => setTab("info")}>{t("查看会话信息")}</Button>}
             />
           ) : (
             <div className="flex flex-col gap-3">
@@ -161,37 +163,37 @@ export function SessionDetail({ session, connections, onDrillUsage, onContinue, 
               {page.offset > 0 && (
                 <button type="button" onClick={loadEarlier} disabled={loadingMore} className="jn-interactive flex h-7 items-center justify-center gap-1.5 self-center rounded-full bg-jn-well px-3 text-[11.5px] font-medium text-jn-text-2 outline-none hover:bg-jn-track hover:text-jn-text">
                   <Icon name="chevronsUp" size="xs" />
-                  {loadingMore ? "正在读取…" : `加载更早的 ${page.offset} 条消息`}
+                  {loadingMore ? t("正在读取…") : t("加载更早的 {count} 条消息", { count: page.offset })}
                 </button>
               )}
               {messages.map((m, index) => <MessageView key={index} message={m} platform={platform} name={name} />)}
-              {!messages.length && <span className="text-xs text-jn-text-3">源文件里没有可显示的消息</span>}
+              {!messages.length && <span className="text-xs text-jn-text-3">{t("源文件里没有可显示的消息")}</span>}
             </div>
           )
         ) : (
-          <InfoPanel session={session} page={page} accountText={account ? accountLabel(account) : "未归属 · 本机记录未提供账号身份"} onCopy={copy} onDrillUsage={onDrillUsage} />
+          <InfoPanel session={session} page={page} accountText={account ? accountLabel(account) : t("未归属 · 本机记录未提供账号身份")} onCopy={copy} onDrillUsage={onDrillUsage} />
         )}
       </div>
 
       <div className="flex min-h-9 shrink-0 flex-wrap items-center gap-x-2.5 gap-y-2 border-t border-jn-line pt-3">
         <StatusPill tone={resumable ? "success" : "neutral"}>
-          {resumable ? "可在原工具继续" : !session.has_source ? "仅用量记录" : "仅本机只读"}
+          {resumable ? t("可在原工具继续") : !session.has_source ? t("仅用量记录") : t("仅本机只读")}
         </StatusPill>
         <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-xs text-jn-text-3">
           <Icon name="eye" size="sm" />
-          本机会话 · 只读
+          {t("本机会话 · 只读")}
         </span>
         <span className="flex-1" />
         <div className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-2">
           <Button kind="soft" size="sm" icon="bot" onClick={onCreateAutomation}>
-            创建自动化
+            {t("创建自动化")}
           </Button>
           {canCompress(session.platform)
             ? compressButton
-            : <Tip label={`${name} 暂不支持压缩（需要 Claude Code / Codex 会话）`}><span className="flex shrink-0">{compressButton}</span></Tip>}
+            : <Tip label={t("{name} 暂不支持压缩（需要 Claude Code / Codex 会话）", { name })}><span className="flex shrink-0">{compressButton}</span></Tip>}
           {resumable
             ? continueButton
-            : <Tip label={!canContinue(session.platform) ? `${name} 暂无可靠的继续入口` : "没有可读的源文件，无法定位会话"}><span className="flex shrink-0">{continueButton}</span></Tip>}
+            : <Tip label={!canContinue(session.platform) ? t("{name} 暂无可靠的继续入口", { name }) : t("没有可读的源文件，无法定位会话")}><span className="flex shrink-0">{continueButton}</span></Tip>}
         </div>
       </div>
     </section>
@@ -229,11 +231,12 @@ function clock(ts: number | null): string {
 }
 
 function MessageView({ message, platform, name }: { message: MessageDto; platform: PlatformId; name: string }) {
+  const { t } = useI18n()
   if (message.role === "user") {
     return (
       <div className="flex flex-col gap-2 rounded-[14px] bg-jn-well p-3.5">
         <div className="flex items-center justify-between">
-          <span className="text-xs font-semibold text-jn-text">你</span>
+          <span className="text-xs font-semibold text-jn-text">{t("你")}</span>
           <span className="tnum text-[11px] text-jn-text-3">{clock(message.ts)}</span>
         </div>
         <MessageMarkdown text={message.text} />
@@ -250,7 +253,7 @@ function MessageView({ message, platform, name }: { message: MessageDto; platfor
       </div>
       {message.reasoning && (
         <details className="rounded-[12px] bg-jn-well px-3 py-2">
-          <summary className="cursor-pointer text-[11.5px] text-jn-text-3">推理过程 · {message.reasoning.length} 字</summary>
+          <summary className="cursor-pointer text-[11.5px] text-jn-text-3">{t("推理过程 · {count} 字", { count: message.reasoning.length })}</summary>
           <pre className="mt-1.5 max-h-48 overflow-auto whitespace-pre-wrap break-words font-mono text-[12px] text-jn-text-3">{message.reasoning}</pre>
         </details>
       )}
@@ -261,6 +264,7 @@ function MessageView({ message, platform, name }: { message: MessageDto; platfor
 }
 
 function ToolRow({ tool }: { tool: MessageDto["tools"][number] }) {
+  const { t } = useI18n()
   const [open, setOpen] = useState(false)
   return (
     <div className="flex flex-col gap-1.5">
@@ -268,11 +272,11 @@ function ToolRow({ tool }: { tool: MessageDto["tools"][number] }) {
         <Icon name={open ? "expand" : "next"} size="xs" className="shrink-0 text-jn-text-3" />
         <Icon name="file" size="sm" className="shrink-0 text-jn-text-3" />
         <span className="min-w-0 flex-1 truncate text-xs text-jn-text">{tool.summary ? `${tool.name} · ${tool.summary}` : tool.name}</span>
-        <span className={cn("text-[11px]", tool.output ? "text-jn-text-3" : "text-jn-text-3/70")}>{tool.output ? "已完成" : "无输出记录"}</span>
+        <span className={cn("text-[11px]", tool.output ? "text-jn-text-3" : "text-jn-text-3/70")}>{tool.output ? t("已完成") : t("无输出记录")}</span>
       </button>
       <Collapse open={open}>
         <div className="rounded-[10px] bg-jn-well p-3">
-          <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words font-mono text-[12px] text-jn-text-3">{tool.output ?? "来源没有记录这次调用的输出"}</pre>
+          <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words font-mono text-[12px] text-jn-text-3">{tool.output ?? t("来源没有记录这次调用的输出")}</pre>
         </div>
       </Collapse>
     </div>
@@ -286,27 +290,29 @@ function InfoPanel({ session, page, accountText, onCopy, onDrillUsage }: {
   onCopy: (text: string, what: string) => void
   onDrillUsage: () => void
 }) {
+  const { t, isEn } = useI18n()
   const row = (label: string, value: ReactNode, copyText?: string, what?: string) => (
     <div className="flex min-h-[30px] items-center gap-3">
-      <span className="w-[60px] shrink-0 text-xs text-jn-text-3">{label}</span>
+      <span className="w-[72px] shrink-0 text-xs text-jn-text-3">{label}</span>
       <span className="min-w-0 flex-1 truncate text-xs text-jn-text">{value}</span>
-      {copyText && <IconButton icon="copy" label={`复制${what}`} size="sm" kind="ghost" onClick={() => onCopy(copyText, what!)} />}
+      {copyText && <IconButton icon="copy" label={t("复制{what}", { what })} size="sm" kind="ghost" onClick={() => onCopy(copyText, what!)} />}
     </div>
   )
   const cfg = useSettings()
   const fx = useCostFx((cfg.settings.cost_currency === "CNY" ? "CNY" : "USD") as "USD" | "CNY")
   const models = page?.models ?? []
-  const split: [string, number | null][] = [["普通输入", session.fresh_input], ["输出", session.output], ["缓存读取", session.cache_read], ["缓存写入", session.cache_write]]
+  const split: [string, number | null][] = [[t("普通输入"), session.fresh_input], [t("输出"), session.output], [t("缓存读取"), session.cache_read], [t("缓存写入"), session.cache_write]]
+  const provider = providerName(session.platform)
   return (
     <div className="flex flex-col gap-3.5">
       <div className="flex flex-col gap-2 rounded-[16px] bg-jn-well p-3.5">
-        {row("会话 ID", <span className="font-mono" title={session.session_id}>{middleEllipsis(session.session_id)}</span>, session.session_id, "会话 ID")}
-        {row("项目目录", session.cwd ?? "未识别", session.cwd ?? undefined, "项目目录")}
-        {row("数据来源", session.has_source || page?.available ? `本机 ${providerName(session.platform)} 记录` : `本机 ${providerName(session.platform)} 用量记录（无正文）`)}
-        {row("模型", models.length ? (
-          <span className="flex items-center gap-1.5"><PlatformLogo platform={session.platform as PlatformId} size={16} />{models.map(modelDisplayName).join("、")}</span>
+        {row(t("会话 ID"), <span className="font-mono" title={session.session_id}>{middleEllipsis(session.session_id)}</span>, session.session_id, t("会话 ID"))}
+        {row(t("项目目录", undefined, "info"), session.cwd ?? t("未识别"), session.cwd ?? undefined, t("项目目录", undefined, "info"))}
+        {row(t("数据来源"), session.has_source || page?.available ? t("本机 {provider} 记录", { provider }) : t("本机 {provider} 用量记录（无正文）", { provider }))}
+        {row(t("模型", undefined, "info"), models.length ? (
+          <span className="flex items-center gap-1.5"><PlatformLogo platform={session.platform as PlatformId} size={16} />{models.map(modelDisplayName).join(isEn ? ", " : "、")}</span>
         ) : "—")}
-        {row("账号归属", accountText)}
+        {row(t("账号归属"), accountText)}
       </div>
       <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
         {split.map(([label, value]) => (
@@ -318,13 +324,16 @@ function InfoPanel({ session, page, accountText, onCopy, onDrillUsage }: {
       </div>
       <div className="flex items-center gap-2.5">
         <span className="text-xs text-jn-text-3">
-          估算费用 {page && page.priced_requests ? formatMoney(convertFromUsd(page.cost, fx), fx.currency) : "—"} · {session.requests} 次调用
-          {page && page.priced_requests < page.requests ? `（${page.requests - page.priced_requests} 次未计价）` : ""}
+          {t("估算费用 {cost} · {requests} 次调用{unpriced}", {
+            cost: page && page.priced_requests ? formatMoney(convertFromUsd(page.cost, fx), fx.currency) : "—",
+            requests: session.requests,
+            unpriced: page && page.priced_requests < page.requests ? t("（{count} 次未计价）", { count: page.requests - page.priced_requests }) : "",
+          })}
         </span>
         <span className="flex-1" />
-        <Button kind="soft" size="sm" icon="next" onClick={onDrillUsage}>查看用量明细</Button>
+        <Button kind="soft" size="sm" icon="next" onClick={onDrillUsage}>{t("查看用量明细")}</Button>
       </div>
-      <p className="text-[11px] text-jn-text-3">缺少模型价格或计量字段时显示 —；账号归属不使用当前登录账号推断。</p>
+      <p className="text-[11px] text-jn-text-3">{t("缺少模型价格或计量字段时显示 —；账号归属不使用当前登录账号推断。")}</p>
     </div>
   )
 }

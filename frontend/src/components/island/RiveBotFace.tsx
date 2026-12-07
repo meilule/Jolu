@@ -99,7 +99,7 @@ export function RiveBotFace({
   useEffect(() => {
     const loaders = Object.values(RIV_ASSETS)
     if (loaders.length === 0) {
-      logFallbackOnce("未检测到 frontend/src/island/assets/bot.riv")
+      logFallbackOnce(/* i18n-ignore */ "未检测到 frontend/src/island/assets/bot.riv")
       setFailed(true)
       setReady(false)
       return
@@ -135,14 +135,14 @@ export function RiveBotFace({
           },
           onLoadError: () => {
             if (disposed) return
-            logFallbackOnce("bot.riv 加载失败")
+            logFallbackOnce(/* i18n-ignore */ "bot.riv 加载失败")
             setFailed(true)
             setReady(false)
           },
         })
       } catch {
         if (disposed) return
-        logFallbackOnce("Rive 运行时不可用")
+        logFallbackOnce(/* i18n-ignore */ "Rive 运行时不可用")
         setFailed(true)
         setReady(false)
       }

@@ -105,9 +105,36 @@ async fn forward_api(
         },
     )
     .await;
+    let is_reverse_anthropic = matches!(conversion, Conversion::ChatToAnthropic | Conversion::ResponsesToAnthropic);
+    let response = if is_reverse_anthropic {
+        crate::gateway::subscription::record_api_usage_on_end(
+            deps.clone(),
+            entry.clone(),
+            CallerProtocol::Anthropic,
+            requested_model.to_string(),
+            Some(upstream_for_log.clone()),
+            started,
+            response,
+        )
+    } else {
+        response
+    };
     let response = codec::decode_api_response(conversion, protocol, response, requested_model, &original_body).await;
     let response = if conversion != Conversion::None {
         observe_caller_timing(deps.clone(), entry, &upstream_for_log, protocol, started, response)
+    } else {
+        response
+    };
+    let response = if !is_reverse_anthropic {
+        crate::gateway::subscription::record_api_usage_on_end(
+            deps.clone(),
+            entry.clone(),
+            protocol,
+            requested_model.to_string(),
+            Some(upstream_for_log.clone()),
+            started,
+            response,
+        )
     } else {
         response
     };
@@ -258,7 +285,11 @@ pub(super) async fn execute_with_failover(
             if let Some(capture) = prepared.capture.as_ref() {
                 capture.set_route(&entry.connection_id, &entry.platform, &priced_model);
             }
-            *cell = Some((entry.platform.clone(), priced_model));
+            *cell = Some(crate::gateway::budget::RoutedTarget {
+                connection_id: entry.connection_id.clone(),
+                platform: entry.platform.clone(),
+                model: priced_model,
+            });
         }
         if !route::source_is_current(deps, &entry) {
             if last {

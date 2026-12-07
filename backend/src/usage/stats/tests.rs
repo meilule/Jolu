@@ -612,3 +612,38 @@
         drop(conn);
         let _ = std::fs::remove_file(path);
     }
+
+    #[test]
+    fn includes_cache_query_subtracts_cache_write_consistently() {
+        let base = local_ms(NaiveDate::from_ymd_opt(2026, 10, 21).unwrap());
+        let conn = crate::db::open(std::path::Path::new(":memory:")).unwrap();
+        crate::source_store::write(&conn, &[crate::source_store::Record {
+            request: RequestRecord {
+                platform: "workbuddy".into(),
+                source: "native:workbuddy:main".into(),
+                dedup_key: "wb-cw".into(),
+                session_id: None,
+                ts: base + 1_000,
+                model: Some("deepseek-v4.1-flash".into()),
+                input_tokens: Some(1_000),
+                output_tokens: Some(50),
+                cache_read_tokens: Some(600),
+                cache_write_tokens: Some(200),
+                total_tokens: Some(1_050),
+                effort: None,
+            },
+            input_semantics: "includes_cache",
+            credits: None,
+            original_credits: None,
+            billable: None,
+            context_ratio: None,
+            reasoning: None,
+            tool: None,
+            duration_ms: None,
+            first_token_ms: None,
+        }]).unwrap();
+        let o = overview(&conn, &StatsFilter { start: base, end: base + 86_400_000, ..Default::default() }).unwrap();
+        assert_eq!(o.tokens.fresh_input, Some(200));
+        let page = calls(&conn, &StatsFilter { start: base, end: base + 86_400_000, ..Default::default() }, 1).unwrap();
+        assert_eq!(page.rows[0].fresh_input, Some(200));
+    }

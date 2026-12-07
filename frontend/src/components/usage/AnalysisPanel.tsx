@@ -5,6 +5,7 @@
  * 全量模型消耗表（含倍率微标与一键补价）、以及支持「按连接 / 按平台」切换的费用归属与官方实账/积分对照卡。
  */
 import { useState } from "react"
+import { useI18n } from "@/i18n"
 import { cn } from "@/lib/utils"
 import { formatMoney, formatPercent, formatSeconds, formatTokens, modelDisplayName, modelPriceTip, share } from "@/lib/usageStats"
 import { convertFromUsd, type FxState } from "@/lib/costCurrency"
@@ -20,13 +21,15 @@ import { BarRow, Button, DataValue, MetricCard, SourceNote, StatusPill, Tabs, VI
 
 type CostGroupBy = "connection" | "platform"
 
-function relativeSync(ms?: number | null): string {
+type TranslateFn = (text: string, params?: Record<string, string | number>) => string
+
+function relativeSync(ms: number | null | undefined, t: TranslateFn): string {
   if (!ms) return ""
   const sec = Math.max(0, Math.round((Date.now() - ms) / 1000))
-  if (sec < 60) return "刚刚"
-  if (sec < 3600) return `${Math.floor(sec / 60)} 分钟前`
-  if (sec < 86400) return `${Math.floor(sec / 3600)} 小时前`
-  return `${Math.floor(sec / 86400)} 天前`
+  if (sec < 60) return t("刚刚")
+  if (sec < 3600) return t("{n} 分钟前", { n: Math.floor(sec / 60) })
+  if (sec < 86400) return t("{n} 小时前", { n: Math.floor(sec / 3600) })
+  return t("{n} 天前", { n: Math.floor(sec / 86400) })
 }
 
 function formatCredits(v: number): string {
@@ -58,9 +61,10 @@ export function AnalysisPanel({
   onOpenBudgets: () => void
   onOpenPricingForModel: (modelName: string) => void
 }) {
+  const { t } = useI18n()
   const [groupBy, setGroupBy] = useState<CostGroupBy>("connection")
-  const t = data.tokens
-  const part = (value: number | null, note: string) => `${formatPercent(share(value, t.total))} · ${note}`
+  const tokens = data.tokens
+  const part = (value: number | null, note: string) => `${formatPercent(share(value, tokens.total))} · ${note}`
   const coverage = (
     value: number | null,
     known: number | null | undefined,
@@ -68,8 +72,8 @@ export function AnalysisPanel({
     note: string,
   ) => {
     if (value != null) return part(value, note)
-    if (known == null || known === 0) return "该范围内没有可汇总的已知值"
-    return `已知部分小计 · ${unknown ?? 0} 条来源未提供`
+    if (known == null || known === 0) return t("该范围内没有可汇总的已知值")
+    return t("已知部分小计 · {count} 条来源未提供", { count: unknown ?? 0 })
   }
 
   const allModels = [...data.models].sort(
@@ -92,9 +96,10 @@ export function AnalysisPanel({
     : 0
   const showSubRef = billingScope !== "subscription" && (subRefAmount > 0 || subRefCredits > 0)
 
-  const scopeSuffix = billingScope === "api" ? "仅实付 API" : billingScope === "subscription" ? "仅订阅等价" : "全部口径"
+  const scopeSuffix = billingScope === "api" ? t("仅实付 API") : billingScope === "subscription" ? t("仅订阅等价") : t("全部口径")
 
   const tokenCards: {
+    key: string
     icon: IconName
     label: string
     scope: string
@@ -103,10 +108,10 @@ export function AnalysisPanel({
     unknown: number | undefined
     note: string
   }[] = [
-    { icon: "download", label: "未缓存输入", scope: "普通输入", exact: t.fresh_input, known: t.fresh_input_known, unknown: t.fresh_input_unknown, note: "占总 Token" },
-    { icon: "upload", label: "输出 Token", scope: "模型生成", exact: t.output, known: t.output_known, unknown: t.output_unknown, note: "占总 Token" },
-    { icon: "database", label: "缓存读取", scope: "已复用输入", exact: t.cache_read, known: t.cache_read_known, unknown: t.cache_read_unknown, note: "已复用" },
-    { icon: "layers", label: "缓存写入", scope: "新建缓存", exact: t.cache_write, known: t.cache_write_known, unknown: t.cache_write_unknown, note: "新建缓存" },
+    { key: "fresh", icon: "download", label: t("未缓存输入"), scope: t("普通输入"), exact: tokens.fresh_input, known: tokens.fresh_input_known, unknown: tokens.fresh_input_unknown, note: t("占总 Token") },
+    { key: "output", icon: "upload", label: t("输出 Token"), scope: t("模型生成"), exact: tokens.output, known: tokens.output_known, unknown: tokens.output_unknown, note: t("占总 Token") },
+    { key: "cache_read", icon: "database", label: t("缓存读取"), scope: t("已复用输入"), exact: tokens.cache_read, known: tokens.cache_read_known, unknown: tokens.cache_read_unknown, note: t("已复用") },
+    { key: "cache_write", icon: "layers", label: t("缓存写入"), scope: t("新建缓存"), exact: tokens.cache_write, known: tokens.cache_write_known, unknown: tokens.cache_write_unknown, note: t("新建缓存") },
   ]
 
   const budgetByConn = new Map((budgetStatus?.connections ?? []).map((b) => [b.connection_id, b]))
@@ -123,7 +128,7 @@ export function AnalysisPanel({
           const isPartial = item.exact === null && shown !== null
           return (
             <MetricCard
-              key={item.label}
+              key={item.key}
               title={
                 <span className="inline-flex items-center gap-1.5">
                   <Icon name={item.icon} size="sm" className="text-jn-text-3" />
@@ -133,7 +138,7 @@ export function AnalysisPanel({
               scope={item.scope}
               value={
                 shown === null ? (
-                  <DataValue state="unknown" note="未提供" />
+                  <DataValue state="unknown" note={t("未提供")} />
                 ) : (
                   <DataValue
                     state={shown === 0 ? "zero" : "value"}
@@ -148,15 +153,15 @@ export function AnalysisPanel({
                   {coverage(item.exact, item.known, item.unknown, item.note)}
                 </span>
               }
-              source={<SourceNote source="native" coverage={isPartial ? "已知部分小计" : undefined} />}
+              source={<SourceNote source="native" coverage={isPartial ? t("已知部分小计") : undefined} />}
             />
           )
         })}
       </MetricGrid>
 
-      {(t.total == null && data.requests > 0) && (
+      {(tokens.total == null && data.requests > 0) && (
         <p className="text-xs text-jn-text-3">
-          {`当前范围内 ${data.requests} 次调用中，部分来源未提供完整分项，卡片显示的是已知部分小计；模型消耗表按各来源已知值汇总。`}
+          {t("当前范围内 {count} 次调用中，部分来源未提供完整分项，卡片显示的是已知部分小计；模型消耗表按各来源已知值汇总。", { count: data.requests })}
         </p>
       )}
 
@@ -167,17 +172,17 @@ export function AnalysisPanel({
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-2 text-sm font-semibold text-jn-text">
               <Icon name="cpu" size="sm" className="text-jn-text-2" />
-              模型消耗与估算费用
+              {t("模型消耗与估算费用")}
             </span>
-            <span className="text-xs text-jn-text-3">按费用降序 ↓ · 共 {allModels.length} 个模型</span>
+            <span className="text-xs text-jn-text-3">{t("按费用降序 ↓ · 共 {count} 个模型", { count: allModels.length })}</span>
           </div>
           <div className="flex h-8 items-center gap-2.5 px-2.5 text-[11.5px] font-medium text-jn-text-3">
-            <span className="min-w-0 flex-1">模型</span>
-            <span className="w-16 text-right">调用次数</span>
-            <span className="w-16 text-right">总 Token</span>
-            <span className="w-16 text-right">缓存命中</span>
-            <span className="w-16 text-right">平均响应</span>
-            <span className="w-20 text-right">估算费用</span>
+            <span className="min-w-0 flex-1">{t("模型")}</span>
+            <span className="w-16 text-right">{t("调用次数")}</span>
+            <span className="w-16 text-right">{t("总 Token", undefined, "col")}</span>
+            <span className="w-16 text-right">{t("缓存命中")}</span>
+            <span className="w-16 text-right">{t("平均响应")}</span>
+            <span className="w-20 text-right">{t("估算费用")}</span>
           </div>
           <div className="flex max-h-[360px] flex-col gap-1 overflow-y-auto pr-0.5">
             {allModels.map((m, index) => (
@@ -217,7 +222,7 @@ export function AnalysisPanel({
                       onClick={() => onOpenPricingForModel(m.model!)}
                       className="jn-interactive cursor-pointer rounded-full bg-jn-primary-wash px-2.5 py-0.5 text-[11px] font-semibold text-jn-primary-ink hover:bg-jn-primary-soft"
                     >
-                      去补价
+                      {t("去补价")}
                     </button>
                   ) : (
                     <button
@@ -235,38 +240,42 @@ export function AnalysisPanel({
               </div>
             ))}
           </div>
-          {!allModels.length && <span className="py-4 text-xs text-jn-text-3">范围内没有模型记录</span>}
+          {!allModels.length && <span className="py-4 text-xs text-jn-text-3">{t("范围内没有模型记录")}</span>}
           <span className="flex-1" />
-          <span className="pt-1 text-[11.5px] text-jn-text-3">未计价模型可一键补价或映射 · 悬停查看价目出处与覆盖条数</span>
+          <span className="pt-1 text-[11.5px] text-jn-text-3">{t("未计价模型可一键补价或映射 · 悬停查看价目出处与覆盖条数")}</span>
         </Card>
 
         <Card className="flex flex-col gap-3 p-5">
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-2 text-sm font-semibold text-jn-text">
               <Icon name="wallet" size="sm" className="text-jn-text-2" />
-              费用归属
+              {t("费用归属")}
             </span>
             <Tabs
               style="segment"
               value={groupBy}
               onChange={setGroupBy}
               items={[
-                { key: "connection", label: "按连接" },
-                { key: "platform", label: "按平台" },
+                { key: "connection", label: t("按连接") },
+                { key: "platform", label: t("按平台") },
               ]}
             />
           </div>
 
           <div className="flex flex-col gap-1 rounded-[16px] bg-jn-primary-wash px-4 py-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[11.5px] font-medium text-jn-primary-ink">当前范围合计 · {scopeSuffix}</span>
+              <span className="text-[11.5px] font-medium text-jn-primary-ink">{t("当前范围合计 · {scope}", { scope: scopeSuffix })}</span>
               {officialUsd !== null && (
                 <span
                   className="inline-flex items-center gap-1.5 rounded-full bg-jn-surface px-2.5 py-0.5 text-[10.5px] font-semibold text-jn-text"
-                  title={data.cost.official_synced_ms ? `官方 Admin API 实账快照，同步于 ${relativeSync(data.cost.official_synced_ms)}` : "官方 Admin API 实账快照"}
+                  title={
+                    data.cost.official_synced_ms
+                      ? t("官方 Admin API 实账快照，同步于 {time}", { time: relativeSync(data.cost.official_synced_ms, t) })
+                      : t("官方 Admin API 实账快照")
+                  }
                 >
                   <span className="size-1.5 rounded-full bg-jn-info" />
-                  官方实账 {formatMoney(convertFromUsd(officialUsd, fx), fx.currency)}
+                  {t("官方实账 {amount}", { amount: formatMoney(convertFromUsd(officialUsd, fx), fx.currency) })}
                   {officialDiffPct !== null && (
                     <span className="font-mono text-jn-text-3">({officialDiffPct >= 0 ? "+" : ""}{officialDiffPct.toFixed(1)}%)</span>
                   )}
@@ -274,7 +283,7 @@ export function AnalysisPanel({
               )}
             </div>
             {totalDisplay === null ? (
-              <DataValue state="unknown" note="无已计价记录" />
+              <DataValue state="unknown" note={t("无已计价记录")} />
             ) : (
               <DataValue
                 state="estimated"
@@ -286,7 +295,7 @@ export function AnalysisPanel({
             )}
             {creditsTotal > 0 && (
               <span className="text-[11px] text-jn-text-2">
-                另含 {formatCredits(creditsTotal)} 积分 · 独立计量不折算美元
+                {t("另含 {credits} 积分 · 独立计量不折算美元", { credits: formatCredits(creditsTotal) })}
               </span>
             )}
           </div>
@@ -297,24 +306,34 @@ export function AnalysisPanel({
                 const ratio = share(c.cost, total)
                 const bInfo = c.connection_id ? budgetByConn.get(c.connection_id) : undefined
                 const modeTag = c.billing_mode === "free"
-                  ? "免费"
+                  ? t("免费")
                   : c.billing_mode === "subscription"
-                    ? "订阅等价"
+                    ? t("订阅等价", undefined, "tag")
                     : Math.abs(c.price_multiplier - 1) > 1e-4
                       ? `API · ${c.price_multiplier}×`
                       : c.connection_id
                         ? "API"
                         : ""
                 const subNote = c.official_cost_usd != null
-                  ? `官方实账 ${formatMoney(convertFromUsd(c.official_cost_usd, fx), fx.currency)}${c.official_synced_ms ? ` · 同步于 ${relativeSync(c.official_synced_ms)}` : ""}`
+                  ? c.official_synced_ms
+                    ? t("官方实账 {amount} · 同步于 {time}", { amount: formatMoney(convertFromUsd(c.official_cost_usd, fx), fx.currency), time: relativeSync(c.official_synced_ms, t) })
+                    : t("官方实账 {amount}", { amount: formatMoney(convertFromUsd(c.official_cost_usd, fx), fx.currency) })
                   : bInfo && (bInfo.daily_limit || bInfo.monthly_limit)
                     ? bInfo.daily_limit
-                      ? `日预算 ${formatMoney(convertFromUsd(bInfo.today_spend, fx), fx.currency)} / ${formatMoney(convertFromUsd(bInfo.daily_limit, fx), fx.currency)}${bInfo.exceeded ? " · 已超限" : " · 正常"}`
-                      : `月预算 ${formatMoney(convertFromUsd(bInfo.month_spend, fx), fx.currency)} / ${formatMoney(convertFromUsd(bInfo.monthly_limit!, fx), fx.currency)}${bInfo.exceeded ? " · 已超限" : " · 正常"}`
+                      ? t("日预算 {spent} / {limit} · {status}", {
+                          spent: formatMoney(convertFromUsd(bInfo.today_spend, fx), fx.currency),
+                          limit: formatMoney(convertFromUsd(bInfo.daily_limit, fx), fx.currency),
+                          status: bInfo.exceeded ? t("已超限") : t("正常"),
+                        })
+                      : t("月预算 {spent} / {limit} · {status}", {
+                          spent: formatMoney(convertFromUsd(bInfo.month_spend, fx), fx.currency),
+                          limit: formatMoney(convertFromUsd(bInfo.monthly_limit!, fx), fx.currency),
+                          status: bInfo.exceeded ? t("已超限") : t("正常"),
+                        })
                     : c.credits > 0
-                      ? `已消耗 ${formatCredits(c.credits)} 积分`
+                      ? t("已消耗 {credits} 积分", { credits: formatCredits(c.credits) })
                       : !c.connection_id
-                        ? "未绑定连接 · 按官方基准价估算"
+                        ? t("未绑定连接 · 按官方基准价估算")
                         : null
                 const barClass = c.connection_id ? VIZ_BG[vizSeriesAt(index)] : "bg-jn-viz-other"
                 return (
@@ -349,7 +368,7 @@ export function AnalysisPanel({
                   </button>
                 )
               })}
-              {!pricedConnections.length && <span className="py-4 text-xs text-jn-text-3">范围内没有可计价的连接记录</span>}
+              {!pricedConnections.length && <span className="py-4 text-xs text-jn-text-3">{t("范围内没有可计价的连接记录")}</span>}
             </div>
           ) : (
             <div className="flex flex-col gap-2">
@@ -374,23 +393,23 @@ export function AnalysisPanel({
                   />
                 )
               })}
-              {!pricedProviders.length && <span className="py-4 text-xs text-jn-text-3">范围内没有可计价的记录</span>}
+              {!pricedProviders.length && <span className="py-4 text-xs text-jn-text-3">{t("范围内没有可计价的记录")}</span>}
             </div>
           )}
 
           {showSubRef && (
             <div className="flex items-center justify-between gap-2 border-t border-jn-line pt-2 text-[11.5px]">
-              <span className="text-jn-text-3">订阅参考（不计入实付）</span>
+              <span className="text-jn-text-3">{t("订阅参考（不计入实付）")}</span>
               <span className="tnum font-mono font-semibold text-jn-text-2">
-                {subRefAmount > 0 ? `等价 ≈ ${formatMoney(convertFromUsd(subRefAmount, fx), fx.currency)}` : ""}
+                {subRefAmount > 0 ? t("等价 ≈ {amount}", { amount: formatMoney(convertFromUsd(subRefAmount, fx), fx.currency) }) : ""}
                 {subRefAmount > 0 && subRefCredits > 0 ? " · " : ""}
-                {subRefCredits > 0 ? `${formatCredits(subRefCredits)} 积分` : ""}
+                {subRefCredits > 0 ? t("{credits} 积分", { credits: formatCredits(subRefCredits) }) : ""}
               </span>
             </div>
           )}
 
           <span className="flex-1" />
-          <SourceNote source="mixed" coverage="估算、官方实账与积分分列展示 · 不含订阅月费" />
+          <SourceNote source="mixed" coverage={t("估算、官方实账与积分分列展示 · 不含订阅月费")} />
         </Card>
       </div>
     </>
@@ -402,13 +421,14 @@ function BudgetWatermarkBar({ status, fx, onManage }: {
   fx: FxState
   onManage: () => void
 }) {
+  const { t } = useI18n()
   const useMonthly = status.global_enabled && status.global_monthly_limit !== null
   const useDaily = status.global_enabled && !useMonthly && status.global_daily_limit !== null
   const title = useMonthly
-    ? "本月预算 · 全局实付 API"
+    ? t("本月预算 · 全局实付 API")
     : useDaily
-      ? "今日预算 · 全局实付 API"
-      : "连接预算监控 · 仅实付 API"
+      ? t("今日预算 · 全局实付 API")
+      : t("连接预算监控 · 仅实付 API")
   const spent = useDaily ? status.global_today_spend : status.global_month_spend
   const limit = useMonthly ? status.global_monthly_limit : useDaily ? status.global_daily_limit : null
   const pct = limit && limit > 0 ? (spent / limit) * 100 : null
@@ -418,12 +438,12 @@ function BudgetWatermarkBar({ status, fx, onManage }: {
       ? "warning"
       : "success"
   const pillLabel = status.global_exceeded
-    ? "全局已超限"
+    ? t("全局已超限")
     : status.exceeded_connections > 0
-      ? `${status.exceeded_connections} 个连接超限`
+      ? t("{count} 个连接超限", { count: status.exceeded_connections })
       : status.global_warned
-        ? `超过 ${status.warn_percent}% 预警`
-        : `预警线 ${status.warn_percent}%`
+        ? t("超过 {percent}% 预警", { percent: status.warn_percent })
+        : t("预警线 {percent}%", { percent: status.warn_percent })
 
   return (
     <Card className="flex flex-col gap-2.5 px-5 py-3.5">
@@ -443,7 +463,7 @@ function BudgetWatermarkBar({ status, fx, onManage }: {
             )}
           </span>
         )}
-        <Button kind="soft" size="sm" icon="sliders" onClick={onManage}>管理</Button>
+        <Button kind="soft" size="sm" icon="sliders" onClick={onManage}>{t("管理")}</Button>
       </div>
       <div className="flex flex-wrap items-center gap-3.5">
         <div className="relative h-2 min-w-[200px] flex-1 overflow-hidden rounded-full bg-jn-well">
@@ -459,7 +479,7 @@ function BudgetWatermarkBar({ status, fx, onManage }: {
           {limit !== null && (
             <span
               aria-hidden
-              title={`预警线 ${status.warn_percent}%`}
+              title={t("预警线 {percent}%", { percent: status.warn_percent })}
               className="absolute top-0 bottom-0 w-0.5 bg-jn-warning"
               style={{ left: `${status.warn_percent}%` }}
             />
@@ -467,9 +487,9 @@ function BudgetWatermarkBar({ status, fx, onManage }: {
         </div>
         <span className="text-[11.5px] text-jn-text-3">
           {status.projected_month_spend !== null
-            ? `预计月底 ${formatMoney(convertFromUsd(status.projected_month_spend, fx), fx.currency)} · `
+            ? t("预计月底 {amount} · ", { amount: formatMoney(convertFromUsd(status.projected_month_spend, fx), fx.currency) })
             : ""}
-          连接超限 {status.exceeded_connections} 个 · 不含订阅等价
+          {t("连接超限 {count} 个 · 不含订阅等价", { count: status.exceeded_connections })}
         </span>
       </div>
     </Card>

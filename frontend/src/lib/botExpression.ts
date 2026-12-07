@@ -1,3 +1,5 @@
+import { i18nKey, t } from "../i18n/core.ts"
+
 /**
  * 胶囊灵动岛的 bot 表情（Jolu.pen 模块 A3-5 / A3-6，设计说明 §6.1）。
  * 表情只由真实状态推出，不随机出现；同一时刻只显示优先级最高的一个。
@@ -98,29 +100,29 @@ export const SURPRISE_TOKENS = 50_000
  * `trigger` 给表情库预览面板（IslandExprLab）直接显示，避免文档、面板、代码三处各写一份。
  */
 export const BOT_NAMES: Record<BotExpr, string> = {
-  idle: "空闲", look: "看向指针", work: "工作中", refresh: "刷新中", happy: "完成",
-  surprise: "惊讶", greet: "打招呼", drag: "被拖动", peek: "贴边偷看", worry: "担心", sad: "沮丧",
-  error: "出错", sleep: "睡着", reset: "额度重置", wait: "等待额度", relay: "转发中",
+  idle: i18nKey("空闲"), look: i18nKey("看向指针"), work: i18nKey("工作中"), refresh: i18nKey("刷新中"), happy: i18nKey("完成"),
+  surprise: i18nKey("惊讶"), greet: i18nKey("打招呼"), drag: i18nKey("被拖动"), peek: i18nKey("贴边偷看"), worry: i18nKey("担心"), sad: i18nKey("沮丧"),
+  error: i18nKey("出错"), sleep: i18nKey("睡着"), reset: i18nKey("额度重置"), wait: i18nKey("等待额度"), relay: i18nKey("转发中"),
 }
 
 /** 每个表情的触发条件（表情库预览面板的说明文字） */
 export const BOT_TRIGGERS: Record<BotExpr, string> = {
-  idle: "没有会话写入 Token",
-  look: "指针悬停在胶囊上",
-  work: "有会话正在写入 Token",
-  refresh: "手动或定时刷新额度",
-  happy: "一段输出结束（增量提示收起）",
-  surprise: "单段新增 ≥ 50k Token",
-  greet: "双击展开胶囊",
-  drag: "拖动窗口中",
-  peek: "停靠在屏幕边缘且未展开",
-  worry: "任一额度窗口 ≥ 80%，或网关拒绝请求",
-  sad: "额度用尽（100%）",
-  error: "额度查询失败或连接过期",
-  sleep: "未连接，或 30 分钟内没有活动",
-  reset: "额度窗口刚重置",
-  wait: "自动化任务在等额度恢复",
-  relay: "请求正在经模型入口转发",
+  idle: i18nKey("没有会话写入 Token"),
+  look: i18nKey("指针悬停在胶囊上"),
+  work: i18nKey("有会话正在写入 Token"),
+  refresh: i18nKey("手动或定时刷新额度"),
+  happy: i18nKey("一段输出结束（增量提示收起）"),
+  surprise: i18nKey("单段新增 ≥ 50k Token"),
+  greet: i18nKey("双击展开胶囊"),
+  drag: i18nKey("拖动窗口中"),
+  peek: i18nKey("停靠在屏幕边缘且未展开"),
+  worry: i18nKey("任一额度窗口 ≥ 80%，或网关拒绝请求"),
+  sad: i18nKey("额度用尽（100%）"),
+  error: i18nKey("额度查询失败或连接过期"),
+  sleep: i18nKey("未连接，或 30 分钟内没有活动"),
+  reset: i18nKey("额度窗口刚重置"),
+  wait: i18nKey("自动化任务在等额度恢复"),
+  relay: i18nKey("请求正在经模型入口转发"),
 }
 
 export interface BotInput {
@@ -157,31 +159,31 @@ export interface BotResult {
 export function botExpression(input: BotInput): BotResult {
   const warnAt = input.warnThreshold ?? 80
   const known = input.quotaUsed.filter((value): value is number => value !== null)
-  if (input.connected && input.queryFailed) return { expr: "error", reason: "额度查询失败" }
-  if (input.relay === "rejected") return { expr: "worry", reason: "网关拒绝了请求" }
-  if (known.some((value) => value >= 100)) return { expr: "sad", reason: "额度用尽（100%）" }
-  if (input.dragging) return { expr: "drag", reason: "拖动窗口中" }
-  if (known.some((value) => value >= warnAt)) return { expr: "worry", reason: `任一额度窗口 ≥ ${warnAt}%` }
-  if (input.waiting) return { expr: "wait", reason: "自动化任务在等额度恢复" }
-  if (input.refreshing) return { expr: "refresh", reason: "正在刷新额度" }
-  if (input.relay === "in") return { expr: "relay", reason: "请求正在经模型入口转发" }
-  if (input.relay === "ok") return { expr: "happy", reason: "转发成功" }
-  if (input.working) return { expr: "work", reason: "有会话正在写入 Token" }
+  if (input.connected && input.queryFailed) return { expr: "error", reason: t("额度查询失败") }
+  if (input.relay === "rejected") return { expr: "worry", reason: t("网关拒绝了请求") }
+  if (known.some((value) => value >= 100)) return { expr: "sad", reason: t("额度用尽（100%）") }
+  if (input.dragging) return { expr: "drag", reason: t("拖动窗口中") }
+  if (known.some((value) => value >= warnAt)) return { expr: "worry", reason: t("任一额度窗口 ≥ {percent}%", { percent: warnAt }) }
+  if (input.waiting) return { expr: "wait", reason: t("自动化任务在等额度恢复") }
+  if (input.refreshing) return { expr: "refresh", reason: t("正在刷新额度") }
+  if (input.relay === "in") return { expr: "relay", reason: t("请求正在经模型入口转发") }
+  if (input.relay === "ok") return { expr: "happy", reason: t("转发成功") }
+  if (input.working) return { expr: "work", reason: t("有会话正在写入 Token") }
   const shot = input.shot ?? null
-  if (shot && shot !== "greet") return { expr: shot, reason: SHOT_REASON[shot] }
-  if (!input.connected) return { expr: "sleep", reason: "未连接" }
-  if ((input.inactiveMs ?? 0) >= SLEEP_AFTER_MS) return { expr: "sleep", reason: "30 分钟内没有会话写入与网关请求" }
-  if (shot) return { expr: shot, reason: SHOT_REASON[shot] }
-  if (input.docked) return { expr: "peek", reason: "贴边停靠" }
-  if (input.hover) return { expr: "look", reason: "指针悬停在胶囊上" }
-  return { expr: "idle", reason: "没有会话写入 Token" }
+  if (shot && shot !== "greet") return { expr: shot, reason: t(SHOT_REASON[shot]) }
+  if (!input.connected) return { expr: "sleep", reason: t("未连接") }
+  if ((input.inactiveMs ?? 0) >= SLEEP_AFTER_MS) return { expr: "sleep", reason: t("30 分钟内没有会话写入与网关请求") }
+  if (shot) return { expr: shot, reason: t(SHOT_REASON[shot]) }
+  if (input.docked) return { expr: "peek", reason: t("贴边停靠") }
+  if (input.hover) return { expr: "look", reason: t("指针悬停在胶囊上") }
+  return { expr: "idle", reason: t("没有会话写入 Token") }
 }
 
 const SHOT_REASON: Record<BotShot, string> = {
-  happy: "本段输出结束",
-  surprise: "单段新增 ≥ 50k Token",
-  greet: "双击展开",
-  reset: "额度窗口刚重置",
+  happy: i18nKey("本段输出结束"),
+  surprise: i18nKey("单段新增 ≥ 50k Token"),
+  greet: i18nKey("双击展开"),
+  reset: i18nKey("额度窗口刚重置"),
 }
 
 /** 一次性表情的停留时长 */

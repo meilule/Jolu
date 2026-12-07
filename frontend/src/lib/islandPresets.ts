@@ -1,4 +1,5 @@
 import { DEFAULT_ISLAND_LINKAGE, type IslandLinkageDto } from "./api.ts"
+import { i18nKey, t } from "../i18n/core.ts"
 
 export type CapsulePresetId = "default" | "focus" | "minimal"
 export type DetectedCapsulePreset = CapsulePresetId | "custom"
@@ -28,9 +29,9 @@ export interface CapsulePresetSpec {
 export const CAPSULE_PRESETS: CapsulePresetSpec[] = [
   {
     id: "default",
-    title: "灵动默认",
-    badge: "推荐",
-    desc: "实时流向、额度预警与 Bot 互动全部开启，体验完整",
+    title: i18nKey("灵动默认"),
+    badge: i18nKey("推荐"),
+    desc: i18nKey("实时流向、额度预警与 Bot 互动全部开启，体验完整"),
     barWidth: 74,
     showBubble: true,
     patch: {
@@ -48,9 +49,9 @@ export const CAPSULE_PRESETS: CapsulePresetSpec[] = [
   },
   {
     id: "focus",
-    title: "专注编码",
-    badge: "低打扰",
-    desc: "保留路由流向与额度预警，关闭彩带、剧场与戳一戳",
+    title: i18nKey("专注编码"),
+    badge: i18nKey("低打扰"),
+    desc: i18nKey("保留路由流向与额度预警，关闭彩带、剧场与戳一戳"),
     barWidth: 62,
     showBubble: false,
     patch: {
@@ -68,9 +69,9 @@ export const CAPSULE_PRESETS: CapsulePresetSpec[] = [
   },
   {
     id: "minimal",
-    title: "极简安静",
-    badge: "极简",
-    desc: "仅留 Bot 额度双环与今日 Token，最轻巧的桌面常驻",
+    title: i18nKey("极简安静"),
+    badge: i18nKey("极简"),
+    desc: i18nKey("仅留 Bot 额度双环与今日 Token，最轻巧的桌面常驻"),
     barWidth: 42,
     showBubble: false,
     patch: {
@@ -109,8 +110,9 @@ export function detectCapsulePreset(linkage: IslandLinkageDto): DetectedCapsuleP
 }
 
 export function capsulePresetLabel(id: DetectedCapsulePreset): string {
-  if (id === "custom") return "自定义"
-  return CAPSULE_PRESETS.find((preset) => preset.id === id)?.title ?? "自定义"
+  if (id === "custom") return t("自定义")
+  const title = CAPSULE_PRESETS.find((preset) => preset.id === id)?.title
+  return title ? t(title) : t("自定义")
 }
 
 export function capsulePresetPatch(id: CapsulePresetId): Partial<IslandLinkageDto> {

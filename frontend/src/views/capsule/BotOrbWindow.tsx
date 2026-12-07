@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { translateDynamic, useI18n } from "@/i18n"
 import { MotionProvider, m, SPRING } from "@/motion"
 import { Bot, type BotRing } from "@/components/island/Bot"
 import { OrbRadialWheel } from "@/components/island/OrbRadialWheel"
@@ -12,8 +13,8 @@ import {
   OrbQuickNoteOverlay,
   OrbRingTimerPicker,
   nextOrbAccessory,
-  type OrbAccessory,
 } from "@/components/island/OrbUtilities"
+import { useBotOrbConfig } from "@/hooks/useBotOrbConfig"
 import { useIslandWindowModel } from "@/hooks/useIslandWindowModel"
 import { api, isTauri, listenEvent, type BotOrbStageInfoDto } from "@/lib/api"
 import { EVENTS } from "@/lib/events"
@@ -48,22 +49,12 @@ import type { BotExpr, BotProp } from "@/lib/botExpression"
 import { cn } from "@/lib/utils"
 import "@/components/island/capsule.css"
 
-const ACCESSORY_STORAGE_KEY = "jolu.botOrb.accessory.v1"
 const NOTE_STORAGE_KEY = "jolu.botOrb.quickNote.v1"
-const WHEEL_HOLD_MS = 260
 const PREVIEW_SANDBOX_W = 760
 const PREVIEW_SANDBOX_H = 480
 const PREVIEW_OWNER_CENTER: Point2D = { x: PREVIEW_SANDBOX_W / 2, y: 42 }
 
 type ActiveUtility = null | "breath" | "food" | "mirror" | "timer" | "note"
-
-function readStoredAccessory(): OrbAccessory {
-  try {
-    const raw = window.localStorage.getItem(ACCESSORY_STORAGE_KEY)
-    if (ORB_ACCESSORIES.some((a) => a.id === raw)) return raw as OrbAccessory
-  } catch { /* ignore */ }
-  return "none"
-}
 
 function readStoredNote(): string {
   try {
@@ -85,6 +76,7 @@ function formatTimerClock(seconds: number): string {
  * - 浏览器预览模式自动提供 760×480 桌面沙盒，可完整体验抛投弹跳、磁吸回巢、摸头摇晕与三盘 360° 轮盘。
  */
 export function BotOrbWindow() {
+  const { t, locale } = useI18n()
   const [dragging, setDragging] = useState(false)
   const model = useIslandWindowModel({ capsule: true, mode: "collapsed", peek: false, dragging })
   const { data, settings, linkage, gateway, live } = model
@@ -92,9 +84,10 @@ export function BotOrbWindow() {
   const muted = Boolean(settings.dnd) || !linkage.bot_orb_sound
   const touchPlayEnabled = Boolean(linkage.bot_orb_touch_play)
   const autoHideEnabled = Boolean(linkage.bot_orb_auto_hide)
+  const { config: orbConfig, update: updateOrbConfig } = useBotOrbConfig()
+  const accessory = orbConfig.accessory
 
   // ── 互动与微表情状态 ──
-  const [accessory, setAccessory] = useState<OrbAccessory>(readStoredAccessory)
   const [noteText, setNoteText] = useState<string>(readStoredNote)
   const [napping, setNapping] = useState(false)
   const [petting, setPetting] = useState(false)
@@ -223,14 +216,14 @@ export function BotOrbWindow() {
           playOrbChimeSound(muted)
           setFlipSeq((s) => s + 1)
           setConfettiSeq((s) => s + 1)
-          showBubble("专注时间到啦！起来喝口水 ✨", 4200)
+          showBubble(t("专注时间到啦！起来喝口水 ✨"), 4200)
           return null
         }
         return prev - 1
       })
     }, 1000)
     return () => window.clearInterval(id)
-  }, [timerSec, muted, showBubble])
+  }, [timerSec, muted, showBubble, t])
 
   // 上报 300×300 单舞台圆形 HitRect：始终按精确圆形穿透，仅在拖拽期间临时关闭穿透，绝不锁死轮盘/桌面点击
   const hitMode: OrbHitMode = wheel.open ? "wheel" : utility !== null ? "utility" : "idle"
@@ -310,26 +303,29 @@ export function BotOrbWindow() {
     playOrbRecallSound(muted)
     if (!isTauri) {
       setPreviewRecalled(true)
-      showBubble("已咻地吸回主胶囊！")
+      showBubble(t("已咻地吸回主胶囊！"))
       return
     }
     void api.botOrbRecall().catch(() => {})
-  }, [muted, showBubble])
+  }, [muted, showBubble, t])
 
-  const currentAccessoryLabel = useMemo(
-    () => ORB_ACCESSORIES.find((a) => a.id === accessory)?.label,
-    [accessory],
-  )
+  const currentAccessoryLabel = useMemo(() => {
+    const label = ORB_ACCESSORIES.find((a) => a.id === accessory)?.label
+    return label ? t(label) : undefined
+  }, [accessory, t])
   const decks = useMemo(
     () =>
-      buildOrbWheelDecks({
-        relayRunning: Boolean(gateway.relay),
-        napping,
-        noiseOn,
-        accessoryLabel: accessory === "none" ? undefined : currentAccessoryLabel,
-        timerLabel: timerSec !== null ? formatTimerClock(timerSec) : null,
-      }),
-    [gateway.relay, napping, noiseOn, accessory, currentAccessoryLabel, timerSec],
+      buildOrbWheelDecks(
+        {
+          relayRunning: Boolean(gateway.relay),
+          napping,
+          noiseOn,
+          accessoryLabel: accessory === "none" ? undefined : currentAccessoryLabel,
+          timerLabel: timerSec !== null ? formatTimerClock(timerSec) : null,
+        },
+        orbConfig.decks,
+      ),
+    [gateway.relay, napping, noiseOn, accessory, currentAccessoryLabel, timerSec, locale, orbConfig.decks],
   )
 
   const executeSkill = useCallback((id: OrbSkillId) => {
@@ -342,7 +338,7 @@ export function BotOrbWindow() {
     }
     if (id === "checkin") {
       if (!isTauri) {
-        showBubble("预览：已触发一键签到")
+        showBubble(t("预览：已触发一键签到"))
         return
       }
       void (async () => {
@@ -355,7 +351,7 @@ export function BotOrbWindow() {
             void api.openMainSection("checkin")
             return
           }
-          showBubble("正在检查签到…")
+          showBubble(t("正在检查签到…"))
           let claimed = 0
           for (const account of targets) {
             const st = await checkinApi.status(account.id).catch(() => null)
@@ -365,7 +361,7 @@ export function BotOrbWindow() {
             }
           }
           if (claimed > 0) setConfettiSeq((s) => s + 1)
-          showBubble(claimed > 0 ? `已签到 ${claimed} 个账号 ✨` : "今日没有待签到账号")
+          showBubble(claimed > 0 ? t("已签到 {count} 个账号 ✨", { count: claimed }) : t("今日没有待签到账号"))
         } catch {
           void api.openMainSection("checkin")
         }
@@ -374,28 +370,28 @@ export function BotOrbWindow() {
     }
     if (id === "refresh") {
       if (!isTauri) {
-        showBubble("预览：已刷新额度")
+        showBubble(t("预览：已刷新额度"))
         return
       }
       void api.islandAction("refresh", null)
-        .then(() => showBubble("已触发全局额度刷新"))
-        .catch(() => showBubble("刷新失败"))
+        .then(() => showBubble(t("已触发全局额度刷新")))
+        .catch(() => showBubble(t("刷新失败")))
       return
     }
     if (id === "toggle_relay") {
       if (!isTauri) {
-        showBubble("预览：已切换模型中转")
+        showBubble(t("预览：已切换模型中转"))
         return
       }
       const nextMode = gateway.relay ? "observe" : "relay"
       void gatewayApi.setMode(nextMode, gateway.status?.default_connection ?? null)
-        .then(() => showBubble(nextMode === "relay" ? "已开启本地模型中转" : "已切回只读观察模式"))
-        .catch(() => showBubble("切换中转失败"))
+        .then(() => showBubble(nextMode === "relay" ? t("已开启本地模型中转") : t("已切回只读观察模式")))
+        .catch(() => showBubble(t("切换中转失败")))
       return
     }
     if (id === "open_session") {
       if (!isTauri) {
-        showBubble("预览：打开最近会话")
+        showBubble(t("预览：打开最近会话"))
         return
       }
       const top = data.sessions?.[0]
@@ -405,7 +401,7 @@ export function BotOrbWindow() {
     }
     if (id === "new_automation") {
       if (!isTauri) {
-        showBubble("预览：新建自动化任务")
+        showBubble(t("预览：新建自动化任务"))
         return
       }
       const top = data.sessions?.[0]
@@ -419,17 +415,16 @@ export function BotOrbWindow() {
       setCoffeeBoost(true)
       setConfettiSeq((s) => s + 1)
       playOrbChimeSound(muted)
-      showBubble("咕噜咕噜 ☕ 能量拉满！")
+      showBubble(t("咕噜咕噜 ☕ 能量拉满！"))
       window.clearTimeout(coffeeTimerRef.current)
       coffeeTimerRef.current = window.setTimeout(() => setCoffeeBoost(false), 3200)
       return
     }
     if (id === "cycle_accessory") {
       const next = nextOrbAccessory(accessory)
-      setAccessory(next.id)
-      try { window.localStorage.setItem(ACCESSORY_STORAGE_KEY, next.id) } catch { /* ignore */ }
+      updateOrbConfig({ accessory: next.id })
       playOrbPopSound(muted)
-      showBubble(next.id === "none" ? "卸下装扮，回归极简" : `已戴上「${next.label}」✨`)
+      showBubble(next.id === "none" ? t("卸下装扮，回归极简") : t("已戴上「{label}」✨", { label: t(next.label) }))
       return
     }
     if (id === "breath_478") {
@@ -447,13 +442,13 @@ export function BotOrbWindow() {
       setFlipSeq((s) => s + 1)
       setConfettiSeq((s) => s + 1)
       playOrbChimeSound(muted)
-      showBubble("360° 空中转体成功 🎉")
+      showBubble(t("360° 空中转体成功 🎉"))
       return
     }
     if (id === "toggle_nap") {
       setNapping((prev) => {
         const next = !prev
-        showBubble(next ? "进入小憩模式 Zzz…" : "伸个懒腰，醒来啦！")
+        showBubble(next ? t("进入小憩模式 Zzz…") : t("伸个懒腰，醒来啦！"))
         return next
       })
       return
@@ -471,14 +466,14 @@ export function BotOrbWindow() {
     if (id === "eyedropper") {
       const EyeDropperCtor = (window as unknown as { EyeDropper?: new () => { open: () => Promise<{ sRGBHex: string }> } }).EyeDropper
       if (!EyeDropperCtor) {
-        showBubble("当前内核暂不支持 EyeDropper 取色")
+        showBubble(t("当前内核暂不支持 EyeDropper 取色"))
         return
       }
       void new EyeDropperCtor()
         .open()
         .then(({ sRGBHex }) => {
           void navigator.clipboard?.writeText(sRGBHex).catch(() => {})
-          showBubble(`已取色并复制 ${sRGBHex.toUpperCase()}`, 3200)
+          showBubble(t("已取色并复制 {hex}", { hex: sRGBHex.toUpperCase() }), 3200)
         })
         .catch(() => {})
       return
@@ -487,11 +482,11 @@ export function BotOrbWindow() {
       if (noiseEngineRef.current.isRunning()) {
         noiseEngineRef.current.stop()
         setNoiseOn(false)
-        showBubble("已关闭专注白噪")
+        showBubble(t("已关闭专注白噪"))
       } else {
         noiseEngineRef.current.start()
         setNoiseOn(true)
-        showBubble("已开启柔和雨声白噪 🌧️")
+        showBubble(t("已开启柔和雨声白噪 🌧️"))
       }
       return
     }
@@ -513,7 +508,7 @@ export function BotOrbWindow() {
       if (isTauri) scheduleOrbMove(settled.x, settled.y)
       else setPreviewCenter({ x: settled.x, y: settled.y })
       setEdgePeek(settled.edgePeek)
-      showBubble("已停靠在任务栏顶边")
+      showBubble(t("已停靠在任务栏顶边"))
     }
   }, [
     accessory,
@@ -525,6 +520,8 @@ export function BotOrbWindow() {
     recallToCapsule,
     scheduleOrbMove,
     showBubble,
+    t,
+    updateOrbConfig,
   ])
 
   // ── 核心圆球指针交互：点开着的轮盘中心即关闭 · 自由悬浮拖动/磁吸回巢 + 260ms 长按 360° 轮盘 + 3连戳翻滚 ──
@@ -578,7 +575,7 @@ export function BotOrbWindow() {
       modeState = "wheel"
       suppressClickRef.current = true
       setWheel({ open: true, holding: true, activeId: null })
-    }, WHEEL_HOLD_MS)
+    }, orbConfig.wheelHoldMs)
 
     const onMove = (ev: PointerEvent) => {
       const dx = ev.clientX - startClientX
@@ -622,19 +619,19 @@ export function BotOrbWindow() {
           })
         }
 
-        // 摇晕彩蛋检测（1s 内换向 ≥ 4 次；受「桌宠触摸彩蛋」开关控制）
-        if (touchPlayEnabled && shakeDetectorRef.current.push(latestCenter.x, now)) {
+        // 摇晕彩蛋检测（1s 内换向 ≥ 4 次；受「桌宠触摸彩蛋」+ 独立开关控制）
+        if (touchPlayEnabled && orbConfig.shakeDizzyEnabled && shakeDetectorRef.current.push(latestCenter.x, now)) {
           setDizzy(true)
           setNapping(false)
-          showBubble("别摇啦要吐了 😵‍💫", 2800)
+          showBubble(t("别摇啦要吐了 😵‍💫"), 2800)
           window.clearTimeout(dizzyTimerRef.current)
           dizzyTimerRef.current = window.setTimeout(() => setDizzy(false), 2800)
         }
 
-        // 128px 靠近预扩展主胶囊 + 60px 磁吸回巢预判
+        // 128px 靠近预扩展主胶囊 + 磁吸回巢预判
         const ownerCenter = isTauri ? stageInfoRef.current?.owner_center : PREVIEW_OWNER_CENTER
         syncApproaching(isWithinApproachZone(latestCenter, ownerCenter))
-        setMagnetHover(isWithinRecallMagnet(latestCenter, ownerCenter))
+        setMagnetHover(isWithinRecallMagnet(latestCenter, ownerCenter, orbConfig.recallRadiusPx))
       }
     }
 
@@ -669,7 +666,7 @@ export function BotOrbWindow() {
       if (modeState === "dragging") {
         setDragging(false)
         const ownerCenter = isTauri ? stageInfoRef.current?.owner_center : PREVIEW_OWNER_CENTER
-        if (isWithinRecallMagnet(latestCenter, ownerCenter)) {
+        if (isWithinRecallMagnet(latestCenter, ownerCenter, orbConfig.recallRadiusPx)) {
           recallToCapsule()
           return
         }
@@ -693,11 +690,11 @@ export function BotOrbWindow() {
     window.addEventListener("pointerup", onUp)
     window.addEventListener("pointercancel", onUp)
     window.addEventListener("blur", onUp)
-  }, [decks, executeSkill, recallToCapsule, scheduleOrbMove, showBubble, syncApproaching, touchPlayEnabled, wheel.holding, wheel.open])
+  }, [decks, executeSkill, orbConfig.recallRadiusPx, orbConfig.shakeDizzyEnabled, orbConfig.wheelHoldMs, recallToCapsule, scheduleOrbMove, showBubble, syncApproaching, touchPlayEnabled, wheel.holding, wheel.open, t])
 
   // 摸头杀检测：在圆球上缓慢轻揉 ≥ 600ms 触发开心弯月眼 + 薄荷波纹
   const onOrbPointerMoveForPet = useCallback(() => {
-    if (!touchPlayEnabled || dragging || wheel.open || utility !== null || dizzy) return
+    if (!touchPlayEnabled || !orbConfig.petEnabled || dragging || wheel.open || utility !== null || dizzy) return
     const now = performance.now()
     const gap = now - lastPetAtRef.current
     lastPetAtRef.current = now
@@ -708,14 +705,14 @@ export function BotOrbWindow() {
         setPetting(true)
         setNapping(false)
         playOrbChimeSound(muted)
-        showBubble("呼噜呼噜～好舒服 ✨", 1800)
+        showBubble(t("呼噜呼噜～好舒服 ✨"), 1800)
         window.clearTimeout(petTimerRef.current)
         petTimerRef.current = window.setTimeout(() => setPetting(false), 1800)
       }
     } else if (gap >= 220) {
       petAccumMsRef.current = 0
     }
-  }, [touchPlayEnabled, dragging, wheel.open, utility, dizzy, petting, muted, showBubble])
+  }, [touchPlayEnabled, orbConfig.petEnabled, dragging, wheel.open, utility, dizzy, petting, muted, showBubble, t])
 
   // 连戳 3 次触发 360° 翻滚
   const onOrbClick = useCallback((event: React.MouseEvent) => {
@@ -723,18 +720,18 @@ export function BotOrbWindow() {
       suppressClickRef.current = false
       return
     }
-    if (!touchPlayEnabled) return
+    if (!touchPlayEnabled || !orbConfig.tripleFlipEnabled) return
     if (event.detail > 1) return
     const now = Date.now()
-    tapTimesRef.current = [...tapTimesRef.current.filter((t) => now - t <= 1200), now]
+    tapTimesRef.current = [...tapTimesRef.current.filter((ts) => now - ts <= 1200), now]
     if (tapTimesRef.current.length >= 3) {
       tapTimesRef.current = []
       setFlipSeq((s) => s + 1)
       setConfettiSeq((s) => s + 1)
       playOrbPopSound(muted)
-      showBubble("嘿咻！原地 360° 翻滚 ✨", 2000)
+      showBubble(t("嘿咻！原地 360° 翻滚 ✨"), 2000)
     }
-  }, [touchPlayEnabled, muted, showBubble])
+  }, [touchPlayEnabled, orbConfig.tripleFlipEnabled, muted, showBubble, t])
 
   // 计算 Bot 实时表情与额度环
   const approvalUrgent = Boolean(
@@ -763,7 +760,7 @@ export function BotOrbWindow() {
     if (timerSec !== null && timerTotalSec > 0) {
       const pct = Math.round(((timerTotalSec - timerSec) / timerTotalSec) * 100)
       return [
-        { p: pct, geometry: "arc", color: "var(--pn-capsule-orange)", aria: `专注计时 ${formatTimerClock(timerSec)}` },
+        { p: pct, geometry: "arc", color: "var(--pn-capsule-orange)", aria: t("专注计时 {clock}", { clock: formatTimerClock(timerSec) }) },
       ]
     }
     // 与胶囊卡片共用同一套选择逻辑（按档位去重 + 环序），球和卡片不会各画一套
@@ -774,10 +771,10 @@ export function BotOrbWindow() {
         geometry: ring.geometry,
         color: windowRingColor(q.key, data.platform),
         warn: q.usedPercent !== null && q.usedPercent >= 80,
-        aria: q.windowName,
+        aria: translateDynamic(q.windowName),
       }
     })
-  }, [timerSec, timerTotalSec, data.quotas, data.platform])
+  }, [timerSec, timerTotalSec, data.quotas, data.platform, t])
 
   const shouldPeekOffset =
     autoHideEnabled && !dragging && !wheel.open && utility === null && !hoverOrb && (edgePeek !== null || fullscreenBusy)
@@ -820,20 +817,22 @@ export function BotOrbWindow() {
       />
 
       {/* 环内轻量化实用模式（零多余弹窗） */}
-      {utility === "breath" && <OrbBreathOverlay onClose={() => setUtility(null)} />}
+      {utility === "breath" && <OrbBreathOverlay pattern={orbConfig.breathPattern} onClose={() => setUtility(null)} />}
       {utility === "food" && (
         <OrbFoodSpinnerOverlay
           onWinner={(food) => {
             setConfettiSeq((s) => s + 1)
             playOrbChimeSound(muted)
-            showBubble(`决定啦：今天吃「${food}」🍜`, 3600)
+            showBubble(t("决定啦：今天吃「{food}」🍜", { food: t(food) }))
           }}
           onClose={() => setUtility(null)}
         />
       )}
-      {utility === "mirror" && <OrbMirrorOverlay onClose={() => setUtility(null)} />}
+      {utility === "mirror" && <OrbMirrorOverlay mirrored={orbConfig.mirrorFlipped} onClose={() => setUtility(null)} />}
       {utility === "timer" && (
         <OrbRingTimerPicker
+          presets={orbConfig.timerPresets}
+          defaultMinutes={orbConfig.defaultTimerMinutes}
           remainingSec={timerSec}
           onStart={(minutes) => {
             const total = minutes * 60
@@ -841,12 +840,12 @@ export function BotOrbWindow() {
             setTimerSec(total)
             setUtility(null)
             playOrbPopSound(muted)
-            showBubble(`专注倒计时 ${minutes} 分钟开始 ⏱️`)
+            showBubble(t("专注倒计时 {minutes} 分钟开始 ⏱️", { minutes }))
           }}
           onCancelTimer={() => {
             setTimerSec(null)
             setUtility(null)
-            showBubble("已停止计时")
+            showBubble(t("已停止计时"))
           }}
           onClose={() => setUtility(null)}
         />
@@ -897,8 +896,8 @@ export function BotOrbWindow() {
           }}
           title={
             wheel.open
-              ? "点击小 Bot、空白底盘、桌面外部或按 Esc 关闭轮盘"
-              : "自由拖动悬浮 · 长按/右键开 360° 技能盘 · 慢揉摸头 · 双击吸回主岛"
+              ? t("点击小 Bot、空白底盘、桌面外部或按 Esc 关闭轮盘")
+              : t("自由拖动悬浮 · 长按/右键开 360° 技能盘 · 慢揉摸头 · 双击吸回主岛")
           }
           style={{
             left: ORB_CENTER - 38,
@@ -922,8 +921,11 @@ export function BotOrbWindow() {
             />
           )}
 
-          {/* 严格 70×70 1:1 grid 居中正圆，彻底消除 inline-flex baseline 导致的纵向拉伸椭圆 */}
-          <div className="relative grid size-[70px] shrink-0 aspect-square place-items-center rounded-full bg-[#121614]/94 shadow-[0_12px_28px_rgba(0,0,0,0.48)] ring-1 ring-white/15">
+          {/* 严格 70×70 1:1 grid 居中正圆，并按设置直径等比缩放，彻底消除 inline-flex baseline 导致的纵向拉伸椭圆 */}
+          <div
+            style={orbConfig.diameter === 68 ? undefined : { transform: `scale(${orbConfig.diameter / 68})` }}
+            className="relative grid size-[70px] shrink-0 aspect-square place-items-center rounded-full bg-[#121614]/94 shadow-[0_12px_28px_rgba(0,0,0,0.48)] ring-1 ring-white/15 transition-transform duration-200"
+          >
             <Bot
               size={62}
               ringWidth={3.2}
@@ -945,7 +947,7 @@ export function BotOrbWindow() {
       )}
 
       {/* 顶部微气泡（磁吸提示 / 摇晕 / 审批提醒 / 技能回执 / 番茄钟） */}
-      {(magnetHover || bubble || (approvalUrgent && data.approvalAlert) || timerSec !== null) && !wheel.open && (
+      {(magnetHover || bubble || (approvalUrgent && data.approvalAlert) || timerSec !== null) && !wheel.open && utility !== "food" && utility !== "mirror" && (
         <div
           role="status"
           className={cn(
@@ -958,7 +960,7 @@ export function BotOrbWindow() {
           )}
         >
           {magnetHover
-            ? "松手吸回主岛 ↵"
+            ? t("松手吸回主岛 ↵")
             : bubble
               ? bubble
               : approvalUrgent && data.approvalAlert
@@ -988,7 +990,7 @@ export function BotOrbWindow() {
       <div className="flex flex-col items-center gap-3">
         <div className="flex flex-wrap items-center justify-center gap-2 text-xs text-jn-text-2">
           <span className="rounded-full border border-jn-line bg-jn-surface px-3 py-1">
-            拖拽圆球自由悬浮 · 拖近顶部胶囊 60px 磁吸回巢 · 慢揉摸头 · 来回摇晃摇晕 · 长按/右键开 360° 技能盘（滚轮切 3 盘）
+            {t("拖拽圆球自由悬浮 · 拖近顶部胶囊 60px 磁吸回巢 · 慢揉摸头 · 来回摇晃摇晕 · 长按/右键开 360° 技能盘（滚轮切 3 盘）")}
           </span>
           {previewRecalled && (
             <button
@@ -999,7 +1001,7 @@ export function BotOrbWindow() {
               }}
               className="jn-interactive cursor-pointer rounded-full border border-jn-primary bg-jn-primary-soft px-3 py-1 font-semibold text-jn-primary-ink"
             >
-              重新拔出独立圆球
+              {t("重新拔出独立圆球")}
             </button>
           )}
         </div>
@@ -1019,12 +1021,12 @@ export function BotOrbWindow() {
             )}
           >
             <span className="size-4 rounded-full border border-dashed border-[var(--pn-capsule-green)]/70" />
-            <span>{previewRecalled ? "主胶囊 · 小 Bot 已回巢" : "主胶囊 · 拖到这里 60px 磁吸回巢"}</span>
+            <span>{previewRecalled ? t("主胶囊 · 小 Bot 已回巢") : t("主胶囊 · 拖到这里 60px 磁吸回巢")}</span>
           </div>
 
           {/* 模拟底部任务栏顶边 */}
           <div className="pointer-events-none absolute inset-x-0 bottom-0 flex h-7 items-center justify-center border-t border-white/10 bg-black/45 text-[10px] text-white/45">
-            Windows 任务栏顶边（松手自由悬浮在屏幕任意处，也可在生活盘一键停靠此处）
+            {t("Windows 任务栏顶边（松手自由悬浮在屏幕任意处，也可在生活盘一键停靠此处）")}
           </div>
 
           {!previewRecalled && (

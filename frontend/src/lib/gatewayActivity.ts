@@ -6,6 +6,7 @@
  *   gateway-route        每个请求结束（含被拒与失败），与开始事件带同一个 request_id
  */
 import type { RouteLogDto } from "./gatewayApi"
+import { t } from "../i18n/core.ts"
 
 export interface RouteStartEvent {
   request_id: number
@@ -219,15 +220,15 @@ export function mergeSnapshot(
 
 /** 被拒 / 失败原因：以状态码为准，与 gateway/route.rs 的拒绝分支一一对应 */
 export function rejectReason(status: number | null, phase: ActiveRelay["phase"]): string {
-  if (phase === "failed") return status ? `上游返回 ${status}` : "上游不可达"
+  if (phase === "failed") return status ? t("上游返回 {status}", { status }) : t("上游不可达")
   switch (status) {
-    case 429: return "冷却中"
-    case 401: return "凭据已失效"
-    case 402: return "额度已用尽"
-    case 503: return "已暂停"
-    case 404: return "来源不存在"
-    case 400: return "请求无效"
-    default: return status ? `被拒 ${status}` : "被拒"
+    case 429: return t("冷却中")
+    case 401: return t("凭据已失效")
+    case 402: return t("额度已用尽")
+    case 503: return t("已暂停")
+    case 404: return t("来源不存在")
+    case 400: return t("请求无效")
+    default: return status ? t("被拒 {status}", { status }) : t("被拒")
   }
 }
 
@@ -237,5 +238,5 @@ export const formatDuration = (ms: number | null) => (ms == null ? "—" : ms < 
 /** 「今日经网关」次数的展示：流水被截断时只是下限，写成「≥N」 */
 export function todayTotalText(state: Pick<ActivityState, "today" | "todayPartial">): string {
   const total = state.today.ok + state.today.rejected + state.today.failed
-  return `${state.todayPartial ? "≥" : ""}${total} 次`
+  return state.todayPartial ? t("≥{total} 次", { total }) : t("{total} 次", { total })
 }

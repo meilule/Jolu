@@ -22,6 +22,7 @@
  */
 import type { ReactNode } from "react"
 import { cn } from "@/lib/utils"
+import { useI18n } from "@/i18n"
 import { useGlidePill } from "@/motion"
 
 export interface SidebarProps {
@@ -38,6 +39,7 @@ export interface SidebarProps {
 }
 
 export function Sidebar({ collapsed, logo, toggle, children, footer, className }: SidebarProps) {
+  const { t } = useI18n()
   const hoverGlide = useGlidePill({
     selector: "button",
     background: "color-mix(in oklab, var(--jn-surface) 65%, transparent)",
@@ -46,7 +48,7 @@ export function Sidebar({ collapsed, logo, toggle, children, footer, className }
 
   return (
     <aside
-      aria-label="主导航"
+      aria-label={t("主导航")}
       data-collapsed={collapsed}
       className={cn(
         "flex h-full shrink-0 flex-col gap-1 rounded-[20px] bg-jn-stage pb-5 pt-[18px] transition-[width,padding] duration-[180ms] ease-[var(--motion-ease-standard)]",

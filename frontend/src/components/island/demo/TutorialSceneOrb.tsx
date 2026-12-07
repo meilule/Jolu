@@ -1,3 +1,4 @@
+import { useI18n } from "@/i18n"
 import { cn } from "@/lib/utils"
 import type { IslandLinkageDto } from "@/lib/api"
 import type { BotExpr } from "@/lib/botExpression"
@@ -23,27 +24,28 @@ function resolveOrbCursor(
   orbOn: boolean,
   soundOn: boolean,
   touchOn: boolean,
+  t: (key: string) => string,
 ): OrbCursorState {
   if (beatId === "pull_out") {
-    if (!orbOn) return { show: true, x: -68, y: 8, pressing: subPhase === 1, ripple: 0, label: "总开关已关闭" }
-    if (subPhase === 0) return { show: true, x: -102, y: 6, pressing: true, ripple: 0, label: "按住 Bot 头像" }
-    if (subPhase === 1) return { show: true, x: -46, y: 14, pressing: true, ripple: 0, label: "拉出弹性丝 ≥ 36px" }
-    return { show: true, x: 96, y: 16, pressing: false, ripple: 2, label: soundOn ? "啵！脱壳独立悬浮" : "脱壳独立悬浮" }
+    if (!orbOn) return { show: true, x: -68, y: 8, pressing: subPhase === 1, ripple: 0, label: t("总开关已关闭") }
+    if (subPhase === 0) return { show: true, x: -102, y: 6, pressing: true, ripple: 0, label: t("按住 Bot 头像") }
+    if (subPhase === 1) return { show: true, x: -46, y: 14, pressing: true, ripple: 0, label: t("拉出弹性丝 ≥ 36px") }
+    return { show: true, x: 96, y: 16, pressing: false, ripple: 2, label: soundOn ? t("啵！脱壳独立悬浮") : t("脱壳独立悬浮") }
   }
   if (beatId === "wheel_360" && orbOn) {
-    if (subPhase === 0) return { show: true, x: 6, y: 8, pressing: true, ripple: 0, label: "长按圆球 380ms" }
-    if (subPhase === 1) return { show: true, x: 56, y: -28, pressing: true, ripple: 0, label: "滑选 360° 圆形功能" }
-    return { show: true, x: 6, y: -62, pressing: false, ripple: 3, label: "滚轮切 3 盘 · 点中心关" }
+    if (subPhase === 0) return { show: true, x: 6, y: 8, pressing: true, ripple: 0, label: t("长按圆球 380ms") }
+    if (subPhase === 1) return { show: true, x: 56, y: -16, pressing: true, ripple: 0, label: t("滑选 360° 圆形功能") }
+    return { show: true, x: 6, y: -50, pressing: false, ripple: 3, label: t("滚轮切 3 盘 · 点中心关") }
   }
   if (beatId === "touch_play" && orbOn) {
-    if (!touchOn) return { show: true, x: 10, y: 8, pressing: false, ripple: subPhase, label: "触摸彩蛋已关闭" }
-    if (subPhase === 0) return { show: true, x: -10, y: -12, pressing: true, ripple: 0, label: "轻揉 600ms 摸头杀" }
-    if (subPhase === 1) return { show: true, x: 8, y: 4, pressing: false, ripple: 2, label: "连点 3 次！" }
-    return { show: true, x: 12, y: 10, pressing: false, ripple: 3, label: "360° 翻滚 ✨" }
+    if (!touchOn) return { show: true, x: 10, y: 8, pressing: false, ripple: subPhase, label: t("触摸彩蛋已关闭") }
+    if (subPhase === 0) return { show: true, x: -10, y: -12, pressing: true, ripple: 0, label: t("轻揉 600ms 摸头杀") }
+    if (subPhase === 1) return { show: true, x: 8, y: 4, pressing: false, ripple: 2, label: t("连点 3 次！") }
+    return { show: true, x: 12, y: 10, pressing: false, ripple: 3, label: t("360° 翻滚 ✨") }
   }
   if (beatId === "edge_and_recall" && orbOn) {
-    if (subPhase === 1) return { show: true, x: -48, y: 10, pressing: true, ripple: 0, label: "拖入 60px 磁吸圈" }
-    if (subPhase === 2) return { show: true, x: -82, y: 12, pressing: false, ripple: 4, label: "咻！磁吸回巢" }
+    if (subPhase === 1) return { show: true, x: -48, y: 10, pressing: true, ripple: 0, label: t("拖入 60px 磁吸圈") }
+    if (subPhase === 2) return { show: true, x: -82, y: 12, pressing: false, ripple: 4, label: t("咻！磁吸回巢") }
   }
   return { show: false, x: 0, y: 0, pressing: false, ripple: 0, label: "" }
 }
@@ -66,6 +68,7 @@ export function TutorialSceneOrb({
   manualFlipCount: number
   onOrbClick: () => void
 }) {
+  const { t } = useI18n()
   const orbOn = Boolean(linkage.bot_orb_enabled)
   const soundOn = orbOn && Boolean(linkage.bot_orb_sound) && !calmMode
   const touchOn = orbOn && Boolean(linkage.bot_orb_touch_play)
@@ -78,7 +81,7 @@ export function TutorialSceneOrb({
   const isWheelBeat = beatId === "wheel_360" && orbOn
   const wheelOpen = isWheelBeat && subPhase >= 1
   const wheelActiveSlot = isWheelBeat && subPhase === 2 ? 0 : isWheelBeat && subPhase === 1 ? 1 : -1
-  const wheelDeckLabel = subPhase === 2 ? "桌宠互动盘 · 2/3" : "AI 效能盘 · 1/3"
+  const wheelDeckLabel = subPhase === 2 ? t("桌宠互动盘 · 2/3") : t("AI 效能盘 · 1/3")
 
   const isTouchBeat = beatId === "touch_play" && orbOn
   const isPettingDemo = isTouchBeat && touchOn && subPhase === 0
@@ -102,7 +105,7 @@ export function TutorialSceneOrb({
           : 122
         : -58
       : 96
-  const orbY = isStretching ? 6 : 0
+  const orbY = isStretching ? 6 : wheelOpen ? 12 : 0
 
   const orbExpr: BotExpr =
     isPettingDemo || isFlippingDemo
@@ -113,7 +116,7 @@ export function TutorialSceneOrb({
           ? "surprise"
           : "work"
 
-  const cursor = resolveOrbCursor(beatId, subPhase, orbOn, soundOn, touchOn)
+  const cursor = resolveOrbCursor(beatId, subPhase, orbOn, soundOn, touchOn, t)
 
   return (
     <div className="relative flex h-[182px] w-full items-center justify-center">
@@ -218,25 +221,25 @@ export function TutorialSceneOrb({
               <m.div layout="position" transition={SPRING.island} className="flex flex-col whitespace-nowrap leading-tight">
                 <span className="text-xs font-semibold">
                   {!orbOn
-                    ? "独立圆球已关闭"
+                    ? t("独立圆球已关闭")
                     : isRecalledBack
-                      ? "已回归原位 ✓"
+                      ? t("已回归原位 ✓")
                       : isInMagnetZone
-                        ? "预扩展迎接归巢"
+                        ? t("预扩展迎接归巢")
                         : isStretching
-                          ? "拉丝脱壳中…"
+                          ? t("拉丝脱壳中…")
                           : capsuleHasBot
-                            ? "按住 Bot 拖出"
-                            : "胶囊已动态缩窄"}
+                            ? t("按住 Bot 拖出")
+                            : t("胶囊已动态缩窄")}
                 </span>
                 <span className="text-[10px] opacity-65">
                   {!orbOn
-                    ? "Bot 常驻主胶囊"
+                    ? t("Bot 常驻主胶囊")
                     : isInMagnetZone
-                      ? "松手即回归左侧原位"
+                      ? t("松手即回归左侧原位")
                       : !capsuleHasBot
-                        ? "不留空洞 · 拖近自动张开"
-                        : "60px 磁吸回巢"}
+                        ? t("不留空洞 · 拖近自动张开")
+                        : t("60px 磁吸回巢")}
                 </span>
               </m.div>
             </m.div>
@@ -360,12 +363,12 @@ export function TutorialSceneOrb({
                   className="pointer-events-none absolute -top-9 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full border border-jn-mint-2 bg-jn-surface/95 px-2.5 py-0.5 text-[10.5px] font-semibold text-jn-primary-ink shadow-sm"
                 >
                   {isPettingDemo
-                    ? "呼噜呼噜～好舒服 ✨"
+                    ? t("呼噜呼噜～好舒服 ✨")
                     : isFlippingDemo
-                      ? "嘿咻！360° 翻滚 ✨"
+                      ? t("嘿咻！360° 翻滚 ✨")
                       : isPeekingEdge
-                        ? "靠边 / 全屏自动半隐"
-                        : "半隐已关 · 完整悬浮"}
+                        ? t("靠边 / 全屏自动半隐")
+                        : t("半隐已关 · 完整悬浮")}
                 </m.span>
               )}
             </Presence>
@@ -375,7 +378,7 @@ export function TutorialSceneOrb({
 
       {!orbOn && (beatId === "wheel_360" || beatId === "touch_play" || beatId === "edge_and_recall") && (
         <span className="pointer-events-none absolute bottom-1 rounded-full border border-jn-line bg-jn-surface/95 px-3 py-1 text-[11px] font-medium text-jn-text-3">
-          开启下方「允许拖出独立圆球」即可解锁完整独立圆球交互演示
+          {t("开启下方「允许拖出独立圆球」即可解锁完整独立圆球交互演示")}
         </span>
       )}
 

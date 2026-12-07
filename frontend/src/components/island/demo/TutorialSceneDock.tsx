@@ -1,3 +1,4 @@
+import { useI18n } from "@/i18n"
 import { cn } from "@/lib/utils"
 import type { AppSettings, IslandLinkageDto } from "@/lib/api"
 import type { TutorialBeatId } from "@/lib/islandDemoModel"
@@ -24,6 +25,7 @@ export function TutorialSceneDock({
   reduced: boolean
   calmMode: boolean
 }) {
+  const { t } = useI18n()
   const dockOn = Boolean(settings.dock_enabled)
   const fullOn = dockOn && settings.island_horizontal_dock_full !== false
   const autoOn = Boolean(linkage.automation_bubble)
@@ -71,17 +73,17 @@ export function TutorialSceneDock({
   const cursorLabel =
     beatId === "drag_to_edge"
       ? !dockOn
-        ? "自由悬浮（不吸附）"
+        ? t("自由悬浮（不吸附）")
         : subPhase === 0
-          ? "按住拖向顶边"
+          ? t("按住拖向顶边")
           : subPhase === 1
-            ? "靠近边缘磁吸！"
-            : "松手已贴边"
+            ? t("靠近边缘磁吸！")
+            : t("松手已贴边")
       : subPhase === 0
-        ? "已缩成小耳"
+        ? t("已缩成小耳")
         : subPhase === 1
-          ? "悬停 150ms"
-          : "弹性探出完整胶囊"
+          ? t("悬停 150ms")
+          : t("弹性探出完整胶囊")
 
   return (
     <div className="relative flex h-[170px] w-full items-center justify-center">
@@ -117,7 +119,7 @@ export function TutorialSceneDock({
           {!collapsedToEar && (
             <div className="flex items-center gap-2 whitespace-nowrap">
               <PlatformLogo platform="claude" size={16} />
-              <span className="text-xs font-semibold">主力分组 · Momo</span>
+              <span className="text-xs font-semibold">{t("主力分组 · Momo")}</span>
               <span className="tnum font-mono text-xs font-bold text-jn-primary">+12.4K</span>
             </div>
           )}
@@ -136,7 +138,7 @@ export function TutorialSceneDock({
               className="flex h-[40px] items-center gap-2 border border-jn-warning/50 px-3 text-xs font-semibold"
             >
               <Icon name="clock" size="sm" className="text-jn-warning" />
-              <span className="whitespace-nowrap">自动化等额度 · 14m 后续跑</span>
+              <span className="whitespace-nowrap">{t("自动化等额度 · 14m 后续跑")}</span>
             </m.div>
           )}
         </Presence>
@@ -145,12 +147,12 @@ export function TutorialSceneDock({
       {/* 贴边模式提示字幕 */}
       {!dockOn && (
         <span className="pointer-events-none absolute bottom-1 rounded-full border border-jn-line bg-jn-surface/90 px-3 py-1 text-[11px] font-medium text-jn-text-3">
-          贴边停靠已关闭 · 胶囊保持桌面自由悬浮
+          {t("贴边停靠已关闭 · 胶囊保持桌面自由悬浮")}
         </span>
       )}
       {dockOn && beatId === "automation" && !autoOn && (
         <span className="pointer-events-none absolute bottom-1 rounded-full border border-jn-line bg-jn-surface/90 px-3 py-1 text-[11px] font-medium text-jn-text-3">
-          自动化等额度气泡已关闭 · 任务后台静默排队
+          {t("自动化等额度气泡已关闭 · 任务后台静默排队")}
         </span>
       )}
 

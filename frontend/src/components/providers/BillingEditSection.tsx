@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react"
+import { i18nKey, t, useI18n } from "@/i18n"
 import { api, isTauri, type PricingOverrideDto, type UpstreamPricingSyncResultDto } from "@/lib/api"
 import { SelectField } from "@/components/ui/SelectField"
 import { useToast } from "@/components/ui/Toast"
@@ -11,10 +12,10 @@ import type { Connection } from "@/types"
 export type BillingMode = "auto" | "api" | "subscription" | "free"
 
 const BILLING_OPTIONS = [
-  { value: "auto", label: "自动（API 按量 / 订阅按等价）" },
-  { value: "api", label: "API 实付（计入实付支出）" },
-  { value: "subscription", label: "订阅等价（参考市场 API 价）" },
-  { value: "free", label: "免费 / 计 $0（明确计为免费）" },
+  { value: "auto", label: i18nKey("自动（API 按量 / 订阅按等价）") },
+  { value: "api", label: i18nKey("API 实付（计入实付支出）") },
+  { value: "subscription", label: i18nKey("订阅等价（参考市场 API 价）") },
+  { value: "free", label: i18nKey("免费 / 计 $0（明确计为免费）") },
 ]
 
 const PRESET_MULTIPLIERS = [0.2, 0.5, 1, 1.5]
@@ -27,12 +28,12 @@ export function parseBillingMultiplier(raw: string): { value: number; valid: boo
 }
 
 function summaryChipText(mode: BillingMode, multRaw: string, isApi: boolean): string {
-  if (mode === "free") return "免费 · 计 $0"
+  if (mode === "free") return t("免费 · 计 $0")
   const { value, valid } = parseBillingMultiplier(multRaw)
-  const multLabel = valid ? `${Number(value.toFixed(2))}×` : "倍率无效"
-  if (mode === "api") return `实付 · ${multLabel}`
-  if (mode === "subscription") return `订阅等价 · ${multLabel}`
-  return `${isApi ? "按量" : "自动"} · ${multLabel}`
+  const multLabel = valid ? `${Number(value.toFixed(2))}×` : t("倍率无效")
+  if (mode === "api") return t("实付 · {mult}", { mult: multLabel })
+  if (mode === "subscription") return t("订阅等价 · {mult}", { mult: multLabel })
+  return isApi ? t("按量 · {mult}", { mult: multLabel }) : t("自动 · {mult}", { mult: multLabel })
 }
 
 /**
@@ -58,6 +59,7 @@ export function BillingEditSection({
   onMultDraftChange: (value: string) => void
   onChanged: () => void
 }) {
+  const { t } = useI18n()
   const toast = useToast()
   const [expanded, setExpanded] = useState(false)
 
@@ -92,21 +94,21 @@ export function BillingEditSection({
   const canSyncUpstream = account.kind === "api" && Boolean(account.baseUrl?.trim())
 
   const syncUpstream = async (group?: string) => {
-    if (!isTauri) return toast.info("浏览器预览仅演示界面")
-    if (!parsed.valid) return toast.warn("请先填写 0 到 1000 之间的有效倍率")
+    if (!isTauri) return toast.info(t("浏览器预览仅演示界面"))
+    if (!parsed.valid) return toast.warn(t("请先填写 0 到 1000 之间的有效倍率"))
     setSyncing(true)
     setSyncError(null)
     try {
       const discount = billingMode === "free" ? 1 : parsed.value
       const result = await api.connectionSyncUpstreamPricing(account.id, group ?? null, discount)
       setSyncResult(result)
-      toast.success("上游价目同步完成", result.note)
+      toast.success(t("上游价目同步完成"), result.note)
       await loadOverrides()
       onChanged()
     } catch (err) {
       const msg = String(err)
       setSyncError(msg)
-      toast.warn("未自动获取到上游价目", msg)
+      toast.warn(t("未自动获取到上游价目"), msg)
     } finally {
       setSyncing(false)
     }
@@ -119,7 +121,7 @@ export function BillingEditSection({
     const o = Number(outPrice.trim())
     const cr = crPrice.trim() ? Number(crPrice.trim()) : 0
     if (!mid || !Number.isFinite(i) || i < 0 || !Number.isFinite(o) || o < 0 || !Number.isFinite(cr) || cr < 0) {
-      return toast.warn("请填写模型 ID（或 *）和有效的非负美元单价")
+      return toast.warn(t("请填写模型 ID（或 *）和有效的非负美元单价"))
     }
     try {
       await api.pricingUpsertOverride({
@@ -137,7 +139,7 @@ export function BillingEditSection({
         long_ctx_cache_read: null,
         long_ctx_cache_write: null,
       })
-      toast.success(`已为本连接设置「${mid}」专属到手价`)
+      toast.success(t("已为本连接设置「{modelId}」专属到手价", { modelId: mid }))
       setModelId("")
       setInPrice("")
       setOutPrice("")
@@ -146,7 +148,7 @@ export function BillingEditSection({
       await loadOverrides()
       onChanged()
     } catch (err) {
-      toast.danger("保存专属价目失败", String(err))
+      toast.danger(t("保存专属价目失败"), String(err))
     }
   }
 
@@ -154,11 +156,11 @@ export function BillingEditSection({
     if (!isTauri) return
     try {
       await api.pricingDeleteOverride(account.id, mid)
-      toast.success(`已移除本连接的「${mid}」专属价目`)
+      toast.success(t("已移除本连接的「{modelId}」专属价目", { modelId: mid }))
       await loadOverrides()
       onChanged()
     } catch (err) {
-      toast.danger("移除失败", String(err))
+      toast.danger(t("移除失败"), String(err))
     }
   }
 
@@ -171,18 +173,18 @@ export function BillingEditSection({
         className="flex min-h-[44px] w-full items-center gap-2 px-3.5 py-2 text-left outline-none hover:bg-jn-track/40"
       >
         <Icon name={expanded ? "expand" : "next"} size="xs" className="shrink-0 text-jn-text-3" />
-        <span className="text-[13px] font-bold text-jn-text">费用计费</span>
+        <span className="text-[13px] font-bold text-jn-text">{t("费用计费")}</span>
         <span className="min-w-0 flex-1 truncate text-[11.5px] text-jn-text-3">
           {summaryChipText(billingMode, multDraft, account.kind === "api")}
-          {overrides.length > 0 ? ` · ${overrides.length} 个专属价` : ""}
+          {overrides.length > 0 ? t(" · {count} 个专属价", { count: overrides.length }) : ""}
         </span>
         {dirty && (
           <span className="shrink-0 rounded-full bg-jn-primary-wash px-2 py-0.5 text-[10.5px] font-semibold text-jn-primary-ink">
-            未保存
+            {t("未保存")}
           </span>
         )}
         <span className="shrink-0 text-[11.5px] font-semibold text-jn-primary-ink">
-          {expanded ? "收起" : "展开设置"}
+          {expanded ? t("收起") : t("展开设置")}
         </span>
       </button>
 
@@ -190,18 +192,18 @@ export function BillingEditSection({
         <div className="flex flex-col gap-2.5 border-t border-jn-line/80 px-3.5 pt-3 pb-3.5">
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_116px]">
             <div className="flex min-w-0 flex-col gap-1">
-              <span className="text-note text-jn-text-3">计费口径</span>
+              <span className="text-note text-jn-text-3">{t("计费口径")}</span>
               <SelectField
-                label="连接计费口径"
+                label={t("连接计费口径")}
                 width="full"
                 className="border border-jn-line/80 bg-jn-surface"
                 value={billingMode}
                 onValueChange={(v) => onBillingModeChange(v as BillingMode)}
-                options={BILLING_OPTIONS}
+                options={BILLING_OPTIONS.map((o) => ({ value: o.value, label: t(o.label) }))}
               />
             </div>
             <div className="flex flex-col gap-1">
-              <span className="text-note text-jn-text-3">价格倍率</span>
+              <span className="text-note text-jn-text-3">{t("价格倍率")}</span>
               <Input
                 size="md"
                 value={multDraft}
@@ -214,12 +216,12 @@ export function BillingEditSection({
           </div>
 
           {!parsed.valid && billingMode !== "free" && (
-            <p role="alert" className="text-note text-jn-danger">价格倍率须为 0 到 1000 之间的数字，留空按 1 倍。</p>
+            <p role="alert" className="text-note text-jn-danger">{t("价格倍率须为 0 到 1000 之间的数字，留空按 1 倍。")}</p>
           )}
 
           {billingMode !== "free" && (
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-note text-jn-text-3">常用倍率：</span>
+              <span className="text-note text-jn-text-3">{t("常用倍率：")}</span>
               {PRESET_MULTIPLIERS.map((preset) => (
                 <button
                   key={preset}
@@ -235,13 +237,13 @@ export function BillingEditSection({
                   {preset}×
                 </button>
               ))}
-              <span className="text-note text-jn-text-3">官方原价留 1；中转站若按 2 折充值填 0.2</span>
+              <span className="text-note text-jn-text-3">{t("官方原价留 1；中转站若按 2 折充值填 0.2")}</span>
             </div>
           )}
 
           <div className="flex flex-col gap-2 border-t border-jn-line pt-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-note text-jn-text-3">连接专属到手价（可用 * 覆盖全模型）</span>
+              <span className="text-note text-jn-text-3">{t("连接专属到手价（可用 * 覆盖全模型）")}</span>
               <div className="flex items-center gap-2.5">
                 {canSyncUpstream && (
                   <button
@@ -251,7 +253,7 @@ export function BillingEditSection({
                     className="inline-flex items-center gap-1 text-note font-semibold text-jn-primary-ink hover:underline disabled:opacity-45"
                   >
                     <Icon name="refresh" size="xs" className={syncing ? "animate-spin" : undefined} />
-                    {syncing ? "探测中…" : "从站点同步价目"}
+                    {syncing ? t("探测中…") : t("从站点同步价目")}
                   </button>
                 )}
                 <button
@@ -259,7 +261,7 @@ export function BillingEditSection({
                   onClick={() => setAdding((v) => !v)}
                   className="text-note font-medium text-jn-primary-ink hover:underline"
                 >
-                  {adding ? "收起输入" : "+ 添加专属价"}
+                  {adding ? t("收起输入") : t("+ 添加专属价")}
                 </button>
               </div>
             </div>
@@ -269,7 +271,7 @@ export function BillingEditSection({
                 <span>{syncResult.note}</span>
                 {syncResult.available_groups.length > 1 && (
                   <div className="flex flex-wrap items-center gap-1">
-                    <span className="text-jn-text-3">切换站点分组：</span>
+                    <span className="text-jn-text-3">{t("切换站点分组：")}</span>
                     {syncResult.available_groups.slice(0, 8).map((g) => (
                       <button
                         key={g.name}
@@ -299,11 +301,11 @@ export function BillingEditSection({
 
             {adding && (
               <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-[1.4fr_1fr_1fr_1fr_auto]">
-                <Input size="md" value={modelId} onChange={(e) => setModelId(e.target.value)} placeholder="模型 ID 或 *" className="border border-jn-line/80 bg-jn-surface" />
-                <Input size="md" value={inPrice} onChange={(e) => setInPrice(e.target.value)} placeholder="输入 $/M" className="border border-jn-line/80 bg-jn-surface" />
-                <Input size="md" value={outPrice} onChange={(e) => setOutPrice(e.target.value)} placeholder="输出 $/M" className="border border-jn-line/80 bg-jn-surface" />
-                <Input size="md" value={crPrice} onChange={(e) => setCrPrice(e.target.value)} placeholder="缓存读 $/M" className="border border-jn-line/80 bg-jn-surface" />
-                <Button kind="primary" size="sm" onClick={() => void saveOverride()}>添加</Button>
+                <Input size="md" value={modelId} onChange={(e) => setModelId(e.target.value)} placeholder={t("模型 ID 或 *")} className="border border-jn-line/80 bg-jn-surface" />
+                <Input size="md" value={inPrice} onChange={(e) => setInPrice(e.target.value)} placeholder={t("输入 $/M")} className="border border-jn-line/80 bg-jn-surface" />
+                <Input size="md" value={outPrice} onChange={(e) => setOutPrice(e.target.value)} placeholder={t("输出 $/M")} className="border border-jn-line/80 bg-jn-surface" />
+                <Input size="md" value={crPrice} onChange={(e) => setCrPrice(e.target.value)} placeholder={t("缓存读 $/M")} className="border border-jn-line/80 bg-jn-surface" />
+                <Button kind="primary" size="sm" onClick={() => void saveOverride()}>{t("添加")}</Button>
               </div>
             )}
 
@@ -312,8 +314,8 @@ export function BillingEditSection({
                 {overrides.map((ov) => (
                   <div key={ov.model_id} className="tnum flex items-center justify-between gap-2 rounded-lg bg-jn-surface px-2.5 py-1 text-note">
                     <span className="truncate font-mono text-jn-text">{ov.model_id}</span>
-                    <span className="shrink-0 text-jn-text-2">入 ${ov.input} · 出 ${ov.output} · 读 ${ov.cache_read}</span>
-                    <button type="button" onClick={() => void deleteOverride(ov.model_id)} className="shrink-0 text-jn-danger hover:underline">移除</button>
+                    <span className="shrink-0 text-jn-text-2">{t("入 ${input} · 出 ${output} · 读 ${cacheRead}", { input: ov.input, output: ov.output, cacheRead: ov.cache_read })}</span>
+                    <button type="button" onClick={() => void deleteOverride(ov.model_id)} className="shrink-0 text-jn-danger hover:underline">{t("移除")}</button>
                   </div>
                 ))}
               </div>

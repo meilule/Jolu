@@ -1,3 +1,4 @@
+import { useI18n } from "@/i18n"
 import { cn } from "@/lib/utils"
 import { SHIMMER_CYCLE_MS, SHIMMER_MIN_CYCLES, useCycleExit } from "@/lib/motion"
 import { quotaBarClass, remainingPercent } from "@/lib/quota"
@@ -54,6 +55,7 @@ export function DockedIsland({
   refreshKey?: number
   className?: string
 }) {
+  const { t } = useI18n()
   const horizontal = edge === "top" || edge === "bottom"
   // 与卡片同一道柔光、同一套收尾规则：轮次边界处柔光正好在条外，摘除毫无痕迹。
   // 原先的整条提亮在「无额度数据」时几乎不可见——白底加浅灰空轨没有提亮空间。
@@ -73,7 +75,7 @@ export function DockedIsland({
         gap: 2,
         padding: horizontal ? "3px 8px" : "8px 3px",
       }}
-      title="双击解除停靠 · 悬停探出"
+      title={t("双击解除停靠 · 悬停探出")}
     >
       {shimmering && (
         <span aria-hidden className="island-refresh-veil">

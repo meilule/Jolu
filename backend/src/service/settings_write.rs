@@ -20,6 +20,8 @@ pub enum Kind {
     OptNumber,
     /// 主窗口默认打开的页面
     Page,
+    /// 界面语言
+    Language,
 }
 
 pub struct Settable {
@@ -41,6 +43,7 @@ pub const SETTABLE: &[Settable] = &[
     Settable { key: "warmup_hour", kind: Kind::Int(0, 23), about: "每日 warm-up 的触发小时" },
     Settable { key: "balance_alert_threshold", kind: Kind::OptNumber, about: "余额提醒阈值（none = 关闭）" },
     Settable { key: "default_page", kind: Kind::Page, about: "主窗口默认打开的页面（last = 上次访问的）" },
+    Settable { key: "language", kind: Kind::Language, about: "界面语言（zh-CN / en / system）" },
 ];
 
 pub fn settable(key: &str) -> Option<&'static Settable> {
@@ -67,6 +70,10 @@ fn parse_value(item: &Settable, raw: &str) -> Result<Value, String> {
         },
         Kind::Page => {
             crate::settings::validate_default_page(raw)?;
+            Ok(Value::String(raw.to_string()))
+        }
+        Kind::Language => {
+            crate::settings::validate_language(raw)?;
             Ok(Value::String(raw.to_string()))
         }
     }
@@ -171,6 +178,8 @@ mod tests {
         assert!(set(&dir, "gateway_default_connection", "c1").unwrap_err().contains("不能用命令行改"), "网关启动时快照的键不开放");
         assert_eq!(set(&dir, "balance_alert_threshold", "12.5").unwrap().1, "12.5");
         assert_eq!(set(&dir, "default_page", "last").unwrap().1, "last");
+        assert_eq!(set(&dir, "language", "en").unwrap().1, "en");
+        assert!(set(&dir, "language", "jp").is_err());
         let _ = std::fs::remove_dir_all(dir);
     }
 

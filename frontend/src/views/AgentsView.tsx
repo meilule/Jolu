@@ -13,6 +13,7 @@ import { isPortBindError, portChangeSuccessText } from "@/lib/gatewayPort"
 import { emptyTierDraft, tierDraftFrom, tierModelsFrom, type TierDraft } from "@/lib/tierModels"
 import type { MainPage } from "@/lib/mainNavigation"
 import { useToast } from "@/components/ui/Toast"
+import { useI18n, translateDynamic } from "@/i18n"
 import { DURATION, EASE, m, Presence, useEffectiveReducedMotion } from "@/motion"
 import { Button, ConfirmDialog, PageActions, Tabs } from "@/ui"
 import { AgentDirectory } from "@/components/agents/AgentList"
@@ -48,6 +49,7 @@ let lastDiscovery: AgentDiscoveryDto[] | null = null
 let lastVersions: AgentVersionRow[] = []
 
 export function AgentsView({ onNavigate, onOpenPool }: { onNavigate: (page: MainPage) => void; onOpenPool?: () => void }) {
+  const { t, locale } = useI18n()
   const toast = useToast()
   const [status, setStatus] = useState<GatewayStatusDto | null>(() => lastStatus)
   const [discovery, setDiscovery] = useState<AgentDiscoveryDto[] | null>(() => lastDiscovery)
@@ -108,9 +110,9 @@ export function AgentsView({ onNavigate, onOpenPool }: { onNavigate: (page: Main
       setLongContext(settings?.claude_long_context ?? "")
       setEffortLevel(settings?.claude_effort_level ?? "")
     } catch (error) {
-      if (isLatest()) toast.danger("读取 Agent 状态失败", String(error))
+      if (isLatest()) toast.danger(t("读取 Agent 状态失败"), String(error))
     }
-  }, [toast, coreGate])
+  }, [toast, coreGate, t])
 
   // 探测与版本查询分开落地：探测几毫秒就回来，不再等 `--version`（启动后第一次最多 3 秒）
   const detect = useCallback(async (force = false) => {
@@ -164,14 +166,18 @@ export function AgentsView({ onNavigate, onOpenPool }: { onNavigate: (page: Main
       if (!model.slug || model.slug === "group") continue
       const count = model.channel_count ?? 1
       if (count > 1) {
-        notes[`${model.slug}/${model.model}`] = `${model.source} · ${count} ${model.kind === "auth" ? "个订阅自动轮替" : "把 Key 自动轮替"}`
+        notes[`${model.slug}/${model.model}`] = model.kind === "auth"
+          ? t("{source} · {count} 个订阅自动轮替", { source: model.source, count })
+          : t("{source} · {count} 把 Key 自动轮替", { source: model.source, count })
       } else {
-        notes[`${model.slug}/${model.model}`] = `${model.source} · ${model.kind === "auth" ? "官方订阅" : "API Key"}`
+        notes[`${model.slug}/${model.model}`] = model.kind === "auth"
+          ? t("{source} · 官方订阅", { source: model.source })
+          : t("{source} · API Key", { source: model.source })
       }
     }
-    for (const group of groups) notes[`group/${group.slug}`] = `模型组合 · ${group.name}`
+    for (const group of groups) notes[`group/${group.slug}`] = t("模型组合 · {name}", { name: group.name })
     return notes
-  }, [catalog, groups])
+  }, [catalog, groups, locale, t])
 
   // Claude Code 的接线回填：主模型、子代理、档位
   useEffect(() => {
@@ -229,7 +235,7 @@ export function AgentsView({ onNavigate, onOpenPool }: { onNavigate: (page: Main
         onPortError(String(error))
         return false
       }
-      toast.danger("操作失败", String(error))
+      toast.danger(t("操作失败"), String(error))
       if (rethrow) throw error
       return false
     } finally {
@@ -254,7 +260,7 @@ export function AgentsView({ onNavigate, onOpenPool }: { onNavigate: (page: Main
         await ensureRouting()
         return gatewayApi.setWiring(agent, true, claude ? mainModel || null : null, claude ? subagent || null : null, claude ? tiersFor(draft, mainModel, subagent) : undefined)
       },
-      `已接入 ${name}`,
+      t("已接入 {name}", { name }),
       false,
       (reason) => setPortModal({ reason, retry: () => wire(agent) }),
     )
@@ -263,11 +269,11 @@ export function AgentsView({ onNavigate, onOpenPool }: { onNavigate: (page: Main
   const unwire = (agent: string) => {
     const name = rows.find((entry) => entry.agent === agent)?.name ?? agent
     setConfirm({
-      title: `断开 ${name} 并还原？`,
-      description: "只删除 Jolu 写入的键，把你原来的值放回去；接入后你自己改过的值不会被还原。之后它的请求不再经过模型路由。",
-      label: "断开并还原",
+      title: t("断开 {name} 并还原？", { name }),
+      description: t("只删除 Jolu 写入的键，把你原来的值放回去；接入后你自己改过的值不会被还原。之后它的请求不再经过模型路由。"),
+      label: t("断开并还原"),
       danger: true,
-      work: () => run(() => gatewayApi.setWiring(agent, false), `已断开 ${name}`, true),
+      work: () => run(() => gatewayApi.setWiring(agent, false), t("已断开 {name}", { name }), true),
     })
   }
 
@@ -279,29 +285,29 @@ export function AgentsView({ onNavigate, onOpenPool }: { onNavigate: (page: Main
       await gatewayApi.customAgentWire(id, customModel || null)
       await reloadCustoms()
     },
-    `已接入 ${customName(id)}`,
+    t("已接入 {name}", { name: customName(id) }),
     false,
     (reason) => setPortModal({ reason, retry: () => customWire(id) }),
   )
   const customUnwire = (id: string) => setConfirm({
-    title: `断开 ${customName(id)} 并还原？`,
-    description: "只还原 Jolu 写下的地址、令牌与模型键；接入后你自己改过的值不会被还原。",
-    label: "断开并还原",
+    title: t("断开 {name} 并还原？", { name: customName(id) }),
+    description: t("只还原 Jolu 写下的地址、令牌与模型键；接入后你自己改过的值不会被还原。"),
+    label: t("断开并还原"),
     danger: true,
-    work: () => run(async () => { await gatewayApi.customAgentUnwire(id); await reloadCustoms() }, `已断开 ${customName(id)}`, true),
+    work: () => run(async () => { await gatewayApi.customAgentUnwire(id); await reloadCustoms() }, t("已断开 {name}", { name: customName(id) }), true),
   })
   const customRemove = (id: string) => setConfirm({
-    title: `删除自定义工具「${customName(id)}」？`,
-    description: "只删除 Jolu 里的这条接入说明，不改动工具的配置文件。",
-    label: "删除",
+    title: t("删除自定义工具「{name}」？", { name: customName(id) }),
+    description: t("只删除 Jolu 里的这条接入说明，不改动工具的配置文件。"),
+    label: t("删除"),
     danger: true,
-    work: () => run(async () => { await gatewayApi.customAgentRemove(id); await reloadCustoms(); setSelected(null) }, "已删除", true),
+    work: () => run(async () => { await gatewayApi.customAgentRemove(id); await reloadCustoms(); setSelected(null) }, t("已删除"), true),
   })
   const customAdd = (input: CustomAgentInputDto) => run(async () => {
     const added = await gatewayApi.customAgentAdd(input)
     await reloadCustoms()
     setSelected(added.id)
-  }, `已添加 ${input.name}`)
+  }, t("已添加 {name}", { name: input.name }))
 
   /** 档位 / 主模型 / 子代理 / 自动模式改动立即写入（已接入时）；未接入时只更新草稿，接入时一并写入 */
   const applyTiers = (nextDraft: TierDraft, main: string, sub: string) => {
@@ -309,7 +315,7 @@ export function AgentsView({ onNavigate, onOpenPool }: { onNavigate: (page: Main
     setMainModel(main)
     setSubagent(sub)
     if (!wiredState || selected !== "claude-code") return
-    void run(() => gatewayApi.setWiring("claude-code", true, main || null, sub || null, tiersFor(nextDraft, main, sub)), "已写入 Claude Code")
+    void run(() => gatewayApi.setWiring("claude-code", true, main || null, sub || null, tiersFor(nextDraft, main, sub)), t("已写入 Claude Code"))
   }
 
   const followConfig = () => {
@@ -317,7 +323,7 @@ export function AgentsView({ onNavigate, onOpenPool }: { onNavigate: (page: Main
     if (!current) return
     const model = current.replace(/\[1m\]$/i, "")
     setMainModel(model)
-    void run(() => gatewayApi.setWiring("claude-code", true, model, subagent || null, tiersFor(draft, model, subagent)), "已按配置里的主模型更新跟随档位")
+    void run(() => gatewayApi.setWiring("claude-code", true, model, subagent || null, tiersFor(draft, model, subagent)), t("已按配置里的主模型更新跟随档位"))
   }
 
   const rewireAgent = (targetAgent?: string) => {
@@ -333,7 +339,7 @@ export function AgentsView({ onNavigate, onOpenPool }: { onNavigate: (page: Main
         await ensureRouting()
         return gatewayApi.setWiring(target.agent, true, claude ? mainModel || null : null, claude ? subagent || null : null, claude ? tiersFor(draft, mainModel, subagent) : undefined)
       },
-      `已重新接入 ${target.name}`,
+      t("已重新接入 {name}", { name: target.name }),
       false,
       (reason) => setPortModal({ reason, retry: () => rewireAgent(target.agent) }),
     )
@@ -342,40 +348,40 @@ export function AgentsView({ onNavigate, onOpenPool }: { onNavigate: (page: Main
   const accept = () => {
     if (!row) return
     setConfirm({
-      title: `接受 ${row.name} 的现有配置？`,
-      description: "以工具当前的配置为准，结束 Jolu 对这份接线记录的管理；不会改动配置文件。",
-      label: "接受现状",
-      work: () => run(() => gatewayApi.acceptWiring(row.agent), "已接受现状", true),
+      title: t("接受 {name} 的现有配置？", { name: row.name }),
+      description: t("以工具当前的配置为准，结束 Jolu 对这份接线记录的管理；不会改动配置文件。"),
+      label: t("接受现状"),
+      work: () => run(() => gatewayApi.acceptWiring(row.agent), t("已接受现状"), true),
     })
   }
 
   const profileApply = (name: string) => setConfirm({
-    title: `应用方案「${name}」？`,
-    description: "把这套方案里各工具的主模型、档位与子代理重新写入已接入的工具；保存了默认来源的会一并切换。",
-    label: "应用",
+    title: t("应用方案「{name}」？", { name }),
+    description: t("把这套方案里各工具的主模型、档位与子代理重新写入已接入的工具；保存了默认来源的会一并切换。"),
+    label: t("应用"),
     work: () => run(async () => (await gatewayApi.profilesApply(name)).message, name, true),
   })
   const profileDelete = (name: string) => setConfirm({
-    title: `删除方案「${name}」？`,
-    description: "只删除这份方案，不影响工具当前的配置。",
-    label: "删除",
+    title: t("删除方案「{name}」？", { name }),
+    description: t("只删除这份方案，不影响工具当前的配置。"),
+    label: t("删除"),
     danger: true,
-    work: () => run(() => gatewayApi.profilesDelete(name), "已删除", true),
+    work: () => run(() => gatewayApi.profilesDelete(name), t("已删除"), true),
   })
-  const profileSave = (name: string) => void run(async () => { await gatewayApi.profilesSave(name); return `已保存方案「${name}」` }, "已保存")
+  const profileSave = (name: string) => void run(async () => { await gatewayApi.profilesSave(name); return t("已保存方案「{name}」", { name }) }, t("已保存"))
 
-  const saveLongContext = (value: string) => void run(() => gatewayApi.longContextSet(value), "已保存")
-  const saveEffortLevel = (value: string) => void run(() => gatewayApi.effortLevelSet(value), "已保存")
+  const saveLongContext = (value: string) => void run(() => gatewayApi.longContextSet(value), t("已保存"))
+  const saveEffortLevel = (value: string) => void run(() => gatewayApi.effortLevelSet(value), t("已保存"))
 
   const executeAgentUpdate = async (agent: string) => {
     if (updatingAgent) return
     setUpdatingAgent(agent)
     try {
       const result = await settingsApi.agentUpdate(agent)
-      toast.success(formatAgentUpdateToast(result))
+      toast.success(translateDynamic(formatAgentUpdateToast(result)))
       await Promise.all([detect(true), loadCore()])
     } catch (error) {
-      toast.danger("更新 Agent 失败", String(error))
+      toast.danger(t("更新 Agent 失败"), String(error))
     } finally {
       setUpdatingAgent(null)
     }
@@ -385,19 +391,22 @@ export function AgentsView({ onNavigate, onOpenPool }: { onNavigate: (page: Main
     if (updatingAgent) return
     const info = versions.find((entry) => entry.agent === agent)
     if (!info || !canRunAgentUpdate(info)) {
-      toast.info(info?.update_note || "该工具暂不支持在 Jolu 内自动更新")
+      toast.info(info?.update_note ? translateDynamic(info.update_note) : t("该工具暂不支持在 Jolu 内自动更新"))
       return
     }
     const latestTag = formatVersionTag(info.latest_version)
     const currentTag = formatVersionTag(info.version)
-    const versionDesc = currentTag && latestTag ? `（${currentTag} → ${latestTag}）` : latestTag ? `（${latestTag}）` : ""
     const tailTip = info.install_via === "winget"
-      ? "升级前建议先关闭正在运行的该桌面客户端，过程中系统可能弹出安装确认窗口。"
-      : "升级期间请勿同时使用该工具终端。"
+      ? t("升级前建议先关闭正在运行的该桌面客户端，过程中系统可能弹出安装确认窗口。")
+      : t("升级期间请勿同时使用该工具终端。")
     setConfirm({
-      title: `更新 ${info.name}${versionDesc}？`,
-      description: `将按当前安装方式（${info.update_note}）执行命令：${info.update_command}。${tailTip}`,
-      label: "立即更新",
+      title: currentTag && latestTag
+        ? t("更新 {name}（{from} → {to}）？", { name: info.name, from: currentTag, to: latestTag })
+        : latestTag
+          ? t("更新 {name}（{version}）？", { name: info.name, version: latestTag })
+          : t("更新 {name}？", { name: info.name }),
+      description: t("将按当前安装方式（{note}）执行命令：{command}。{tip}", { note: translateDynamic(info.update_note), command: info.update_command ?? "", tip: tailTip }),
+      label: t("立即更新"),
       work: () => executeAgentUpdate(agent),
     })
   }
@@ -415,12 +424,12 @@ export function AgentsView({ onNavigate, onOpenPool }: { onNavigate: (page: Main
   }
 
   if (!isTauri) {
-    return <div className="flex h-full items-center justify-center text-[12px] text-jn-text-3">Agent 页需要在桌面端使用</div>
+    return <div className="flex h-full items-center justify-center text-[12px] text-jn-text-3">{t("Agent 页需要在桌面端使用")}</div>
   }
 
   const modelIds = modelsOf(catalog, groups)
   const sheetOpen = Boolean(selected && detailReady)
-  const sheetTitle = detailCustom?.name ?? detailRow?.name ?? "工具详情"
+  const sheetTitle = detailCustom?.name ?? detailRow?.name ?? t("工具详情")
 
   const switchOptions = useMemo<AgentSwitchOption[]>(() => {
     const inScope = rows.filter((entry) => entry.group !== "blocked")
@@ -487,7 +496,7 @@ export function AgentsView({ onNavigate, onOpenPool }: { onNavigate: (page: Main
           <m.aside
             role="dialog"
             aria-modal="true"
-            aria-label={`${sheetTitle} 详情设置`}
+            aria-label={t("{title} 详情设置", { title: sheetTitle })}
             data-agent-detail-sheet
             initial={reducedMotion ? { opacity: 0 } : { opacity: 0, x: 28, scale: 0.99 }}
             animate={reducedMotion ? { opacity: 1 } : { opacity: 1, x: 0, scale: 1 }}
@@ -573,13 +582,13 @@ export function AgentsView({ onNavigate, onOpenPool }: { onNavigate: (page: Main
             value={activeExt?.id ?? DEFAULT_AGENT_VIEW_ID}
             onChange={setActiveViewId}
             items={[
-              { key: DEFAULT_AGENT_VIEW_ID, label: "卡片" },
-              ...extensions.map((ext) => ({ key: ext.id, label: ext.label })),
+              { key: DEFAULT_AGENT_VIEW_ID, label: t("卡片") },
+              ...extensions.map((ext) => ({ key: ext.id, label: translateDynamic(ext.label) })),
             ]}
           />
         )}
-        <Button kind="ghost" size="sm" icon="refresh" disabled={busy} onClick={redetect}>重新检测</Button>
-        <Button kind="primary" size="sm" icon="add" disabled={busy} onClick={() => setAdding(true)}>添加工具</Button>
+        <Button kind="ghost" size="sm" icon="refresh" disabled={busy} onClick={redetect}>{t("重新检测")}</Button>
+        <Button kind="primary" size="sm" icon="add" disabled={busy} onClick={() => setAdding(true)}>{t("添加工具")}</Button>
       </PageActions>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         <SceneComponent {...sceneProps} />
@@ -593,7 +602,7 @@ export function AgentsView({ onNavigate, onOpenPool }: { onNavigate: (page: Main
           wired={wiredCount(status) + customs.filter((entry) => entry.wired).length}
           reason={portModal.reason}
           autoSuggest
-          confirmLabel="保存并继续接入"
+          confirmLabel={t("保存并继续接入")}
           onOpenChange={(open) => { if (!open) setPortModal(null) }}
           onSaved={async (outcome) => {
             const retry = portModal.retry

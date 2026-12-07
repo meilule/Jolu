@@ -1,5 +1,6 @@
 import { useState } from "react"
 import { Pencil, Plus, Trash2 } from "lucide-react"
+import { useI18n } from "@/i18n"
 import { ActionButton } from "./settingsUi"
 import { sanitizeRuleKind, validateCustomRule, type PrivacyCustomRule } from "./privacyMasking"
 
@@ -22,6 +23,7 @@ export function PrivacyRulesEditor({
   disabled: boolean
   onSave: (next: PrivacyCustomRule[]) => Promise<void>
 }) {
+  const { t } = useI18n()
   const [draft, setDraft] = useState<RuleDraft | null>(null)
   const [error, setError] = useState<string | null>(null)
 
@@ -75,13 +77,13 @@ export function PrivacyRulesEditor({
     <div className="flex flex-col gap-2.5 border-t border-jn-line py-3.5">
       <div className="flex items-center justify-between gap-2">
         <div className="flex flex-col gap-0.5">
-          <span className="text-[13px] font-medium text-jn-text">自定义脱敏规则</span>
+          <span className="text-[13px] font-medium text-jn-text">{t("自定义脱敏规则")}</span>
           <span className="text-[11.5px] text-jn-text-3">
-            识别 Jolu 内置规则覆盖不到的私有密钥（如自建网关前缀或带捕获组的正则表达式），归属「脱敏密钥」开关，最多 32 条。
+            {t("识别 Jolu 内置规则覆盖不到的私有密钥（如自建网关前缀或带捕获组的正则表达式），归属「脱敏密钥」开关，最多 32 条。")}
           </span>
         </div>
         <ActionButton disabled={disabled || rules.length >= 32 || draft !== null} onClick={beginAdd}>
-          <Plus aria-hidden className="mr-1 inline size-3.5" />添加规则
+          <Plus aria-hidden className="mr-1 inline size-3.5" />{t("添加规则")}
         </ActionButton>
       </div>
 
@@ -96,14 +98,14 @@ export function PrivacyRulesEditor({
                 {rule.kind || "CUSTOM"}
               </span>
               <span className="rounded bg-jn-surface px-1.5 py-0.5 text-[10.5px] text-jn-text-3">
-                {rule.prefix ? "前缀" : "正则"}
+                {rule.prefix ? t("前缀") : t("正则")}
               </span>
               <code className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-jn-text">
                 {rule.prefix || rule.regex}
               </code>
               <button
                 type="button"
-                aria-label="编辑规则"
+                aria-label={t("编辑规则")}
                 disabled={disabled}
                 onClick={() => beginEdit(index, rule)}
                 className="jn-interactive grid size-7 place-items-center rounded-lg text-jn-text-3 hover:bg-jn-surface hover:text-jn-text disabled:opacity-40"
@@ -112,7 +114,7 @@ export function PrivacyRulesEditor({
               </button>
               <button
                 type="button"
-                aria-label="删除规则"
+                aria-label={t("删除规则")}
                 disabled={disabled}
                 onClick={() => void remove(index)}
                 className="jn-interactive grid size-7 place-items-center rounded-lg text-jn-text-3 hover:bg-jn-danger-soft hover:text-jn-danger disabled:opacity-40"
@@ -129,8 +131,8 @@ export function PrivacyRulesEditor({
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-[150px_110px_1fr]">
             <input
               type="text"
-              aria-label="规则种类名"
-              placeholder="类型名，如 CORP_KEY"
+              aria-label={t("规则种类名")}
+              placeholder={t("类型名，如 CORP_KEY")}
               value={draft.kind}
               disabled={disabled}
               onChange={(event) => setDraft({ ...draft, kind: event.target.value })}
@@ -146,14 +148,14 @@ export function PrivacyRulesEditor({
                     draft.mode === mode ? "bg-jn-primary-wash text-jn-primary-ink" : "text-jn-text-3 hover:text-jn-text"
                   }`}
                 >
-                  {mode === "prefix" ? "前缀" : "正则"}
+                  {mode === "prefix" ? t("前缀") : t("正则")}
                 </button>
               ))}
             </div>
             <input
               type="text"
-              aria-label={draft.mode === "prefix" ? "密钥前缀" : "正则表达式"}
-              placeholder={draft.mode === "prefix" ? "如 oc_sk_（3–64 字，后接 ≥8 位密钥字符）" : "如 PROJ-(\\d{5})（支持捕获组 1）"}
+              aria-label={draft.mode === "prefix" ? t("密钥前缀") : t("正则表达式")}
+              placeholder={draft.mode === "prefix" ? t("如 oc_sk_（3–64 字，后接 ≥8 位密钥字符）") : t("如 PROJ-(\\d{5})（支持捕获组 1）")}
               value={draft.value}
               disabled={disabled}
               onChange={(event) => setDraft({ ...draft, value: event.target.value })}
@@ -163,12 +165,12 @@ export function PrivacyRulesEditor({
           {error && <p className="text-[11.5px] text-jn-danger">{error}</p>}
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] text-jn-text-3">
-              占位符示例：<code className="font-mono">{`{{${sanitizeRuleKind(draft.kind)}_k3v9x2mq}}`}</code>
+              {t("占位符示例：")}<code className="font-mono">{`{{${sanitizeRuleKind(draft.kind)}_k3v9x2mq}}`}</code>
             </span>
             <div className="flex gap-2">
-              <ActionButton disabled={disabled} onClick={() => { setDraft(null); setError(null) }}>取消</ActionButton>
+              <ActionButton disabled={disabled} onClick={() => { setDraft(null); setError(null) }}>{t("取消")}</ActionButton>
               <ActionButton tone="accent" disabled={disabled} onClick={() => void commit()}>
-                {draft.index === null ? "添加" : "更新"}
+                {draft.index === null ? t("添加") : t("更新")}
               </ActionButton>
             </div>
           </div>

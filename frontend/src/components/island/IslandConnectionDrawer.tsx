@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react"
+import { useI18n } from "@/i18n"
 import { api, isTauri } from "@/lib/api"
 import { buildIslandConnectionOptions } from "@/lib/islandConnections"
 import { cn } from "@/lib/utils"
@@ -33,12 +34,13 @@ export function IslandConnectionTrigger({
   disabled?: boolean
   onToggle: () => void
 }) {
+  const { t } = useI18n()
   const autoOn = followActive && canFollowActive
   return (
     <button
       type="button"
       aria-expanded={open}
-      aria-label="切换显示连接"
+      aria-label={t("切换显示连接")}
       disabled={disabled || loading || pending}
       onPointerDown={(e) => e.stopPropagation()}
       onDoubleClick={(e) => e.stopPropagation()}
@@ -57,7 +59,7 @@ export function IslandConnectionTrigger({
         className={autoOn ? "text-[var(--pn-capsule-green)]" : "text-[var(--pn-capsule-text-2)]"}
       />
       <span className="truncate">
-        {pending ? "切换中…" : loading ? "读取中…" : autoOn ? "智能跟随" : "切换连接"}
+        {pending ? t("切换中…") : loading ? t("读取中…") : autoOn ? t("智能跟随") : t("切换连接")}
       </span>
       <Icon
         name={open ? "collapse" : "expand"}
@@ -82,9 +84,10 @@ export function IslandConnectionDrawer({
   onSelectFollowActive,
   onClose,
 }: IslandConnectionControl & { onClose: () => void }) {
+  const { t, locale } = useI18n()
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const options = useMemo(() => buildIslandConnectionOptions(connections), [connections])
+  const options = useMemo(() => buildIslandConnectionOptions(connections), [connections, locale])
   const connectedCount = useMemo(() => options.filter((o) => o.connected).length, [options])
   const autoActive = Boolean(followActive && onSelectFollowActive)
 
@@ -96,7 +99,7 @@ export function IslandConnectionDrawer({
       await action()
       onClose()
     } catch {
-      setError("切换失败，请重试")
+      setError(t("切换失败，请重试"))
     } finally {
       setPending(false)
     }
@@ -112,10 +115,10 @@ export function IslandConnectionDrawer({
       <div className="cap-drawer-head">
         <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[var(--pn-capsule-text-2)]">
           <Icon name="zap" size="xs" className="text-[var(--pn-capsule-green)]" />
-          切换显示连接
+          {t("切换显示连接")}
         </span>
         <span className="tnum font-mono text-[10px] text-[var(--pn-capsule-text-3)]">
-          {loading ? "读取中…" : `${connectedCount} 个可用`}
+          {loading ? t("读取中…") : t("{count} 个可用", { count: connectedCount })}
         </span>
       </div>
 
@@ -129,10 +132,10 @@ export function IslandConnectionDrawer({
           <Icon name="zap" size="sm" className="shrink-0 text-[var(--pn-capsule-green)]" />
           <span className="flex min-w-0 flex-1 flex-col gap-0.5 text-left">
             <span className="truncate text-xs font-semibold text-[var(--pn-capsule-text)]">
-              智能跟随活跃 Agent / 账号
+              {t("智能跟随活跃 Agent / 账号")}
             </span>
             <span className="truncate text-[10.5px] text-[var(--pn-capsule-text-2)]">
-              自动切换正在写入的工具与本机登录账号
+              {t("自动切换正在写入的工具与本机登录账号")}
             </span>
           </span>
           {autoActive && <Icon name="check" size="sm" className="shrink-0 text-[var(--pn-capsule-green)]" />}
@@ -145,11 +148,11 @@ export function IslandConnectionDrawer({
         {loading ? (
           <div className="flex items-center justify-center gap-2 py-3 text-[11px] text-[var(--pn-capsule-text-3)]">
             <Icon name="refresh" size="xs" className="animate-spin" />
-            正在读取已配置连接…
+            {t("正在读取已配置连接…")}
           </div>
         ) : options.length === 0 ? (
           <p className="py-2.5 text-center text-[11px] text-[var(--pn-capsule-text-3)]">
-            暂无已配置账号，可前往主面板添加
+            {t("暂无已配置账号，可前往主面板添加")}
           </p>
         ) : (
           options.map((opt) => {
@@ -202,7 +205,7 @@ export function IslandConnectionDrawer({
         className="cap-drawer-manage"
       >
         <Icon name="add" size="xs" />
-        <span>在主面板添加或管理连接…</span>
+        <span>{t("在主面板添加或管理连接…")}</span>
       </button>
     </div>
   )

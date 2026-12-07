@@ -1,3 +1,4 @@
+import { useI18n } from "@/i18n"
 import { cn } from "@/lib/utils"
 import type { AppSettings } from "@/lib/api"
 import type { ClassicStudioState } from "@/lib/islandDemoModel"
@@ -16,6 +17,7 @@ export function ClassicStudioStage({
   previewState: ClassicStudioState
   onPreviewStateChange: (next: ClassicStudioState) => void
 }) {
+  const { t } = useI18n()
   const previewGlide = useGlidePill({ selector: "button", background: "var(--jn-well)", skipActive: true })
   const reduced = useEffectiveReducedMotion()
   const scaleFactor = settings.island_scale === 85 ? 0.9 : settings.island_scale === 115 ? 1.08 : 1
@@ -23,24 +25,24 @@ export function ClassicStudioStage({
   const opacityFactor = Math.max(0.6, Math.min(1, settings.island_opacity / 100))
 
   return (
-    <section className="flex w-full flex-col justify-between gap-4 rounded-[26px] border border-jn-line bg-gradient-to-br from-jn-well via-jn-surface/80 to-jn-well px-5 py-4 shadow-jn-surface">
+    <section className="@container flex w-full flex-col justify-between gap-4 rounded-[26px] border border-jn-line bg-gradient-to-br from-jn-well via-jn-surface/80 to-jn-well px-5 py-4 shadow-jn-surface">
       <div className="flex flex-wrap items-center gap-2">
         <span className="inline-flex h-7 items-center gap-1.5 rounded-full border border-jn-line bg-jn-surface px-3 text-[11.5px] font-semibold text-jn-text-2">
           <Icon name="eye" size="xs" />
-          经典卡片形态预览 · 进度条与停靠条对照
+          {t("经典卡片形态预览 · 进度条与停靠条对照")}
         </span>
         <span className="flex-1" />
         <div
           ref={previewGlide}
           role="tablist"
-          aria-label="经典卡片预览形态"
+          aria-label={t("经典卡片预览形态")}
           className="relative inline-flex h-[30px] items-center gap-0.5 rounded-full border border-jn-line bg-jn-surface p-[3px]"
         >
           {(
             [
-              ["collapsed", "收缩卡片"],
-              ["expanded", "展开面板"],
-              ["docked", "边缘停靠条"],
+              ["collapsed", t("收缩卡片")],
+              ["expanded", t("展开面板")],
+              ["docked", t("边缘停靠条")],
             ] as const
           ).map(([id, label]) => {
             const active = previewState === id
@@ -70,7 +72,7 @@ export function ClassicStudioStage({
         </div>
       </div>
 
-      <div className="flex min-h-[112px] flex-wrap items-center justify-center gap-6 py-1.5">
+      <div className="flex min-h-[192px] flex-wrap items-center justify-center gap-6 py-1.5 @[600px]:h-[192px] @[600px]:flex-nowrap">
         <Presence mode="popLayout" initial={false}>
           {previewState !== "docked" && (
             <m.div
@@ -87,16 +89,16 @@ export function ClassicStudioStage({
                 <PlatformLogo platform="claude" size={16} />
                 <span className="text-[13px] font-semibold">Claude · Momo</span>
                 <span className="flex-1" />
-                <span className="tnum font-mono text-[11.5px] opacity-65">今日 1.86M</span>
+                <span className="tnum font-mono text-[11.5px] opacity-65">{t("今日 1.86M")}</span>
               </div>
-              <QuotaProgressBar label="5h 额度" percent={38} barClass="bg-jn-primary" reduced={reduced} />
-              <QuotaProgressBar label="7d 额度" percent={62} barClass="bg-jn-info" reduced={reduced} />
+              <QuotaProgressBar label={t("5h 额度")} percent={38} barClass="bg-jn-primary" reduced={reduced} />
+              <QuotaProgressBar label={t("7d 额度")} percent={62} barClass="bg-jn-info" reduced={reduced} />
               <Collapse open={previewState === "expanded"}>
                 <div className="grid grid-cols-3 gap-1.5 border-t border-white/10 pt-2">
                   {[
-                    { k: "5h 余量", v: "62%" },
-                    { k: "7d 余量", v: "38%" },
-                    { k: "刷新间隔", v: `${settings.refresh_minutes}m` },
+                    { k: t("5h 余量"), v: "62%" },
+                    { k: t("7d 余量"), v: "38%" },
+                    { k: t("刷新间隔"), v: `${settings.refresh_minutes}m` },
                   ].map((item) => (
                     <span key={item.k} className="flex flex-col items-center rounded-lg bg-white/10 py-1">
                       <span className="text-[10px] opacity-60">{item.k}</span>
@@ -124,16 +126,16 @@ export function ClassicStudioStage({
             <span className="h-1.5 flex-1 rounded-full bg-jn-info" />
           </m.div>
           <span className="text-[11.5px] font-medium text-jn-text-2">
-            {settings.dock_enabled ? `贴边双色停靠条 · ${settings.island_shrink_scale}%` : "边缘停靠已关闭"}
+            {settings.dock_enabled ? t("贴边双色停靠条 · {scale}%", { scale: settings.island_shrink_scale }) : t("边缘停靠已关闭")}
           </span>
         </m.div>
       </div>
 
       <div className="flex flex-wrap items-center justify-center gap-x-5 gap-y-1 text-[11.5px]">
-        <TelemetryItem label="展开尺寸" value={`${settings.island_scale}%`} />
-        <TelemetryItem label="停靠条尺寸" value={`${settings.island_shrink_scale}%`} />
-        <TelemetryItem label="不透明度" value={`${Math.round(settings.island_opacity)}%`} />
-        <TelemetryItem label="边缘停靠" value={settings.dock_enabled ? "已开启" : "已关闭"} />
+        <TelemetryItem label={t("展开尺寸")} value={`${settings.island_scale}%`} />
+        <TelemetryItem label={t("停靠条尺寸")} value={`${settings.island_shrink_scale}%`} />
+        <TelemetryItem label={t("不透明度")} value={`${Math.round(settings.island_opacity)}%`} />
+        <TelemetryItem label={t("边缘停靠")} value={settings.dock_enabled ? t("已开启") : t("已关闭")} />
       </div>
     </section>
   )

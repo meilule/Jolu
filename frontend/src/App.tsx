@@ -6,6 +6,7 @@ import { AppIcon } from "@/components/brand/AppIcon"
 import { isTauri } from "@/lib/api"
 import { useSettings } from "@/hooks/useSettings"
 import { useSystemDark } from "@/hooks/useSystemDark"
+import { useI18n, useSyncLanguage } from "@/i18n"
 const ContextMenuWindow = lazy(() => import("@/views/ContextMenuWindow").then((module) => ({ default: module.ContextMenuWindow })))
 const TraySummaryWindow = lazy(() => import("@/views/TraySummaryWindow").then((module) => ({ default: module.TraySummaryWindow })))
 const IslandWindow = lazy(() => import("@/views/IslandWindow").then((module) => ({ default: module.IslandWindow })))
@@ -41,6 +42,9 @@ function useTheme() {
 }
 
 function AppContent() {
+  const cfg = useSettings()
+  useSyncLanguage(cfg.settings.language)
+  const { t, isEn } = useI18n()
   const { dark, setDark } = useTheme()
   const params = new URLSearchParams(window.location.search)
   const initial = (params.get("window") as View) ?? "panel"
@@ -83,13 +87,13 @@ function AppContent() {
       <header className="sticky top-0 z-20 flex w-full items-center gap-3 border-b border-jn-line bg-jn-surface px-5 py-2.5">
         <AppIcon size={18} />
         <span className="text-sm font-semibold text-jn-text">Jolu</span>
-        <span className="text-[12px] text-jn-text-3">前端预览 · 数据均为设计示例</span>
+        <span className="text-[12px] text-jn-text-3">{t("前端预览 · 数据均为设计示例")}</span>
         <span className="flex-1" />
         {(
           [
-            ["panel", "主面板"],
-            ["island", "灵动岛"],
-            ["bot-orb", "独立圆球"],
+            ["panel", t("主面板")],
+            ["island", t("灵动岛")],
+            ["bot-orb", t("独立圆球")],
           ] as [View, string][]
         ).map(([v, l]) => (
           <button
@@ -106,9 +110,17 @@ function AppContent() {
         ))}
         <button
           type="button"
+          onClick={() => void cfg.setLanguage(isEn ? "zh-CN" : "en")}
+          className="jn-interactive flex h-8 items-center justify-center rounded-full border border-jn-line bg-jn-surface px-2.5 text-xs font-medium text-jn-text-2 hover:bg-jn-well"
+          aria-label={t("切换语言")}
+        >
+          {isEn ? "中文" : "EN" /* i18n-ignore */}
+        </button>
+        <button
+          type="button"
           onClick={() => setDark(!dark)}
           className="jn-interactive grid size-8 place-items-center rounded-full border border-jn-line bg-jn-surface text-jn-text-2 hover:bg-jn-well"
-          aria-label="切换主题"
+          aria-label={t("切换主题")}
         >
           {dark ? <Sun className="size-3.5" /> : <Moon className="size-3.5" />}
         </button>

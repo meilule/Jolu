@@ -175,12 +175,14 @@ pub(super) fn claude_dash_to_dot(model: &str) -> Option<String> {
     None
 }
 
-pub(super) fn is_claude_model(model: &str, platform: Option<&str>) -> bool {
-    model.starts_with("claude-") || platform == Some("claude")
+pub(crate) fn is_claude_model(model: &str) -> bool {
+    let lower = model.trim().to_ascii_lowercase();
+    lower.starts_with("claude-") || lower.contains("/claude-") || lower.contains(".claude-")
 }
 
-pub(super) fn is_gemini_model(model: &str, platform: Option<&str>) -> bool {
-    model.starts_with("gemini-") || platform == Some("gemini")
+pub(super) fn is_gemini_model(model: &str) -> bool {
+    let lower = model.trim().to_ascii_lowercase();
+    lower.starts_with("gemini-") || lower.contains("/gemini-") || lower.contains(".gemini-")
 }
 
 pub(super) fn lookup_builtin_candidate(platform: Option<&str>, candidate: &str) -> Option<Price> {

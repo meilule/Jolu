@@ -1,3 +1,4 @@
+import { i18nKey, useI18n } from "@/i18n"
 import { cn } from "@/lib/utils"
 import { Icon, type IconName } from "@/icons"
 import { m, Presence, SPRING } from "@/motion"
@@ -137,12 +138,12 @@ export function ConfettiBurst({ show, reduced }: { show: boolean; reduced: boole
 
 /** 360° 迷你三盘环形轮盘（真实还原 6 枚 1:1 圆形图标按钮沿圆周排布） */
 const MINI_WHEEL_SLOTS: readonly { id: string; icon: IconName; label: string; angleDeg: number }[] = [
-  { id: "checkin", icon: "navCheckin", label: "一键签到", angleDeg: -90 },
-  { id: "refresh", icon: "refresh", label: "刷新额度", angleDeg: -30 },
-  { id: "relay", icon: "navGateway", label: "模型中转", angleDeg: 30 },
-  { id: "recall", icon: "dock", label: "召回主岛", angleDeg: 90 },
-  { id: "auto", icon: "navAutomation", label: "建自动化", angleDeg: 150 },
-  { id: "session", icon: "navSessions", label: "打开会话", angleDeg: 210 },
+  { id: "checkin", icon: "navCheckin", label: i18nKey("一键签到"), angleDeg: -90 },
+  { id: "refresh", icon: "refresh", label: i18nKey("刷新额度"), angleDeg: -30 },
+  { id: "relay", icon: "navGateway", label: i18nKey("模型中转"), angleDeg: 30 },
+  { id: "recall", icon: "dock", label: i18nKey("召回主岛"), angleDeg: 90 },
+  { id: "auto", icon: "navAutomation", label: i18nKey("建自动化"), angleDeg: 150 },
+  { id: "session", icon: "navSessions", label: i18nKey("打开会话"), angleDeg: 210 },
 ]
 
 export function MiniOrbWheelPreview({
@@ -156,6 +157,7 @@ export function MiniOrbWheelPreview({
   deckLabel: string
   reduced: boolean
 }) {
+  const { t } = useI18n()
   const radius = 67
   return (
     <Presence initial={false}>
@@ -217,7 +219,7 @@ export function MiniOrbWheelPreview({
             </span>
             {activeSlotIndex >= 0 && MINI_WHEEL_SLOTS[activeSlotIndex] && (
               <span className="inline-flex h-5 items-center rounded-full bg-jn-primary px-2 text-[10px] font-semibold text-jn-on-primary shadow-sm">
-                {MINI_WHEEL_SLOTS[activeSlotIndex].label}
+                {t(MINI_WHEEL_SLOTS[activeSlotIndex].label)}
               </span>
             )}
           </div>

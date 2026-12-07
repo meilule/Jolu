@@ -80,14 +80,20 @@ pub(crate) fn show_startup(app: &tauri::AppHandle) -> tauri::Result<()> {
     let window = if let Some(window) = app.get_webview_window(STARTUP) {
         window
     } else {
-        let theme = app
-            .try_state::<Cfg>()
-            .map(|cfg| cfg.0.get().theme)
-            .filter(|t| matches!(t.as_str(), "light" | "dark" | "system"));
-        let url = format!("startup.html?theme={}", theme.as_deref().unwrap_or("system"));
+        let cfg = app.try_state::<Cfg>().map(|c| c.0.get());
+        let theme = cfg
+            .as_ref()
+            .map(|c| c.theme.as_str())
+            .filter(|t| matches!(*t, "light" | "dark" | "system"))
+            .unwrap_or("system");
+        let lang = cfg
+            .as_ref()
+            .map(|c| crate::settings::resolve_language(&c.language))
+            .unwrap_or("zh-CN");
+        let url = format!("startup.html?theme={theme}&lang={lang}");
         let (width, height) = startup_size(app);
         WebviewWindowBuilder::new(app, STARTUP, WebviewUrl::App(url.into()))
-            .title("Jolu · 启动中")
+            .title(if lang == "en" { "Jolu · Starting" } else { "Jolu · 启动中" })
             .inner_size(width, height)
             .resizable(false)
             .decorations(false)

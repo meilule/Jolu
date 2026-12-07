@@ -1,4 +1,5 @@
 import type { AccountQuotaMetadata, BalanceStateDto, QuotaStateDto, QuotaWindowDto } from "./api"
+import { intlLocale, t } from "../i18n/core.ts"
 
 export interface AccountCardPolicy {
   plan: string | null
@@ -69,7 +70,7 @@ export interface QuotaPart {
 const finite = (value: number | null | undefined): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0
 
 function amount(value: number | null | undefined): string | null {
-  return finite(value) ? value.toLocaleString("zh-CN", { maximumFractionDigits: 2 }) : null
+  return finite(value) ? value.toLocaleString(intlLocale(), { maximumFractionDigits: 2 }) : null
 }
 
 const two = (n: number) => String(n).padStart(2, "0")
@@ -81,7 +82,10 @@ function rangeEnds(range: AmountRange, now: Date): { ends: string | null; ended:
     ? `${two(at.getMonth() + 1)}/${two(at.getDate())}`
     : `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}`
   const when = `${date} ${two(at.getHours())}:${two(at.getMinutes())}`
-  return { ends: `${range.ends_kind === "cycle" ? "本周期至" : "有效期至"} ${when}`, ended: at.getTime() <= now.getTime() }
+  return {
+    ends: range.ends_kind === "cycle" ? t("本周期至 {when}", { when }) : t("有效期至 {when}", { when }),
+    ended: at.getTime() <= now.getTime(),
+  }
 }
 
 function quotaPart(range: AmountRange, now: Date): QuotaPart {
@@ -95,7 +99,7 @@ function quotaPart(range: AmountRange, now: Date): QuotaPart {
     key: range.key,
     label: range.name,
     remaining: amount(left),
-    total: range.unlimited ? "不限量" : amount(range.total),
+    total: range.unlimited ? t("不限量") : amount(range.total),
     used: amount(range.used ?? null),
     unit: range.unit.trim(),
     ...rangeEnds(range, now),

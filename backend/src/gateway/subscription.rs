@@ -63,6 +63,52 @@ pub(crate) fn record_usage_on_end(
     started: std::time::Instant,
     response: axum::response::Response,
 ) -> axum::response::Response {
+    record_usage_with_source(
+        deps,
+        entry,
+        GATEWAY_SUBSCRIPTION_SOURCE,
+        None,
+        requested_model,
+        upstream_model,
+        started,
+        response,
+    )
+}
+
+/// API 直连转发的流式/非流式用量记录：当无本地采集器或本地日志未先落地时写 `gateway-api` 行，
+/// 若本机日志稍后落地且带有相同 `caller_key`（`msg_...`/`resp_...`），由数据库重启安全地自动合并并替换。
+pub(crate) fn record_api_usage_on_end(
+    deps: std::sync::Arc<crate::proxy::ProxyDeps>,
+    entry: super::route::PoolEntry,
+    protocol: super::wire::CallerProtocol,
+    requested_model: String,
+    upstream_model: Option<String>,
+    started: std::time::Instant,
+    response: axum::response::Response,
+) -> axum::response::Response {
+    record_usage_with_source(
+        deps,
+        entry,
+        GATEWAY_API_SOURCE,
+        Some(protocol),
+        requested_model,
+        upstream_model,
+        started,
+        response,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_usage_with_source(
+    deps: std::sync::Arc<crate::proxy::ProxyDeps>,
+    entry: super::route::PoolEntry,
+    source: &'static str,
+    protocol: Option<super::wire::CallerProtocol>,
+    requested_model: String,
+    upstream_model: Option<String>,
+    started: std::time::Instant,
+    response: axum::response::Response,
+) -> axum::response::Response {
     if !response.status().is_success() {
         return response;
     }
@@ -72,7 +118,7 @@ pub(crate) fn record_usage_on_end(
         meter: Default::default(),
         first_token_ms: None,
         head: Vec::new(),
-        pending: Some(Pending { deps, entry, requested_model, upstream_model, started }),
+        pending: Some(Pending { deps, entry, source, protocol, requested_model, upstream_model, started }),
     };
     axum::response::Response::from_parts(parts, axum::body::Body::from_stream(stream))
 }
@@ -80,22 +126,50 @@ pub(crate) fn record_usage_on_end(
 struct Pending {
     deps: std::sync::Arc<crate::proxy::ProxyDeps>,
     entry: super::route::PoolEntry,
+    source: &'static str,
+    protocol: Option<super::wire::CallerProtocol>,
     requested_model: String,
     upstream_model: Option<String>,
     started: std::time::Instant,
 }
 
-/// 一次订阅调用从响应流里读到的用量。输入含缓存读写（计量器按上游额度口径合并）。
+/// 一次调用从响应流里读到的用量与原协议输入口径。
 pub(crate) struct MeteredUsage {
+    pub input_semantics: &'static str,
     pub input: Option<i64>,
     pub output: Option<i64>,
     pub cache_read: Option<i64>,
     pub cache_write: Option<i64>,
+    pub cache_write_1h: Option<i64>,
     pub elapsed_ms: i64,
     pub first_token_ms: Option<i64>,
     /// 调用方看到的消息 / 响应 ID（Claude Code 的 `msg_…`、Codex 的 `resp_…`），本机日志按它去重
     pub caller_key: Option<String>,
     pub served_model: Option<String>,
+}
+
+fn caller_proxy_platform(entry_platform: &str) -> crate::proxy_config::ProxyPlatform {
+    match entry_platform {
+        "codex" => crate::proxy_config::ProxyPlatform::Codex,
+        _ => crate::proxy_config::ProxyPlatform::Claude,
+    }
+}
+
+fn extract_caller_key(
+    protocol: Option<super::wire::CallerProtocol>,
+    entry_platform: &str,
+    head: &[u8],
+) -> Option<String> {
+    match protocol {
+        Some(super::wire::CallerProtocol::Anthropic) => {
+            crate::proxy::extract_dedup_key(crate::proxy_config::ProxyPlatform::Claude, head)
+        }
+        Some(super::wire::CallerProtocol::Chat | super::wire::CallerProtocol::Responses) => {
+            crate::proxy::extract_dedup_key(crate::proxy_config::ProxyPlatform::Codex, head)
+        }
+        None => crate::proxy::extract_dedup_key(caller_proxy_platform(entry_platform), head)
+            .or_else(|| crate::proxy::extract_dedup_key(crate::proxy_config::ProxyPlatform::Codex, head)),
+    }
 }
 
 struct UsageRecorder {
@@ -110,32 +184,43 @@ impl UsageRecorder {
     fn settle(&mut self) {
         let Some(pending) = self.pending.take() else { return };
         self.meter.finish();
-        let (input, output) = self.meter.parts();
-        if input.is_none() && output.is_none() {
+        if !self.meter.has_usage() {
             return;
         }
+        let (input, output) = self.meter.parts();
+        let caller_key = extract_caller_key(pending.protocol, &pending.entry.platform, &self.head);
         let usage = MeteredUsage {
+            input_semantics: self.meter.input_semantics_str(),
             input,
             output,
             cache_read: self.meter.cache_read(),
             cache_write: self.meter.cache_write(),
+            cache_write_1h: self.meter.cache_write_1h(),
             elapsed_ms: pending.started.elapsed().as_millis() as i64,
             first_token_ms: self.first_token_ms,
-            caller_key: crate::proxy::extract_dedup_key(crate::proxy_config::ProxyPlatform::Claude, &self.head),
+            caller_key,
             served_model: crate::proxy::extract_served_model(&self.head),
         };
-        record_metered_usage(&pending.deps, &pending.entry, &pending.requested_model, pending.upstream_model.as_deref(), &usage);
+        record_metered_usage(
+            &pending.deps,
+            &pending.entry,
+            pending.source,
+            &pending.requested_model,
+            pending.upstream_model.as_deref(),
+            &usage,
+        );
     }
 }
 
-/// 订阅调用的用量入库。
+/// 网关调用（订阅适配与 API 直连共用）的用量入库。
 ///
 /// 调用方是 Claude Code / Codex 这类本机有日志的工具时，同一次调用会被采集器再记一行；
 /// 那一行已存在就只把它归到所选账号，不另记。还没入库时先记网关行，等本机日志入库后
-/// 由 [`flush_superseded`] 把网关行换成带账号归属的本机行，避免同一请求算两次。
-pub(crate) fn record_metered_usage(
+/// 由本机采集事务内触发或 [`flush_superseded`] 把网关行换成带账号归属的本机行，避免同一请求算两次。
+fn record_metered_usage(
     deps: &std::sync::Arc<crate::proxy::ProxyDeps>,
     entry: &super::route::PoolEntry,
+    source: &'static str,
     requested_model: &str,
     upstream_model: Option<&str>,
     usage: &MeteredUsage,
@@ -174,12 +259,17 @@ pub(crate) fn record_metered_usage(
         .clone()
         .unwrap_or_else(|| format!("{}-{}", now.timestamp_micros(), SEQUENCE.fetch_add(1, Ordering::Relaxed)));
     let dedup_key = format!("{}:{}:{id}", entry.connection_id.len(), entry.connection_id);
-    // 计量器的输入已含缓存读写；上游报了缓存命中才能拆出新增输入，没报时整段输入按新增计（上界），缓存保持未知
-    let semantics = if usage.cache_read.is_some() { "includes_cache" } else { "excludes_cache" };
-    let total = usage.input.zip(usage.output).map(|(input, output)| input + output);
+    let semantics = usage.input_semantics;
+    let total = match (semantics, usage.input, usage.output) {
+        ("includes_cache", Some(input), Some(output)) => Some(input + output),
+        ("excludes_cache", Some(input), Some(output)) => {
+            Some(input + output + usage.cache_read.unwrap_or(0) + usage.cache_write.unwrap_or(0))
+        }
+        _ => None,
+    };
     let record = crate::db::RequestRecord {
         platform: entry.platform.clone(),
-        source: GATEWAY_SOURCE.into(),
+        source: source.into(),
         dedup_key: dedup_key.clone(),
         session_id: None,
         ts: now.timestamp_millis() - usage.elapsed_ms.max(0),
@@ -201,10 +291,12 @@ pub(crate) fn record_metered_usage(
             input_semantics: semantics,
             upstream_model: upstream.as_deref(),
             served_model: served,
+            caller_key: usage.caller_key.as_deref(),
+            cache_write_1h: usage.cache_write_1h,
         },
     );
     if saved.is_err() {
-        eprintln!("[网关] 订阅调用已完成，但本次用量记录保存失败");
+        eprintln!("[网关] 调用已完成，但本次用量记录保存失败");
         return;
     }
     drop(conn);
@@ -219,26 +311,29 @@ pub(crate) fn record_metered_usage(
             served,
         );
         if let Ok(mut queue) = SUPERSEDED.lock() {
-            queue.push((key.to_string(), dedup_key, chrono::Utc::now().timestamp_millis()));
+            queue.push((source, key.to_string(), dedup_key, chrono::Utc::now().timestamp_millis()));
         }
     }
 }
 
-const GATEWAY_SOURCE: &str = "gateway-subscription";
+pub(crate) const GATEWAY_SUBSCRIPTION_SOURCE: &str = "gateway-subscription";
+pub(crate) const GATEWAY_API_SOURCE: &str = "gateway-api";
 
-/// 待替换的网关行：(调用方消息 ID, 网关行去重键, 入队时刻)。本机日志 10 分钟内没出现就保留网关行。
-static SUPERSEDED: std::sync::LazyLock<std::sync::Mutex<Vec<(String, String, i64)>>> =
+/// 待替换的网关行：(来源, 调用方消息 ID, 网关行去重键, 入队时刻)。本机日志 10 分钟内没出现就保留网关行；
+/// 同时落库 `requests.caller_key`，应用重启后仍可由数据库兜底清理。
+static SUPERSEDED: std::sync::LazyLock<std::sync::Mutex<Vec<(&'static str, String, String, i64)>>> =
     std::sync::LazyLock::new(|| std::sync::Mutex::new(Vec::new()));
 
 /// 采集扫描之后调用：本机日志已记下同一调用时删掉网关临时行，只留带账号归属的本机行。
 pub(crate) fn flush_superseded(conn: &Connection) {
+    let _ = crate::db::flush_superseded_in_db(conn);
     let Ok(mut queue) = SUPERSEDED.lock() else { return };
     if queue.is_empty() {
         return;
     }
     let cutoff = chrono::Utc::now().timestamp_millis() - crate::proxy::PENDING_TTL_MS;
-    queue.retain(|(caller_key, gateway_key, created)| {
-        match crate::db::supersede_gateway_row(conn, GATEWAY_SOURCE, caller_key, gateway_key) {
+    queue.retain(|(source, caller_key, gateway_key, created)| {
+        match crate::db::supersede_gateway_row(conn, source, caller_key, gateway_key) {
             Ok(true) => false,
             Ok(false) => *created >= cutoff,
             Err(_) => *created >= cutoff,
@@ -589,10 +684,10 @@ data: [DONE]
         let _ = axum::body::to_bytes(wrapped.into_body(), 1 << 20).await.unwrap();
         {
             let conn = deps.db.lock().unwrap();
-            let (semantics, input, cache): (String, i64, i64) = conn
-                .query_row("SELECT input_semantics, input_tokens, cache_read_tokens FROM requests WHERE source='gateway-subscription'", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            let (semantics, input, cache, total): (String, i64, i64, i64) = conn
+                .query_row("SELECT input_semantics, input_tokens, cache_read_tokens, total_tokens FROM requests WHERE source='gateway-subscription'", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
                 .unwrap();
-            assert_eq!((semantics.as_str(), input, cache), ("includes_cache", 1000, 900));
+            assert_eq!((semantics.as_str(), input, cache, total), ("excludes_cache", 100, 900, 1040));
             conn.execute(
                 "INSERT INTO requests(platform, source, dedup_key, ts, model, input_tokens, output_tokens, total_tokens, input_known, output_known, total_known)
                  VALUES('claude', 'local-session', 'msg_dup_1', 1, 'wb/claude-opus-5.5', 100, 40, 1040, 1, 1, 1)",
@@ -623,6 +718,150 @@ data: [DONE]
         let gateway: i64 = conn.query_row("SELECT COUNT(*) FROM requests WHERE source='gateway-subscription'", [], |r| r.get(0)).unwrap();
         let attributed: Option<String> = conn.query_row("SELECT connection_id FROM requests WHERE dedup_key='msg_dup_2'", [], |r| r.get(0)).unwrap();
         assert_eq!((gateway, attributed.as_deref()), (0, Some("c-wb")));
+    }
+
+    #[tokio::test]
+    async fn anthropic_cache_write_without_cache_read_uses_excludes_cache_no_double_bill() {
+        let deps = crate::proxy::test_support::bare_deps();
+        let stream = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_cw_1\",\"model\":\"claude-sonnet-4-5\",\"usage\":{\"input_tokens\":100,\"cache_creation_input_tokens\":500,\"output_tokens\":40}}}\n\n";
+        let response = axum::response::Response::new(axum::body::Body::from(stream));
+        let wrapped = super::record_usage_on_end(deps.clone(), workbuddy_entry(), "wb/claude-sonnet-4-5".into(), None, std::time::Instant::now(), response);
+        let _ = axum::body::to_bytes(wrapped.into_body(), 1 << 20).await.unwrap();
+        let conn = deps.db.lock().unwrap();
+        let (sem, input, output, cw, total): (String, i64, i64, i64, i64) = conn
+            .query_row("SELECT input_semantics, input_tokens, output_tokens, cache_write_tokens, total_tokens FROM requests WHERE source='gateway-subscription'", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+            .unwrap();
+        assert_eq!((sem.as_str(), input, output, cw, total), ("excludes_cache", 100, 40, 500, 640));
+        // Sonnet 4.5 输入 $3/M, 输出 $15/M, 5m cache_write $3.75/M => 不能按 excludes_cache 之外多收一遍 500
+        let mut resolver = crate::pricing::PriceResolver::load(&conn);
+        let pr = resolver.price_request(&crate::pricing::PriceRequest {
+            platform: "workbuddy",
+            model: Some("claude-sonnet-4-5"),
+            upstream_model: None,
+            served_model: None,
+            connection_id: None,
+            input_semantics: &sem,
+            input: Some(input),
+            output: Some(output),
+            cache_read: None,
+            cache_write: Some(cw),
+            cache_write_1h: 0,
+            reasoning: 0,
+            tool: 0,
+            at: chrono::Utc::now(),
+        });
+        let expected = (100.0 * 3.0 + 40.0 * 15.0 + 500.0 * 3.75) / 1_000_000.0;
+        assert!((pr.cost.unwrap() - expected).abs() < 1e-9, "实际={:?} 期望={expected}", pr.cost);
+    }
+
+    #[tokio::test]
+    async fn api_gateway_records_usage_and_supersedes_across_restart() {
+        let deps = crate::proxy::test_support::bare_deps();
+        let api_entry = super::super::route::PoolEntry {
+            connection_id: "c-api-1".into(),
+            slug: "relay".into(),
+            name: "中转".into(),
+            platform: "custom".into(),
+            kind: "api".into(),
+            protocol: "anthropic".into(),
+            base_url: Some("https://relay.example.com".into()),
+            secret: Some("sk".into()),
+            account_fp: None,
+            model: None,
+            status: "connected".into(),
+            unredacted: false,
+        };
+        // 1) 纯 Anthropic API 请求（含 1h cache_creation_input_tokens）：记录到 gateway-api
+        let stream1 = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_api_1\",\"model\":\"claude-sonnet-4-5\",\"usage\":{\"input_tokens\":50,\"cache_creation_input_tokens\":200,\"cache_creation\":{\"ephemeral_1h_input_tokens\":120},\"output_tokens\":1}}}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":30}}\n\n";
+        let resp1 = super::record_api_usage_on_end(
+            deps.clone(),
+            api_entry.clone(),
+            super::super::wire::CallerProtocol::Anthropic,
+            "relay/claude-sonnet-4-5".into(),
+            Some("claude-sonnet-4-5".into()),
+            std::time::Instant::now(),
+            axum::response::Response::new(axum::body::Body::from(stream1)),
+        );
+        let _ = axum::body::to_bytes(resp1.into_body(), 1 << 20).await.unwrap();
+
+        {
+            let mut conn = deps.db.lock().unwrap();
+            let (src, ck, sem, cw, cw1h, cid): (String, Option<String>, String, i64, i64, Option<String>) = conn
+                .query_row(
+                    "SELECT source, caller_key, input_semantics, cache_write_tokens, cache_write_1h_tokens, connection_id FROM requests WHERE caller_key = 'msg_api_1'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+                )
+                .unwrap();
+            assert_eq!(src, "gateway-api");
+            assert_eq!(ck.as_deref(), Some("msg_api_1"));
+            assert_eq!(sem, "excludes_cache");
+            assert_eq!((cw, cw1h), (200, 120));
+            assert_eq!(cid.as_deref(), Some("c-api-1"));
+
+            // 清空内存 queue 模拟应用重启：仅靠数据库里落盘的 caller_key 完成跨重启去重
+            super::SUPERSEDED.lock().unwrap().clear();
+
+            // 2) 本机日志稍后写入同 dedup_key = 'msg_api_1'
+            crate::db::insert_records(
+                &mut conn,
+                &[crate::db::RequestRecord {
+                    platform: "claude".into(),
+                    source: crate::db::LOCAL_SESSION_SOURCE.into(),
+                    dedup_key: "msg_api_1".into(),
+                    session_id: Some("ses-api".into()),
+                    ts: 1000,
+                    model: Some("relay/claude-sonnet-4-5".into()),
+                    input_tokens: Some(50),
+                    output_tokens: Some(30),
+                    cache_read_tokens: Some(0),
+                    cache_write_tokens: Some(200),
+                    total_tokens: Some(280),
+                    effort: None,
+                }],
+            )
+            .unwrap();
+            let gw_left: i64 = conn
+                .query_row("SELECT COUNT(*) FROM requests WHERE source = 'gateway-api'", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(gw_left, 0, "本机行入库后应跨重启自动清掉 gateway-api 临时行");
+            let (local_cid, local_upstream): (Option<String>, Option<String>) = conn
+                .query_row(
+                    "SELECT connection_id, upstream_model FROM requests WHERE source = 'local-session' AND dedup_key = 'msg_api_1'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(local_cid.as_deref(), Some("c-api-1"));
+            assert_eq!(local_upstream.as_deref(), Some("claude-sonnet-4-5"));
+        }
+
+        // 3) Codex Responses 协议无本机日志（例如外部客户端直连网关）：保留 gateway-api 行并带 resp_ caller_key
+        let codex_entry = super::super::route::PoolEntry {
+            platform: "codex".into(),
+            protocol: "openai".into(),
+            ..api_entry
+        };
+        let stream2 = "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_api_2\",\"model\":\"gpt-5\",\"usage\":{\"input_tokens\":100,\"output_tokens\":25,\"input_tokens_details\":{\"cached_tokens\":60}}}}\n\n";
+        let resp2 = super::record_api_usage_on_end(
+            deps.clone(),
+            codex_entry,
+            super::super::wire::CallerProtocol::Responses,
+            "relay/gpt-5".into(),
+            Some("gpt-5".into()),
+            std::time::Instant::now(),
+            axum::response::Response::new(axum::body::Body::from(stream2)),
+        );
+        let _ = axum::body::to_bytes(resp2.into_body(), 1 << 20).await.unwrap();
+        let conn = deps.db.lock().unwrap();
+        let (ck2, sem2, cr2, total2): (Option<String>, String, i64, i64) = conn
+            .query_row(
+                "SELECT caller_key, input_semantics, cache_read_tokens, total_tokens FROM requests WHERE source = 'gateway-api'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!((ck2.as_deref(), sem2.as_str(), cr2, total2), (Some("resp_api_2"), "includes_cache", 60, 125));
     }
     use base64::Engine;
 

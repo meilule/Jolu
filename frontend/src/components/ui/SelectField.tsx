@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react"
 import * as Menu from "@radix-ui/react-dropdown-menu"
 import { Check, ChevronDown, Search } from "lucide-react"
 import { cn } from "@/lib/utils"
+import { useI18n } from "@/i18n"
 import { TactileButton, useGlidePill } from "@/motion"
 
 export interface SelectOption {
@@ -43,7 +44,7 @@ const VARIANT: Record<SelectVariant, string> = {
 }
 
 export function SelectField({ value, options, onValueChange, label, disabled,
-  className, triggerLabel, onOpenChange, readOnlySingle = false, placeholder = "请选择", glide = true,
+  className, triggerLabel, onOpenChange, readOnlySingle = false, placeholder, glide = true,
   width = "sm", menuWidth, variant = "default", triggerIcon, searchable = false,
 }: {
   value: string
@@ -64,6 +65,7 @@ export function SelectField({ value, options, onValueChange, label, disabled,
   triggerIcon?: ReactNode
   searchable?: boolean
 }) {
+  const { t } = useI18n()
   const glidePill = useGlidePill()
   const [query, setQuery] = useState("")
   const selected = options.find((option) => option.value === value)
@@ -94,7 +96,7 @@ export function SelectField({ value, options, onValueChange, label, disabled,
           )}
         >
           {triggerIcon ? <span aria-hidden className="flex shrink-0 items-center">{triggerIcon}</span> : null}
-          <span className="min-w-0 flex-1 truncate text-left">{triggerLabel ?? selected?.label ?? placeholder}</span>
+          <span className="min-w-0 flex-1 truncate text-left">{triggerLabel ?? selected?.label ?? placeholder ?? t("请选择")}</span>
           <ChevronDown aria-hidden className="jn-chevron size-3.5 shrink-0 text-jn-text-3" />
         </TactileButton>
       </Menu.Trigger>
@@ -108,11 +110,11 @@ export function SelectField({ value, options, onValueChange, label, disabled,
           {searchable && (
             <div className="mb-1 flex items-center gap-1.5 rounded-[10px] bg-jn-well px-2.5 py-1.5">
               <Search aria-hidden className="size-3.5 shrink-0 text-jn-text-3" />
-              <input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索" aria-label={`搜索${label}`}
+              <input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t("搜索")} aria-label={t("搜索{label}", { label })}
                 className="min-w-0 flex-1 bg-transparent text-[12px] text-jn-text outline-none placeholder:text-jn-text-3" />
             </div>
           )}
-          {shown.length === 0 && <p className="px-2.5 py-2 text-[12px] text-jn-text-3">没有匹配项</p>}
+          {shown.length === 0 && <p className="px-2.5 py-2 text-[12px] text-jn-text-3">{t("没有匹配项")}</p>}
           {shown.map((option) => (
             <Menu.Item key={option.value} disabled={option.disabled} onSelect={() => onValueChange(option.value)}
               className="flex cursor-pointer items-center justify-between gap-2 rounded-[10px] px-2.5 py-2 text-[13px] outline-none data-[disabled]:pointer-events-none data-[disabled]:opacity-45 data-[highlighted]:bg-jn-well">

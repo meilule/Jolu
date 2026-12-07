@@ -139,11 +139,13 @@ export function gazeSpringStep(
  */
 export const EYE_MAX_RADIUS_RATIO = 0.72
 
-export function sphereEyeTransform(
+const roundGaze = (v: number) => Math.round(v * 100) / 100
+
+function sphereEyePoint(
   index: 0 | 1,
   cur: Vec,
   face: { gapPx: number; cyPx: number; sizePx: number },
-): string {
+): { px: number; py: number; sw: number; k: number; tilt: number; restX: number } {
   const R = face.sizePx / 2
   const clamp = (v: number) => Math.max(-0.85, Math.min(0.85, v))
   const as = (v: number) => Math.asin(v)
@@ -175,6 +177,32 @@ export function sphereEyeTransform(
   }
   const px = R + dx, py = R + dy
   const restX = R + (index === 0 ? -face.gapPx : face.gapPx)
-  const f = (v: number) => Math.round(v * 100) / 100
-  return `translate(${f(px)} ${f(py)}) rotate(${f(tilt)}) scale(${f(sw)}, ${f(k)}) translate(${f(-restX)} ${f(-face.cyPx)})`
+  return { px, py, sw, k, tilt, restX }
+}
+
+export function sphereEyeTransform(
+  index: 0 | 1,
+  cur: Vec,
+  face: { gapPx: number; cyPx: number; sizePx: number },
+): string {
+  const { px, py, sw, k, tilt, restX } = sphereEyePoint(index, cur, face)
+  return `translate(${roundGaze(px)} ${roundGaze(py)}) rotate(${roundGaze(tilt)}) scale(${roundGaze(sw)}, ${roundGaze(k)}) translate(${roundGaze(-restX)} ${roundGaze(-face.cyPx)})`
+}
+
+/** 墨镜与眼睛共用同一套球面落点：同步平移、水平透视收窄、纵向缩放与微倾（围绕叠层中心 pivot） */
+export function sphereGlassesTransform(
+  cur: Vec,
+  face: { gapPx: number; cyPx: number; sizePx: number },
+  pivot = 44,
+): string {
+  const left = sphereEyePoint(0, cur, face)
+  const right = sphereEyePoint(1, cur, face)
+  const R = face.sizePx / 2
+  const dx = (left.px + right.px) / 2 - R
+  const dy = (left.py + right.py) / 2 - R
+  const dist = Math.hypot(right.px - left.px, right.py - left.py)
+  const scaleX = face.gapPx > 0 ? Math.max(0.62, Math.min(1.05, dist / (2 * face.gapPx))) : 1
+  const scaleY = Math.max(0.72, Math.min(1.05, (left.k + right.k) / 2))
+  const rotDeg = Math.max(-22, Math.min(22, (Math.atan2(right.py - left.py, right.px - left.px) * 180) / Math.PI))
+  return `translate(${roundGaze(pivot + dx)} ${roundGaze(pivot + dy)}) rotate(${roundGaze(rotDeg)}) scale(${roundGaze(scaleX)}, ${roundGaze(scaleY)}) translate(${roundGaze(-pivot)} ${roundGaze(-pivot)})`
 }

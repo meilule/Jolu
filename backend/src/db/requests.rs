@@ -83,13 +83,15 @@ pub struct ScanCheckpoint {
     pub parser_initialized: bool,
     /// Codex 的思考强度（会话级，随文件顺序继承）
     pub parser_effort: Option<String>,
+    /// 采集器附加恢复状态（JSON，如 Codex `token_count` 累计去重状态）
+    pub parser_extra: Option<String>,
 }
 
 pub fn get_scan_checkpoint(conn: &Connection, path: &str) -> Option<ScanCheckpoint> {
     conn.prepare_cached(
         "SELECT offset, mtime, parser_model, parser_session_id,
                 parser_activity_state, parser_updated_at_ms, parser_initialized,
-                parser_effort
+                parser_effort, parser_extra
          FROM scan_state WHERE path = ?1",
     ).ok()?.query_row(
         params![path],
@@ -102,6 +104,7 @@ pub fn get_scan_checkpoint(conn: &Connection, path: &str) -> Option<ScanCheckpoi
             parser_updated_at_ms: row.get(5)?,
             parser_initialized: row.get::<_, i32>(6)? != 0,
             parser_effort: row.get(7)?,
+            parser_extra: row.get(8)?,
         }),
     ).ok()
 }
@@ -115,8 +118,8 @@ pub fn set_scan_checkpoint(
         "INSERT INTO scan_state(
              path, offset, mtime, parser_model, parser_session_id,
              parser_activity_state, parser_updated_at_ms, parser_initialized,
-             parser_effort
-         ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)
+             parser_effort, parser_extra
+         ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
          ON CONFLICT(path) DO UPDATE SET
              offset = excluded.offset,
              mtime = excluded.mtime,
@@ -125,7 +128,8 @@ pub fn set_scan_checkpoint(
              parser_activity_state = excluded.parser_activity_state,
              parser_updated_at_ms = excluded.parser_updated_at_ms,
              parser_initialized = excluded.parser_initialized,
-             parser_effort = excluded.parser_effort",
+             parser_effort = excluded.parser_effort,
+             parser_extra = excluded.parser_extra",
     )?.execute(
         params![
             path,
@@ -137,6 +141,7 @@ pub fn set_scan_checkpoint(
             checkpoint.parser_updated_at_ms,
             checkpoint.parser_initialized as i32,
             checkpoint.parser_effort,
+            checkpoint.parser_extra,
         ],
     )?;
     Ok(())
@@ -257,6 +262,9 @@ pub(super) fn insert_records_into(conn: &Connection, recs: &[RequestRecord]) -> 
                 params![request_id, r.platform, r.session_id, r.ts, delta_total, delta_fresh],
             )?;
         }
+        if !r.source.starts_with("gateway-") {
+            supersede_gateway_for_local(conn, &r.source, &r.dedup_key)?;
+        }
     }
     Ok(changed)
 }
@@ -266,6 +274,26 @@ pub(crate) fn insert_scanned_records(
     recs: &[RequestRecord],
 ) -> rusqlite::Result<usize> {
     insert_records_into(conn, recs)
+}
+
+/// 按 `(source, dedup_key GLOB ?2)` 清理回退生成的临时行（例如同文件随后出现高精度 `token_usage_record` 时删掉旧 `codex-tc:*` 回退行）。
+pub(crate) fn delete_requests_by_glob(
+    conn: &Connection,
+    source: &str,
+    dedup_glob: &str,
+) -> rusqlite::Result<usize> {
+    conn.execute(
+        "DELETE FROM usage_events WHERE request_id IN (SELECT id FROM requests WHERE source = ?1 AND dedup_key GLOB ?2)",
+        params![source, dedup_glob],
+    )?;
+    conn.execute(
+        "DELETE FROM request_metrics WHERE request_id IN (SELECT id FROM requests WHERE source = ?1 AND dedup_key GLOB ?2)",
+        params![source, dedup_glob],
+    )?;
+    conn.execute(
+        "DELETE FROM requests WHERE source = ?1 AND dedup_key GLOB ?2",
+        params![source, dedup_glob],
+    )
 }
 
 /// 本地代理计时回填（proxy.rs）：按去重键关联本机请求记录。
@@ -463,18 +491,20 @@ pub(crate) fn insert_gateway_record_with_timing(
     tx.commit()
 }
 
-/// 网关订阅用量行的附加事实：账号、计时、输入口径与实际模型。
+/// 网关用量行的附加事实：账号、计时、输入口径、实际模型与去重关联键。
 pub(crate) struct GatewayUsageExtra<'a> {
     pub connection_id: &'a str,
     pub duration_ms: i64,
     pub first_token_ms: Option<i64>,
-    /// `includes_cache` / `excludes_cache`；网关计量的输入已含缓存读写
+    /// `includes_cache` / `excludes_cache`
     pub input_semantics: &'a str,
     pub upstream_model: Option<&'a str>,
     pub served_model: Option<&'a str>,
+    pub caller_key: Option<&'a str>,
+    pub cache_write_1h: Option<i64>,
 }
 
-/// 网关订阅调用的用量行（计量器读出的数字 + 输入口径 + 实际模型），绑定所选账号。
+/// 网关调用的用量行（计量器读出的数字 + 输入口径 + 实际模型），绑定所选账号。
 pub(crate) fn insert_gateway_usage(
     conn: &mut Connection,
     record: &RequestRecord,
@@ -484,7 +514,9 @@ pub(crate) fn insert_gateway_usage(
     insert_records_into(&tx, std::slice::from_ref(record))?;
     tx.execute(
         "UPDATE requests SET connection_id=?3, duration_ms=?4, first_token_ms=COALESCE(?5, first_token_ms), status_code=200,
-                input_semantics=?6, upstream_model=COALESCE(?7, upstream_model), served_model=COALESCE(?8, served_model)
+                input_semantics=?6, upstream_model=COALESCE(?7, upstream_model), served_model=COALESCE(?8, served_model),
+                caller_key=COALESCE(?9, caller_key),
+                cache_write_1h_tokens=MAX(cache_write_1h_tokens, ?10)
           WHERE source=?1 AND dedup_key=?2",
         params![
             record.source,
@@ -495,9 +527,90 @@ pub(crate) fn insert_gateway_usage(
             extra.input_semantics,
             extra.upstream_model,
             extra.served_model,
+            extra.caller_key,
+            extra.cache_write_1h.unwrap_or(0).max(0),
         ],
     )?;
     tx.commit()
+}
+
+/// 当本机/原生记录 `(local_source, local_dedup_key)` 入库或更新时，从同 `caller_key` 的
+/// 网关临时行迁移连接归属、耗时与实际模型（只补空字段），并删除网关临时行；重启后仍有效。
+pub(crate) fn supersede_gateway_for_local(
+    conn: &Connection,
+    local_source: &str,
+    local_dedup_key: &str,
+) -> rusqlite::Result<usize> {
+    if local_source.starts_with("gateway-") || local_dedup_key.is_empty() {
+        return Ok(0);
+    }
+    let matches: Vec<(
+        i64,
+        Option<String>,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        Option<String>,
+        Option<String>,
+    )> = conn
+        .prepare_cached(
+            "SELECT id, connection_id, duration_ms, first_token_ms, status_code, upstream_model, served_model
+             FROM requests
+             WHERE caller_key = ?1 AND source LIKE 'gateway-%'",
+        )?
+        .query_map([local_dedup_key], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if matches.is_empty() {
+        return Ok(0);
+    }
+    let mut removed = 0usize;
+    for (gw_id, gw_conn, gw_dur, gw_first, gw_status, gw_upstream, gw_served) in matches {
+        conn.prepare_cached(
+            "UPDATE requests SET
+                connection_id = COALESCE(connection_id, ?3),
+                attribution_source = CASE WHEN connection_id IS NULL AND ?3 IS NOT NULL THEN NULL ELSE attribution_source END,
+                duration_ms = COALESCE(duration_ms, ?4),
+                first_token_ms = COALESCE(first_token_ms, ?5),
+                status_code = COALESCE(status_code, ?6),
+                upstream_model = COALESCE(upstream_model, ?7),
+                served_model = COALESCE(served_model, ?8)
+             WHERE source = ?1 AND dedup_key = ?2",
+        )?
+        .execute(params![
+            local_source,
+            local_dedup_key,
+            gw_conn,
+            gw_dur,
+            gw_first,
+            gw_status,
+            gw_upstream,
+            gw_served,
+        ])?;
+        conn.execute("DELETE FROM usage_events WHERE request_id = ?1", [gw_id])?;
+        conn.execute("DELETE FROM request_metrics WHERE request_id = ?1", [gw_id])?;
+        removed += conn.execute("DELETE FROM requests WHERE id = ?1", [gw_id])?;
+    }
+    Ok(removed)
+}
+
+/// 全表扫一遍已落地本机行但仍遗留网关临时行的冲突（跨重启兜底）。
+pub(crate) fn flush_superseded_in_db(conn: &Connection) -> rusqlite::Result<usize> {
+    let pairs: Vec<(String, String)> = conn
+        .prepare_cached(
+            "SELECT DISTINCT l.source, l.dedup_key
+             FROM requests g
+             JOIN requests l ON l.dedup_key = g.caller_key AND l.source NOT LIKE 'gateway-%'
+             WHERE g.source LIKE 'gateway-%' AND g.caller_key IS NOT NULL",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut removed = 0usize;
+    for (local_source, local_key) in pairs {
+        removed += supersede_gateway_for_local(conn, &local_source, &local_key)?;
+    }
+    Ok(removed)
 }
 
 /// 本机日志已记下同一调用（按调用方消息 ID）时，删掉网关先记的临时行。
@@ -508,14 +621,17 @@ pub(crate) fn supersede_gateway_row(
     caller_key: &str,
     gateway_key: &str,
 ) -> rusqlite::Result<bool> {
-    let local: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM requests WHERE dedup_key = ?1 AND source <> ?2)",
-        params![caller_key, gateway_source],
-        |r| r.get(0),
-    )?;
-    if !local {
+    let local: Option<(String, String)> = conn
+        .query_row(
+            "SELECT source, dedup_key FROM requests WHERE dedup_key = ?1 AND source NOT LIKE 'gateway-%' LIMIT 1",
+            params![caller_key],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((local_source, local_key)) = local else {
         return Ok(false);
-    }
+    };
+    let _ = supersede_gateway_for_local(conn, &local_source, &local_key)?;
     let id: Option<i64> = conn
         .query_row(
             "SELECT id FROM requests WHERE source = ?1 AND dedup_key = ?2",

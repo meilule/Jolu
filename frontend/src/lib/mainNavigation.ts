@@ -1,3 +1,5 @@
+import { i18nKey, t } from "../i18n/core.ts"
+
 /**
  * 主窗口导航（Jolu.pen 模块 A：侧栏 + 内容页头）。
  *
@@ -16,21 +18,26 @@ export interface MainPageItem {
  *  R2 / V5（Jolu.pen「统一网关 · R2 重设计」）：原「统一网关」拆成「Agent」（管工具）与「模型路由」（管请求怎么走），
  *  模型路由沿用页面 id `gateway`，旧的默认页面 / 上次页面设置照常可用。 */
 export const PRIMARY_PAGES: readonly MainPageItem[] = [
-  { id: "island", label: "灵动岛" },
-  { id: "providers", label: "供应商" },
-  { id: "checkin", label: "一键签到" },
-  { id: "usage", label: "用量统计" },
-  { id: "sessions", label: "会话线程" },
-  { id: "automation", label: "自动化" },
-  { id: "skills", label: "扩展与工具" },
-  { id: "agents", label: "Agent" },
-  { id: "gateway", label: "模型路由" },
+  { id: "island", label: i18nKey("灵动岛") },
+  { id: "providers", label: i18nKey("供应商") },
+  { id: "checkin", label: i18nKey("一键签到") },
+  { id: "usage", label: i18nKey("用量统计") },
+  { id: "sessions", label: i18nKey("会话线程") },
+  { id: "automation", label: i18nKey("自动化") },
+  { id: "skills", label: i18nKey("扩展与工具") },
+  { id: "agents", label: i18nKey("Agent") },
+  { id: "gateway", label: i18nKey("模型路由") },
 ]
 
-export const SETTINGS_PAGE: MainPageItem = { id: "settings", label: "设置" }
+export const SETTINGS_PAGE: MainPageItem = { id: "settings", label: i18nKey("设置") }
+
+function rawPageLabel(page: MainPage): string {
+  return page === "settings" ? SETTINGS_PAGE.label : PRIMARY_PAGES.find((item) => item.id === page)?.label ?? ""
+}
 
 export function pageLabel(page: MainPage): string {
-  return page === "settings" ? SETTINGS_PAGE.label : PRIMARY_PAGES.find((item) => item.id === page)?.label ?? ""
+  const raw = rawPageLabel(page)
+  return raw ? t(raw) : ""
 }
 
 /** 设置「默认打开页面」：上次访问的页面，或八个页面之一。 */
@@ -47,8 +54,8 @@ function isMainPage(value: string | null | undefined): value is MainPage {
 
 /** 下拉框选项：「上次访问的页面」加八个页面（侧栏顺序，设置在最后）。 */
 export const DEFAULT_PAGE_OPTIONS: readonly { value: DefaultPage; label: string }[] = [
-  { value: "last", label: "上次访问的页面" },
-  ...MAIN_PAGES.map((id) => ({ value: id, label: pageLabel(id) })),
+  { value: "last", label: i18nKey("上次访问的页面") },
+  ...MAIN_PAGES.map((id) => ({ value: id, label: rawPageLabel(id) })),
 ]
 
 /** 设置值来自后端 JSON，可能是旧版本或被手改过的值，统一按字符串校验 */

@@ -4,6 +4,7 @@ import {
   ORB_STAGE_SIZE,
   WHEEL_DECKS,
   buildOrbWheelDecks,
+  computeNextSpinAngle,
   computeOrbHitRects,
   cycleDeckIndex,
   pickRadialSlot,
@@ -59,4 +60,21 @@ test("I-26 单舞台零改窗 HitRect：收起态仅命中中心 68px 圆，轮�
   assert.equal(wheelRects[0].width, 286)
   assert.equal(wheelRects[0].height, 286)
   assert.deepEqual(wheelRects[0].radii, [143, 143, 143, 143])
+})
+
+test("I-26 吃啥转盘连续旋转角度始终精确对齐正上方 12 点指针且不倒转", () => {
+  for (const total of [4, 6, 8, 10]) {
+    const sector = 360 / total
+    let angle = 0
+    for (const target of [2, 1, total - 1, 0, Math.min(total - 1, 3)]) {
+      const next = computeNextSpinAngle(angle, target, total, 3)
+      assert.ok(next - angle >= 1080, `总项数 ${total} 每次旋转应至少转 3 圈`)
+      const pointerOffset = (((next + target * sector) % 360) + 360) % 360
+      assert.ok(
+        Math.abs(pointerOffset) < 1e-6 || Math.abs(pointerOffset - 360) < 1e-6,
+        `总项数 ${total} 选中第 ${target} 项时应停在正上方 0°，实际偏移 ${pointerOffset}`,
+      )
+      angle = next
+    }
+  }
 })

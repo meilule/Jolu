@@ -1,5 +1,6 @@
 import type { IconName } from "@/icons"
 import type { IslandHitRectDto } from "./api.ts"
+import { i18nKey, t } from "../i18n/core.ts"
 
 /**
  * 独立 Bot 圆球 360° 环形技能轮盘数据与几何计算（I-26）。
@@ -60,98 +61,129 @@ export interface OrbWheelDeck {
 }
 
 export const WHEEL_DECKS: readonly { id: OrbDeckId; title: string; badge: string }[] = [
-  { id: "ai", title: "AI 效能盘", badge: "01" },
-  { id: "pet", title: "桌宠互动盘", badge: "02" },
-  { id: "life", title: "日常生活盘", badge: "03" },
+  { id: "ai", title: i18nKey("AI 效能盘"), badge: "01" },
+  { id: "pet", title: i18nKey("桌宠互动盘"), badge: "02" },
+  { id: "life", title: i18nKey("日常生活盘"), badge: "03" },
 ]
 
-export function buildOrbWheelDecks(ctx: {
+export const DEFAULT_DECK_SKILL_IDS: Record<OrbDeckId, readonly OrbSkillId[]> = {
+  ai: ["checkin", "refresh", "toggle_relay", "open_session", "new_automation", "recall_orb"],
+  pet: ["feed_coffee", "cycle_accessory", "breath_478", "food_spinner", "flip_confetti", "toggle_nap"],
+  life: ["mirror", "ring_timer", "eyedropper", "white_noise", "quick_note", "perch_taskbar"],
+}
+
+export interface OrbSkillContext {
   relayRunning: boolean
   napping: boolean
   noiseOn: boolean
   accessoryLabel?: string
   timerLabel?: string | null
-}): OrbWheelDeck[] {
-  return [
-    {
-      id: "ai",
-      title: "AI 效能盘",
-      badge: "01",
-      slots: [
-        { id: "checkin", label: "全部签到", hint: "一键领取今日可签到账号", icon: "gift", accent: "primary" },
-        { id: "refresh", label: "刷新额度", hint: "立即刷新所有账号额度", icon: "refresh", accent: "info" },
-        {
-          id: "toggle_relay",
-          label: ctx.relayRunning ? "停止中转" : "开启中转",
-          hint: ctx.relayRunning ? "切回只读观察模式" : "启用本地统一模型中转",
-          icon: "navGateway",
-          accent: ctx.relayRunning ? "warn" : "primary",
-          active: ctx.relayRunning,
-        },
-        { id: "open_session", label: "打开会话", hint: "直达最近活跃会话线程", icon: "navSessions" },
-        { id: "new_automation", label: "建自动化", hint: "基于当前上下文新建任务", icon: "calendar" },
-        { id: "recall_orb", label: "吸回主岛", hint: "回到胶囊并缓存 120 秒", icon: "dock" },
-      ],
+}
+
+export type OrbDeckCustomMap = Partial<Record<OrbDeckId, readonly { skillId: OrbSkillId; enabled: boolean }[]>>
+
+export function buildOrbSkillCatalog(ctx: OrbSkillContext): Record<OrbSkillId, OrbSkillSlot> {
+  return {
+    checkin: { id: "checkin", label: t("全部签到"), hint: t("一键领取今日可签到账号"), icon: "gift", accent: "primary" },
+    refresh: { id: "refresh", label: t("刷新额度"), hint: t("立即刷新所有账号额度"), icon: "refresh", accent: "info" },
+    toggle_relay: {
+      id: "toggle_relay",
+      label: ctx.relayRunning ? t("停止中转") : t("开启中转"),
+      hint: ctx.relayRunning ? t("切回只读观察模式") : t("启用本地统一模型中转"),
+      icon: "navGateway",
+      accent: ctx.relayRunning ? "warn" : "primary",
+      active: ctx.relayRunning,
     },
-    {
-      id: "pet",
-      title: "桌宠互动盘",
-      badge: "02",
-      slots: [
-        { id: "feed_coffee", label: "投喂咖啡", hint: "给小 Bot 来杯美式回血", icon: "coffee", accent: "warn" },
-        {
-          id: "cycle_accessory",
-          label: ctx.accessoryLabel ? `装扮·${ctx.accessoryLabel}` : "换装扮",
-          hint: "切换皇冠 / 墨镜 / 猫耳 / 耳机",
-          icon: "crown",
-          accent: "purple",
-        },
-        { id: "breath_478", label: "478 呼吸", hint: "圆环化身 4-7-8 慢呼吸引导", icon: "activity", accent: "info" },
-        { id: "food_spinner", label: "吃啥转盘", hint: "外环物理旋转抽签今天吃啥", icon: "shuffle", accent: "warn" },
-        { id: "flip_confetti", label: "翻滚撒花", hint: "360° 空中翻滚庆祝撒花", icon: "celebrate", accent: "primary" },
-        {
-          id: "toggle_nap",
-          label: ctx.napping ? "叫醒 Bot" : "小憩打盹",
-          hint: ctx.napping ? "结束打盹恢复盯鼠标" : "眯眼 Zzz 安静休眠",
-          icon: "dark",
-          active: ctx.napping,
-        },
-      ],
+    open_session: { id: "open_session", label: t("打开会话"), hint: t("直达最近活跃会话线程"), icon: "navSessions" },
+    new_automation: { id: "new_automation", label: t("建自动化"), hint: t("基于当前上下文新建任务"), icon: "calendar" },
+    recall_orb: { id: "recall_orb", label: t("吸回主岛"), hint: t("回到胶囊并缓存 120 秒"), icon: "dock" },
+    feed_coffee: { id: "feed_coffee", label: t("投喂咖啡"), hint: t("给小 Bot 来杯美式回血"), icon: "coffee", accent: "warn" },
+    cycle_accessory: {
+      id: "cycle_accessory",
+      label: ctx.accessoryLabel ? t("装扮·{label}", { label: ctx.accessoryLabel }) : t("换装扮"),
+      hint: t("切换皇冠 / 墨镜 / 猫耳 / 耳机"),
+      icon: "crown",
+      accent: "purple",
     },
-    {
-      id: "life",
-      title: "日常生活盘",
-      badge: "03",
-      slots: [
-        { id: "mirror", label: "照镜子", hint: "圆心翻面变圆形摄像头预览镜", icon: "eye", accent: "info" },
-        {
-          id: "ring_timer",
-          label: ctx.timerLabel ?? "拨圈定时",
-          hint: "快速设定 5m / 15m / 25m 番茄钟",
-          icon: "clock",
-          accent: "warn",
-          active: Boolean(ctx.timerLabel),
-        },
-        { id: "eyedropper", label: "屏幕取色", hint: "吸取屏幕任意像素 HEX 并复制", icon: "palette", accent: "purple" },
-        {
-          id: "white_noise",
-          label: ctx.noiseOn ? "关闭白噪" : "专注白噪",
-          hint: "纯本地柔和雨声白噪音",
-          icon: ctx.noiseOn ? "pause" : "play",
-          accent: "primary",
-          active: ctx.noiseOn,
-        },
-        { id: "quick_note", label: "闪念便签", hint: "随手记一条灵感自动本地保存", icon: "edit" },
-        { id: "perch_taskbar", label: "坐任务栏", hint: "优雅落到屏幕底部任务栏顶边", icon: "panelBottom" },
-      ],
+    breath_478: { id: "breath_478", label: t("478 呼吸"), hint: t("圆环化身 4-7-8 慢呼吸引导"), icon: "activity", accent: "info" },
+    food_spinner: { id: "food_spinner", label: t("吃啥转盘"), hint: t("外环物理旋转抽签今天吃啥"), icon: "shuffle", accent: "warn" },
+    flip_confetti: { id: "flip_confetti", label: t("翻滚撒花"), hint: t("360° 空中翻滚庆祝撒花"), icon: "celebrate", accent: "primary" },
+    toggle_nap: {
+      id: "toggle_nap",
+      label: ctx.napping ? t("叫醒 Bot") : t("小憩打盹"),
+      hint: ctx.napping ? t("结束打盹恢复盯鼠标") : t("眯眼 Zzz 安静休眠"),
+      icon: "dark",
+      active: ctx.napping,
     },
-  ]
+    mirror: { id: "mirror", label: t("照镜子"), hint: t("圆心翻面变圆形摄像头预览镜"), icon: "eye", accent: "info" },
+    ring_timer: {
+      id: "ring_timer",
+      label: ctx.timerLabel ?? t("拨圈定时"),
+      hint: t("快速设定专注番茄钟"),
+      icon: "clock",
+      accent: "warn",
+      active: Boolean(ctx.timerLabel),
+    },
+    eyedropper: { id: "eyedropper", label: t("屏幕取色"), hint: t("吸取屏幕任意像素 HEX 并复制"), icon: "palette", accent: "purple" },
+    white_noise: {
+      id: "white_noise",
+      label: ctx.noiseOn ? t("关闭白噪") : t("专注白噪"),
+      hint: t("纯本地柔和雨声白噪音"),
+      icon: ctx.noiseOn ? "pause" : "play",
+      accent: "primary",
+      active: ctx.noiseOn,
+    },
+    quick_note: { id: "quick_note", label: t("闪念便签"), hint: t("随手记一条灵感自动本地保存"), icon: "edit" },
+    perch_taskbar: { id: "perch_taskbar", label: t("坐任务栏"), hint: t("优雅落到屏幕底部任务栏顶边"), icon: "panelBottom" },
+  }
+}
+
+export function buildOrbWheelDecks(ctx: OrbSkillContext, customDecks?: OrbDeckCustomMap): OrbWheelDeck[] {
+  const catalog = buildOrbSkillCatalog(ctx)
+  return WHEEL_DECKS.map((meta) => {
+    const custom = customDecks?.[meta.id]
+    if (!custom || custom.length === 0) {
+      return {
+        id: meta.id,
+        title: t(meta.title),
+        badge: meta.badge,
+        slots: DEFAULT_DECK_SKILL_IDS[meta.id].map((id) => catalog[id]),
+      }
+    }
+    const resolved = custom.filter((s) => s.enabled && Boolean(catalog[s.skillId])).map((s) => catalog[s.skillId])
+    const fallbackFirst = custom[0] && catalog[custom[0].skillId]
+    const slots = resolved.length > 0
+      ? resolved
+      : [fallbackFirst ?? catalog[DEFAULT_DECK_SKILL_IDS[meta.id][0]]]
+    return {
+      id: meta.id,
+      title: t(meta.title),
+      badge: meta.badge,
+      slots,
+    }
+  })
 }
 
 export function cycleDeckIndex(current: number, delta: number, total = WHEEL_DECKS.length): number {
   if (total <= 0) return 0
   const step = delta >= 0 ? 1 : -1
   return (current + step + total) % total
+}
+
+/** 计算吃啥转盘下一次旋转的目标累计角度（顺时针，保证 targetIndex 精确停在正上方 12 点指针下）。 */
+export function computeNextSpinAngle(
+  currentAngle: number,
+  targetIndex: number,
+  totalCount: number,
+  extraTurns = 3,
+): number {
+  if (totalCount <= 0) return currentAngle
+  const sector = 360 / totalCount
+  const normalizedIdx = ((targetIndex % totalCount) + totalCount) % totalCount
+  const desiredMod = ((360 - normalizedIdx * sector) % 360 + 360) % 360
+  const currentMod = ((currentAngle % 360) + 360) % 360
+  const delta = (desiredMod - currentMod + 360) % 360
+  return currentAngle + Math.max(1, extraTurns) * 360 + delta
 }
 
 /** 计算第 index 个槽位在 300×300 舞台中的圆心坐标（0 号位于正上方 -90°，顺时针均分）。 */

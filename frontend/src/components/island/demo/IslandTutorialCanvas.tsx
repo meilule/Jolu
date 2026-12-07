@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react"
+import { useI18n } from "@/i18n"
 import "../capsule.css"
 import { cn } from "@/lib/utils"
 import type { AppSettings, IslandLinkageDto } from "@/lib/api"
@@ -36,6 +37,7 @@ export function IslandTutorialCanvas({
   statusBanner?: { text: string; active: boolean } | null
   onUserInteract?: (hint: string) => void
 }) {
+  const { t } = useI18n()
   const reduced = useEffectiveReducedMotion()
   const calmMode = Boolean(settings.dnd) || reduced
 
@@ -75,11 +77,11 @@ export function IslandTutorialCanvas({
 
   const handleManualBotPoke = () => {
     if (!linkage.poke_reaction) {
-      onUserInteract?.("戳一戳已关闭 · 打开下方开关体验")
+      onUserInteract?.(t("戳一戳已关闭 · 打开下方开关体验"))
       return
     }
     setManualPokeExpr("happy")
-    onUserInteract?.("试戳成功 · Bot 眨眼回应！")
+    onUserInteract?.(t("试戳成功 · Bot 眨眼回应！"))
     window.clearTimeout(manualTimer.current)
     manualTimer.current = window.setTimeout(() => setManualPokeExpr(null), 1100)
   }
@@ -87,12 +89,12 @@ export function IslandTutorialCanvas({
   const handleManualOrbClick = () => {
     if (!linkage.bot_orb_enabled) return
     if (!linkage.bot_orb_touch_play) {
-      onUserInteract?.("触摸彩蛋已关闭 · 仅保留拖拽与 360° 轮盘")
+      onUserInteract?.(t("触摸彩蛋已关闭 · 仅保留拖拽与 360° 轮盘"))
       return
     }
     setManualFlipCount((c) => c + 1)
     if (linkage.bot_orb_sound && !calmMode) playOrbChimeSound(false)
-    onUserInteract?.("试玩成功 · 原地 360° 翻滚 ✨")
+    onUserInteract?.(t("试玩成功 · 原地 360° 翻滚 ✨"))
   }
 
   const glowColor =
@@ -115,7 +117,7 @@ export function IslandTutorialCanvas({
     subPhase === 0
 
   return (
-    <div className="relative flex min-h-[196px] w-full items-center justify-center overflow-hidden bg-gradient-to-b from-jn-primary-wash/55 via-jn-surface/40 to-jn-well/35 px-5 py-4">
+    <div className="relative flex h-[248px] w-full items-center justify-center overflow-hidden bg-gradient-to-b from-jn-primary-wash/55 via-jn-surface/40 to-jn-well/35 px-5">
       <div
         aria-hidden
         style={{
@@ -163,7 +165,9 @@ export function IslandTutorialCanvas({
           >
             <span className="h-[2.5px] w-full bg-gradient-to-r from-transparent via-jn-primary/80 to-transparent" />
             <span className="rounded-b-md bg-jn-surface/85 px-2 py-0.5 text-[10px] font-medium text-jn-text-3">
-              屏幕顶部边缘 · {settings.island_horizontal_dock_full !== false ? "常显完整胶囊" : "收起小耳（悬停探出）"}
+              {t("屏幕顶部边缘 · {mode}", {
+                mode: settings.island_horizontal_dock_full !== false ? t("常显完整胶囊") : t("收起小耳（悬停探出）"),
+              })}
             </span>
           </m.div>
         )}
@@ -181,7 +185,7 @@ export function IslandTutorialCanvas({
             className="pointer-events-none absolute inset-y-3 right-0 z-10 flex items-center"
           >
             <span className="mr-1.5 text-[9.5px] font-medium text-jn-text-3 [writing-mode:vertical-rl]">
-              屏幕右边缘
+              {t("屏幕右边缘")}
             </span>
             <span className="h-full w-[2.5px] rounded-l-full bg-gradient-to-b from-transparent via-jn-info/80 to-transparent" />
           </m.div>
@@ -214,7 +218,7 @@ export function IslandTutorialCanvas({
             manualSwitched={manualSwitched}
             onSwitch={() => {
               setManualSwitched(true)
-              onUserInteract?.("已体验一键改用 · 优先切往 Codex")
+              onUserInteract?.(t("已体验一键改用 · 优先切往 Codex"))
             }}
           />
         ) : scene === "dock" ? (

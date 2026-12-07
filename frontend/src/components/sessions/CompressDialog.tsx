@@ -1,5 +1,6 @@
 import { SelectField } from "@/components/ui/SelectField"
 import { useEffect, useRef, useState } from "react"
+import { useI18n } from "@/i18n"
 import { listen } from "@tauri-apps/api/event"
 import { isTauri, type SessionItemDto } from "@/lib/api"
 import { automationApi, type AutomationAccountDto } from "@/lib/automationApi"
@@ -20,6 +21,7 @@ export function CompressDialog({ session, onClose, onResult }: {
   onClose: () => void
   onResult: (result: HandoffResult, name: string, target: string) => void
 }) {
+  const { t, locale } = useI18n()
   const [state, setState] = useState<HandoffState | null>(null)
   const [accounts, setAccounts] = useState<(AutomationAccountDto & { platform: string })[]>([])
   const [connection, setConnection] = useState("")
@@ -96,8 +98,8 @@ export function CompressDialog({ session, onClose, onResult }: {
   }, [session.platform, session.session_id])
 
   useEffect(() => {
-    if (!manualName.current) setName(handoffFileName(project, focus, target === "Claude Code" ? "Claude" : target, new Date()))
-  }, [project, focus, target])
+    if (!manualName.current) setName(handoffFileName(project, focus, target === "Claude Code" ? "Claude" : t(target), new Date()))
+  }, [project, focus, target, locale, t])
 
   const selected = accounts.find((a) => a.id === connection)
   useEffect(() => {
@@ -215,21 +217,28 @@ export function CompressDialog({ session, onClose, onResult }: {
 
   return (
     <HandoffShell
-      title={chat ? `压缩会话 · ${sessionTitle(session)}` : mode === "reuse" ? "会话已压缩，直接生成 MD" : `压缩会话 · ${sessionTitle(session)}`}
+      title={chat ? t("压缩会话 · {title}", { title: sessionTitle(session) }) : mode === "reuse" ? t("会话已压缩，直接生成 MD") : t("压缩会话 · {title}", { title: sessionTitle(session) })}
       onClose={close}
       chat={chat}
     >
       {confirm ? (
         <>
-          <HandoffNotice>关闭压缩会话？关闭将丢弃未生成的草稿，已整理的纪要会保留。</HandoffNotice>
+          <HandoffNotice>{t("关闭压缩会话？关闭将丢弃未生成的草稿，已整理的纪要会保留。")}</HandoffNotice>
           <div className="flex justify-end gap-2">
-            <Button kind="ghost" size="sm" onClick={() => setConfirm(false)}>继续压缩</Button>
-            <Button kind="danger" size="sm" onClick={() => void cancel()}>丢弃并关闭</Button>
+            <Button kind="ghost" size="sm" onClick={() => setConfirm(false)}>{t("继续压缩")}</Button>
+            <Button kind="danger" size="sm" onClick={() => void cancel()}>{t("丢弃并关闭")}</Button>
           </div>
         </>
       ) : chat ? (
         <>
-          <p className="text-xs text-jn-text-3">{project} · 共 {state?.total ?? "—"} 条 · 执行：{selected?.name ?? "—"} · {model || "默认模型"}</p>
+          <p className="text-xs text-jn-text-3">
+            {t("{project} · 共 {total} 条 · 执行：{executor} · {model}", {
+              project,
+              total: state?.total ?? "—",
+              executor: selected?.name ?? "—",
+              model: model || t("默认模型"),
+            })}
+          </p>
           <CompressChat
             items={items}
             busy={busy}
@@ -249,22 +258,27 @@ export function CompressDialog({ session, onClose, onResult }: {
         <>
           <div className="rounded-[14px] bg-jn-well p-3.5 text-xs text-jn-text">
             <p className="font-semibold">{sessionTitle(session)}</p>
-            <p className="mt-1 font-mono text-[11.5px] text-jn-text-3">{project} · 共 {state?.total ?? "—"} 条消息 · {session.session_id}</p>
+            <p className="mt-1 font-mono text-[11.5px] text-jn-text-3">
+              {t("{project} · 共 {total} 条消息 · {id}", { project, total: state?.total ?? "—", id: session.session_id })}
+            </p>
           </div>
 
           {!state ? (
-            <p className="text-xs text-jn-text-3">正在读取…</p>
+            <p className="text-xs text-jn-text-3">{t("正在读取…")}</p>
           ) : (
             <HandoffNotice>
               <span className="font-semibold">
-                {mode === "reuse" ? "没有新增消息 · 无需再次调用 AI" : mode === "unreadable" ? "仅用量记录 / 源文件不可读" : mode === "first" ? "首次整理" : "本次增量压缩"}
+                {mode === "reuse" ? t("没有新增消息 · 无需再次调用 AI") : mode === "unreadable" ? t("仅用量记录 / 源文件不可读") : mode === "first" ? t("首次整理") : t("本次增量压缩")}
               </span>
               <p className="mt-0.5">
                 {mode === "unreadable"
-                  ? "无法仅凭 Token 数与会话标题生成可靠的开发交接。"
+                  ? t("无法仅凭 Token 数与会话标题生成可靠的开发交接。")
                   : mode === "reuse"
-                    ? "本次只调整文档包装，主体事实和任务进度沿用有效摘要。"
-                    : `本次整理第 ${state.new_range?.join("–") ?? `1–${state.total}`} 条消息，已有纪要覆盖 ${state.digest_covered_to} 条。`}
+                    ? t("本次只调整文档包装，主体事实和任务进度沿用有效摘要。")
+                    : t("本次整理第 {range} 条消息，已有纪要覆盖 {covered} 条。", {
+                        range: state.new_range?.join("–") ?? `1–${state.total}`,
+                        covered: state.digest_covered_to,
+                      })}
               </p>
             </HandoffNotice>
           )}
@@ -273,66 +287,66 @@ export function CompressDialog({ session, onClose, onResult }: {
             <>
               <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
                 <label className="flex flex-col gap-1.5 text-xs font-medium text-jn-text-2">
-                  执行压缩的 AI
+                  {t("执行压缩的 AI")}
                   <SelectField
                     width="full"
-                    label="执行压缩的 AI"
+                    label={t("执行压缩的 AI")}
                     className="h-10"
                     value={connection}
                     onValueChange={setConnection}
                     options={[
-                      { value: "", label: "选择可用连接" },
+                      { value: "", label: t("选择可用连接") },
                       ...accounts.map((a) => ({
                         value: a.id,
                         label: a.name,
                         disabled: !a.current || a.status !== "connected",
-                        description: !a.current ? "需为 CLI 当前登录账号" : a.status !== "connected" ? "连接不可用" : undefined,
+                        description: !a.current ? t("需为 CLI 当前登录账号") : a.status !== "connected" ? t("连接不可用") : undefined,
                       })),
                     ]}
                   />
                 </label>
                 <label className="flex flex-col gap-1.5 text-xs font-medium text-jn-text-2">
-                  压缩模型
+                  {t("压缩模型")}
                   <SelectField
                     width="full"
-                    label="压缩模型"
+                    label={t("压缩模型")}
                     className="h-10"
                     value={model}
                     onValueChange={setModel}
-                    options={[{ value: "", label: "默认模型" }, ...models.map((id) => ({ value: id, label: id }))]}
+                    options={[{ value: "", label: t("默认模型") }, ...models.map((id) => ({ value: id, label: id }))]}
                   />
                 </label>
               </div>
               <p className="text-xs leading-5 text-jn-text-3">
-                预计发送约 {formatTokens(state?.estimate_tokens ?? 0)} token · 将会话内容发送给所选 AI。没有可用连接时暂不能压缩新增消息，保留上次摘要。
+                {t("预计发送约 {tokens} token · 将会话内容发送给所选 AI。没有可用连接时暂不能压缩新增消息，保留上次摘要。", { tokens: formatTokens(state?.estimate_tokens ?? 0) })}
               </p>
             </>
           )}
 
           {canFork && (
             <div className="flex flex-col gap-1.5">
-              <span className="text-xs font-medium text-jn-text-2">生成方式</span>
-              <div role="radiogroup" aria-label="生成方式" className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <span className="text-xs font-medium text-jn-text-2">{t("生成方式")}</span>
+              <div role="radiogroup" aria-label={t("生成方式")} className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 <OptionTile
                   active={channel === "isolated"}
                   icon="layers"
-                  label="Jolu 整理"
-                  description="所选 AI 读整理后的会话"
+                  label={t("Jolu 整理")}
+                  description={t("所选 AI 读整理后的会话")}
                   onClick={() => setChannel("isolated")}
                 />
                 <OptionTile
                   active={channel === "fork"}
                   icon="gitBranch"
-                  label="在原工具里分叉"
-                  description={`${platformToolName} 读完整原会话`}
+                  label={t("在原工具里分叉")}
+                  description={t("{tool} 读完整原会话", { tool: platformToolName })}
                   onClick={() => setChannel("fork")}
                 />
               </div>
               <Collapse open={channel === "fork"}>
                 <p className={forkBlocked ? "text-xs text-jn-danger" : "text-xs text-jn-text-3"}>
                   {forkBlocked
-                    ? `在原工具里分叉只能用 ${platformToolName} 的账号，请在上面换一个账号。`
-                    : "续接原会话的分叉副本，不改原会话、也不留下新会话；会读完整原会话，消耗原工具的额度。"}
+                    ? t("在原工具里分叉只能用 {tool} 的账号，请在上面换一个账号。", { tool: platformToolName })
+                    : t("续接原会话的分叉副本，不改原会话、也不留下新会话；会读完整原会话，消耗原工具的额度。")}
                 </p>
               </Collapse>
             </div>
@@ -340,41 +354,41 @@ export function CompressDialog({ session, onClose, onResult }: {
 
           <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
             <label className="flex flex-col gap-1.5 text-xs font-medium text-jn-text-2">
-              交接给
-              <SelectField width="full" label="交接给" className="h-10" value={target} onValueChange={setTarget} options={HANDOFF_TARGETS.map((t) => ({ value: t, label: t }))} />
+              {t("交接给")}
+              <SelectField width="full" label={t("交接给")} className="h-10" value={target} onValueChange={setTarget} options={HANDOFF_TARGETS.map((item) => ({ value: item, label: t(item) }))} />
             </label>
             <label className="flex flex-col gap-1.5 text-xs font-medium text-jn-text-2">
-              交接主题
-              <input className={handoffInput} value={focus} onChange={(e) => setFocus(e.target.value)} placeholder="接手后要做什么（可留空）" />
+              {t("交接主题")}
+              <input className={handoffInput} value={focus} onChange={(e) => setFocus(e.target.value)} placeholder={t("接手后要做什么（可留空）")} />
             </label>
           </div>
 
           <label className="flex flex-col gap-1.5 text-xs font-medium text-jn-text-2">
-            文件名（可修改）
+            {t("文件名（可修改）")}
             <input className={handoffInput} value={name} onChange={(e) => { manualName.current = true; setName(e.target.value) }} />
           </label>
           {fileNameError(name) && <p className="text-xs text-jn-danger">{fileNameError(name)}</p>}
 
           <div className="rounded-[14px] border border-jn-line bg-jn-well/50 p-3.5 text-xs leading-6 text-jn-text-3">
-            <p className="font-semibold text-jn-text">这份 MD 会包含</p>
-            项目目标与约束 · 当前开发进度 · 已完成改动<br />
-            关键文件与决策 · 验证结果 · 待办与下一步执行建议
+            <p className="font-semibold text-jn-text">{t("这份 MD 会包含")}</p>
+            {t("项目目标与约束 · 当前开发进度 · 已完成改动")}<br />
+            {t("关键文件与决策 · 验证结果 · 待办与下一步执行建议")}
           </div>
-          <p className="text-xs text-jn-text-3">原会话保持完整 · 过时结论以新消息为准</p>
-          {!isTauri && <HandoffNotice>浏览器预览不调用模型；请在桌面应用中执行压缩。</HandoffNotice>}
+          <p className="text-xs text-jn-text-3">{t("原会话保持完整 · 过时结论以新消息为准")}</p>
+          {!isTauri && <HandoffNotice>{t("浏览器预览不调用模型；请在桌面应用中执行压缩。")}</HandoffNotice>}
 
           <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
-            {(mode === "unreadable" || !!error) && <Button kind="ghost" size="sm" icon="retry" onClick={() => void reload()}>重新读取会话</Button>}
-            <Button kind="ghost" size="md" onClick={onClose}>取消</Button>
+            {(mode === "unreadable" || !!error) && <Button kind="ghost" size="sm" icon="retry" onClick={() => void reload()}>{t("重新读取会话")}</Button>}
+            <Button kind="ghost" size="md" onClick={onClose}>{t("取消")}</Button>
             {mode !== "unreadable" && mode !== "reuse" && (
               <Button
                 kind="soft"
                 size="md"
                 disabled={busy || !isTauri || !state || !!fileNameError(name)}
-                title="不调用任何模型，直接摘出原文与结构化事实；不是模型压缩"
+                title={t("不调用任何模型，直接摘出原文与结构化事实；不是模型压缩")}
                 onClick={() => void localExport()}
               >
-                本地交接导出（不调用模型）
+                {t("本地交接导出（不调用模型）")}
               </Button>
             )}
             <Button
@@ -385,7 +399,7 @@ export function CompressDialog({ session, onClose, onResult }: {
               disabled={busy || !isTauri || !state || mode === "unreadable" || !!fileNameError(name) || (mode !== "reuse" && (!selected?.current || selected.status !== "connected" || forkBlocked))}
               onClick={() => void start()}
             >
-              {mode === "reuse" ? "直接生成 MD" : "压缩并生成 MD"}
+              {mode === "reuse" ? t("直接生成 MD") : t("压缩并生成 MD")}
             </Button>
           </div>
         </>

@@ -599,6 +599,8 @@ export interface AppSettings {
   island_source_id: string | null
   always_on_top: boolean
   theme: "light" | "dark" | "system"
+  /** 界面语言：zh-CN 简体中文、en 英文、system 跟随系统 */
+  language?: "system" | "zh-CN" | "en" | string
   island_opacity: number
   island_scale: number
   island_shrink_scale: number
@@ -819,6 +821,7 @@ export const api = {
   islandAction: (id: "refresh" | "reset_layout" | "clone_create" | "clone_destroy" | "clone_promote", island: string | null = null) =>
     invoke<void>("island_action", { id, island }),
   setTheme: (theme: "light" | "dark" | "system") => invoke<AppSettings>("set_theme", { theme }),
+  setLanguage: (language: "system" | "zh-CN" | "en") => invoke<AppSettings>("set_language", { language }),
   setBalanceAlert: (threshold: number | null, currency: string) => invoke<AppSettings>("set_balance_alert", { threshold, currency }),
   setDisplayPreferences: (opacity: number, scale: number, shrinkScale: number, refreshMinutes: number) => invoke<AppSettings>("set_display_preferences", { opacity, scale, shrinkScale, refreshMinutes }),
   setIslandStyle: (style: IslandStyle) => invoke<AppSettings>("set_island_style", { style }),

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useI18n } from "@/i18n"
 import { api, isTauri } from "@/lib/api"
 import { cn } from "@/lib/utils"
 import { useToast } from "@/components/ui/Toast"
@@ -61,6 +62,7 @@ function ImportSourceIcon({ source, size = 16, className }: { source: string; si
  * 键与令牌均不出后端，草稿只显示掩码，成功后由后端广播 connections-changed 自动刷新。
  */
 export function ImportDialog({ onClose }: { onClose: () => void }) {
+  const { t, locale } = useI18n()
   const toast = useToast()
   const [phase, setPhase] = useState<"scanning" | "ready" | "error">("scanning")
   const [scanError, setScanError] = useState<string | null>(null)
@@ -85,7 +87,7 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
     () => splitSourceGroups(groups),
     [groups],
   )
-  const tabs = useMemo(() => buildSourceTabs(groups, skipped), [groups, skipped])
+  const tabs = useMemo(() => buildSourceTabs(groups, skipped), [groups, skipped, locale])
 
   const effectiveTab = tabs.some((tab) => tab.key === activeTab) ? activeTab : "all"
 
@@ -157,8 +159,8 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
       }
       setMagpieNotice(
         res.drafts.length > 0
-          ? `已从 ${res.fromLabel} 读取 ${res.drafts.length} 条可导入条目`
-          : `${res.fromLabel} 中没有可导入的供应商或订阅条目`,
+          ? t("已从 {from} 读取 {count} 条可导入条目", { from: res.fromLabel, count: res.drafts.length })
+          : t("{from} 中没有可导入的供应商或订阅条目", { from: res.fromLabel }),
       )
       setPhase("ready")
     } catch (reason) {
@@ -197,9 +199,10 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
     api.providersImportApply([...selected], autoServe)
       .then(({ created, failed }) => {
         if (created.length > 0) {
+          const detail = importToastDetail(created)
           toast.success(
             importToastTitle(created),
-            autoServe ? `已自动加入模型池并拉取模型 · ${importToastDetail(created)}` : importToastDetail(created),
+            autoServe && detail ? t("已自动加入模型池并拉取模型 · {detail}", { detail }) : detail,
           )
         }
         if (failed.length === 0) {
@@ -220,7 +223,7 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
         setSelected(failedRefs)
         setApplyFailures(failed)
       })
-      .catch((reason) => toast.danger("导入未完成", String(reason)))
+      .catch((reason) => toast.danger(t("导入未完成"), String(reason)))
       .finally(() => setApplying(false))
   }
 
@@ -231,8 +234,8 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
       preventClose={applying}
       width="lg"
       panelClassName="h-[min(620px,calc(100dvh-100px))]"
-      title="从本机导入"
-      description="按来源整理 Magpie、CC Switch、Claude Code、Codex 的配置草稿；密钥只显示掩码，不改写来源文件。"
+      title={t("从本机导入")}
+      description={t("按来源整理 Magpie、CC Switch、Claude Code、Codex 的配置草稿；密钥只显示掩码，不改写来源文件。")}
       subheader={
         <div className="flex flex-wrap items-center justify-between gap-2">
           {phase === "ready" && tabs.length > 1 ? (
@@ -253,7 +256,7 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
             />
           ) : (
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-xs font-medium text-jn-text-3">扫描来源：</span>
+              <span className="text-xs font-medium text-jn-text-3">{t("扫描来源：")}</span>
               {SOURCE_PATHS.map((src) => (
                 <Tag key={src.source} className="gap-1">
                   <ImportSourceIcon source={src.source} size={12} />
@@ -263,16 +266,16 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
             </div>
           )}
           <Button kind="ghost" size="sm" icon="refresh" disabled={applying || magpieBusy || phase === "scanning"} onClick={load}>
-            重新扫描
+            {t("重新扫描")}
           </Button>
         </div>
       }
       footerStart={formatSelectionFooter(groups, selected, total)}
       actions={
         <>
-          <Button kind="ghost" size="md" disabled={applying} onClick={onClose}>取消</Button>
+          <Button kind="ghost" size="md" disabled={applying} onClick={onClose}>{t("取消")}</Button>
           <Button kind="primary" size="md" icon="download" loading={applying} disabled={applying || selected.size === 0} onClick={apply}>
-            {selected.size > 0 ? `导入所选 ${selected.size} 条` : "导入所选"}
+            {selected.size > 0 ? t("导入所选 {count} 条", { count: selected.size }) : t("导入所选")}
           </Button>
         </>
       }
@@ -293,14 +296,14 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
                   checked={visibleAllChecked}
                   indeterminate={visibleIndeterminate}
                   disabled={applying}
-                  label={effectiveTab === "all" ? "全选全部条目" : `全选 ${sourceLabel(effectiveTab)} 条目`}
+                  label={effectiveTab === "all" ? t("全选全部条目") : t("全选 {source} 条目", { source: sourceLabel(effectiveTab) })}
                   onChange={(checked) => setSelected((cur) => setScopeSelection(cur, visibleDrafts, checked))}
                 />
               </span>
               <span>
                 {effectiveTab === "all"
-                  ? `全选（${visibleSelectedCount}/${visibleTotal}）`
-                  : `${sourceLabel(effectiveTab)}（${visibleSelectedCount}/${visibleTotal}）`}
+                  ? t("全选（{selected}/{total}）", { selected: visibleSelectedCount, total: visibleTotal })
+                  : `${sourceLabel(effectiveTab)} (${visibleSelectedCount}/${visibleTotal})`}
               </span>
             </div>
             <Button
@@ -309,11 +312,11 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
               disabled={applying}
               onClick={() => setSelected((cur) => selectFreshInScope(cur, visibleDrafts))}
             >
-              仅选新增
+              {t("仅选新增")}
             </Button>
           </div>
         ) : (
-          <span className="text-[11.5px] text-jn-text-3">支持直接读取 Magpie 便携目录或加密备份</span>
+          <span className="text-[11.5px] text-jn-text-3">{t("支持直接读取 Magpie 便携目录或加密备份")}</span>
         )}
         <div className="flex items-center gap-1">
           <Button
@@ -323,7 +326,7 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
             disabled={applying || magpieBusy || !isTauri}
             onClick={() => void pickMagpie("folder")}
           >
-            Magpie 目录
+            {t("Magpie 目录")}
           </Button>
           <Button
             kind="ghost"
@@ -332,7 +335,7 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
             disabled={applying || magpieBusy || !isTauri}
             onClick={() => void pickMagpie("backup")}
           >
-            Magpie 备份
+            {t("Magpie 备份")}
           </Button>
         </div>
       </div>
@@ -347,7 +350,7 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
           }}
         >
           <span className="w-full text-[12px] font-medium text-jn-text">
-            {pendingBackup.label} 已加密，请输入 Magpie 备份口令（仅在后端内存解密，不保存口令）：
+            {t("{label} 已加密，请输入 Magpie 备份口令（仅在后端内存解密，不保存口令）：", { label: pendingBackup.label })}
           </span>
           <Input
             type="password"
@@ -355,12 +358,12 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
             value={passphrase}
             disabled={magpieBusy}
             onChange={(event) => { setPassphrase(event.target.value); setMagpieError(null) }}
-            placeholder="输入 Magpie 备份口令"
-            aria-label="Magpie 备份口令"
+            placeholder={t("输入 Magpie 备份口令")}
+            aria-label={t("Magpie 备份口令")}
             className="min-w-[200px] flex-1"
           />
           <Button kind="primary" size="sm" type="submit" loading={magpieBusy} disabled={magpieBusy || !passphrase.trim()}>
-            解密读取
+            {t("解密读取")}
           </Button>
           <Button
             kind="ghost"
@@ -368,14 +371,14 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
             disabled={magpieBusy}
             onClick={() => { setPendingBackup(null); setPassphrase(""); setMagpieError(null) }}
           >
-            取消
+            {t("取消")}
           </Button>
         </form>
       )}
 
       {magpieError && (
         <Banner tone="danger">
-          Magpie 读取失败：{magpieError}
+          {t("Magpie 读取失败：{error}", { error: magpieError })}
         </Banner>
       )}
 
@@ -388,13 +391,13 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
       {phase === "scanning" && (
         <div role="status" className="flex items-center justify-center gap-2 py-12 text-xs text-jn-text-3">
           <Icon name="loading" size="md" className="animate-spin" />
-          正在扫描本机配置…
+          {t("正在扫描本机配置…")}
         </div>
       )}
 
       {phase === "error" && (
-        <Banner tone="danger" action={<Button kind="ghost" size="sm" onClick={load}>重新扫描</Button>}>
-          扫描失败：{scanError}
+        <Banner tone="danger" action={<Button kind="ghost" size="sm" onClick={load}>{t("重新扫描")}</Button>}>
+          {t("扫描失败：{error}", { error: scanError })}
         </Banner>
       )}
 
@@ -402,14 +405,14 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
         <>
           {handoverSelected > 0 && (
             <Banner tone="warning">
-              已勾选 {handoverSelected} 项订阅接管：导入时将验证或刷新令牌（Codex / 过期 Qoder 会轮换刷新令牌）；迁入后请在 Magpie 停用对应账号，避免双开互踢。
+              {t("已勾选 {count} 项订阅接管：导入时将验证或刷新令牌（Codex / 过期 Qoder 会轮换刷新令牌）；迁入后请在 Magpie 停用对应账号，避免双开互踢。", { count: handoverSelected })}
             </Banner>
           )}
 
           {applyFailures.length > 0 && (
             <Banner tone="danger">
               <div className="flex flex-col gap-1">
-                <span className="font-semibold">有 {applyFailures.length} 项未完成导入（已保留其勾选状态，已成功的条目已写入）：</span>
+                <span className="font-semibold">{t("有 {count} 项未完成导入（已保留其勾选状态，已成功的条目已写入）：", { count: applyFailures.length })}</span>
                 {applyFailures.map((item) => (
                   <span key={item.reference} className="text-[11px]">
                     {item.name}：{item.reason}
@@ -453,18 +456,18 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
                 <Checkbox
                   checked={autoServe}
                   disabled={applying}
-                  aria-label="导入后直接加入模型池"
+                  aria-label={t("导入后直接加入模型池")}
                   onChange={setAutoServe}
                 />
               </span>
               <span className="min-w-0 flex-1 text-[12px] font-semibold text-jn-text">
-                导入后直接加入模型池并拉取模型（同厂商自动合并）
+                {t("导入后直接加入模型池并拉取模型（同厂商自动合并）")}
               </span>
             </div>
           )}
 
           <p className="text-[11.5px] text-jn-text-3">
-            指向本机回环的网关地址会自动跳过；已有相同密钥、地址或账号身份的连接会标为「已存在」且默认不勾选。
+            {t("指向本机回环的网关地址会自动跳过；已有相同密钥、地址或账号身份的连接会标为「已存在」且默认不勾选。")}
           </p>
         </>
       )}
@@ -485,6 +488,7 @@ function SourceSectionCard({
   onToggleOne: (reference: string) => void
   onToggleGroup: (checked: boolean) => void
 }) {
+  const { t } = useI18n()
   const { api: apiDrafts, subscription: subDrafts } = partitionGroupDrafts(group.drafts)
   const hasBothKinds = apiDrafts.length > 0 && subDrafts.length > 0
   const selectedCount = group.drafts.reduce((n, d) => n + (selected.has(d.reference) ? 1 : 0), 0)
@@ -493,7 +497,7 @@ function SourceSectionCard({
 
   return (
     <section
-      aria-label={`来自 ${group.label}`}
+      aria-label={t("来自 {label}", { label: group.label })}
       className="flex flex-col overflow-hidden rounded-[18px] border border-jn-line bg-jn-surface"
     >
       {/* 来源分组头：用品牌图标一眼区分 Magpie / CC Switch / Claude Code / Codex，并支持按来源一键全选 */}
@@ -502,7 +506,7 @@ function SourceSectionCard({
           checked={allChecked}
           indeterminate={indeterminate}
           disabled={busy}
-          aria-label={`全选 ${group.label} 的条目`}
+          aria-label={t("全选 {label} 的条目", { label: group.label })}
           onChange={onToggleGroup}
         />
         {group.source === "magpie" ? (
@@ -519,8 +523,8 @@ function SourceSectionCard({
           <span className="truncate font-mono text-[11px] text-jn-text-3">{groupLocationHint(group)}</span>
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
-          {selectedCount > 0 && <Count tone="primary">已选 {selectedCount}</Count>}
-          <Count>{group.drafts.length} 条</Count>
+          {selectedCount > 0 && <Count tone="primary">{t("已选 {count}", { count: selectedCount })}</Count>}
+          <Count>{t("{count} 条", { count: group.drafts.length })}</Count>
         </div>
       </header>
 
@@ -529,7 +533,7 @@ function SourceSectionCard({
           <div className="flex flex-col gap-1.5">
             {hasBothKinds && (
               <div className="flex items-center justify-between px-1.5 pt-0.5 text-[11px] font-semibold text-jn-text-3">
-                <span>API 密钥 / 中转站</span>
+                <span>{t("API 密钥 / 中转站")}</span>
                 <span className="tnum font-mono">{apiDrafts.length}</span>
               </div>
             )}
@@ -549,7 +553,7 @@ function SourceSectionCard({
           <div className="flex flex-col gap-1.5">
             {hasBothKinds && (
               <div className="flex items-center justify-between border-t border-jn-line/70 px-1.5 pt-2 text-[11px] font-semibold text-jn-text-3">
-                <span>订阅与插件账号</span>
+                <span>{t("订阅与插件账号")}</span>
                 <span className="tnum font-mono">{subDrafts.length}</span>
               </div>
             )}
@@ -580,6 +584,7 @@ function DraftRow({
   busy: boolean
   onToggle: () => void
 }) {
+  const { t } = useI18n()
   const subTag = draftOriginSubTag(draft)
   const handover = isSubscriptionHandover(draft)
   const localLink = isLocalClientLink(draft)
@@ -598,7 +603,7 @@ function DraftRow({
         <Checkbox
           checked={checked}
           disabled={busy}
-          aria-label={`导入 ${draft.name}`}
+          aria-label={t("导入 {name}", { name: draft.name })}
           onChange={onToggle}
         />
       </span>
@@ -608,17 +613,17 @@ function DraftRow({
           {subTag && <Tag>{subTag}</Tag>}
           {handover ? (
             <span className="inline-flex h-5 shrink-0 items-center rounded-[6px] bg-jn-warning-soft px-1.5 text-[10px] font-semibold text-jn-warning whitespace-nowrap">
-              订阅接管
+              {t("订阅接管")}
             </span>
           ) : localLink ? (
             <span className="inline-flex h-5 shrink-0 items-center rounded-[6px] bg-jn-info-soft px-1.5 text-[10px] font-semibold text-jn-info whitespace-nowrap">
-              本机关联
+              {t("本机关联")}
             </span>
           ) : (
             <Tag>{protocolLabel(draft.protocol)}</Tag>
           )}
           {!handover && !localLink && draft.platform === "zcode" && <Tag>Coding Plan</Tag>}
-          {draft.alreadyExists && <Tag>已存在</Tag>}
+          {draft.alreadyExists && <Tag>{t("已存在")}</Tag>}
         </span>
         <span className="truncate font-mono text-[11.5px] text-jn-text-3">
           {draftSubtitle(draft)}
@@ -636,11 +641,14 @@ function SkippedNotice({
   items: readonly ImportSkipped[]
   scopeSource: string | null
 }) {
-  const scopeLabel = scopeSource ? `${sourceLabel(scopeSource)} ` : ""
+  const { t } = useI18n()
+  const scopeLabel = scopeSource ? sourceLabel(scopeSource) : ""
   return (
     <details className="rounded-[14px] border border-jn-line bg-jn-well/70 px-3.5 py-2.5 text-[11.5px] text-jn-text-2">
       <summary className="cursor-pointer select-none font-medium text-jn-text">
-        另有 {items.length} 项{scopeLabel ? ` ${scopeLabel}` : ""}暂不支持直接迁移（点击查看）
+        {scopeLabel
+          ? t("另有 {count} 项 {scope} 暂不支持直接迁移（点击查看）", { count: items.length, scope: scopeLabel })
+          : t("另有 {count} 项暂不支持直接迁移（点击查看）", { count: items.length })}
       </summary>
       <ul className="mt-2 flex flex-col gap-1.5 border-t border-jn-line pt-2">
         {items.map((item, index) => (
@@ -663,10 +671,11 @@ function SkippedNotice({
 }
 
 function UnavailableSourcesNotice({ groups }: { groups: readonly ImportGroup[] }) {
+  const { t } = useI18n()
   return (
     <details className="rounded-[14px] border border-jn-line/80 bg-jn-well/50 px-3.5 py-2 text-[11.5px] text-jn-text-3">
       <summary className="cursor-pointer select-none">
-        未检出可导入项：{groups.map((g) => g.label).join("、")}（查看原因）
+        {t("未检出可导入项：{sources}（查看原因）", { sources: groups.map((g) => g.label).join(t("、")) })}
       </summary>
       <ul className="mt-2 flex flex-col gap-1.5 border-t border-jn-line/80 pt-2">
         {groups.map((group) => (
@@ -686,10 +695,11 @@ function UnavailableSourcesNotice({ groups }: { groups: readonly ImportGroup[] }
 }
 
 function EmptyGuidance({ unavailable }: { unavailable: readonly ImportGroup[] }) {
+  const { t } = useI18n()
   return (
     <div className="flex flex-col gap-2.5 rounded-[16px] bg-jn-well p-4 text-xs">
-      <span className="font-semibold text-jn-text">没有找到可导入的上游</span>
-      <span className="text-jn-text-3">会读取以下本机配置里的地址与密钥，只读原文：</span>
+      <span className="font-semibold text-jn-text">{t("没有找到可导入的上游")}</span>
+      <span className="text-jn-text-3">{t("会读取以下本机配置里的地址与密钥，只读原文：")}</span>
       <ul className="flex flex-col gap-1.5 pt-1">
         {SOURCE_PATHS.map((item) => (
           <li key={item.source} className="flex items-center gap-2 text-[11.5px]">
@@ -697,7 +707,7 @@ function EmptyGuidance({ unavailable }: { unavailable: readonly ImportGroup[] })
               <ImportSourceIcon source={item.source} size={12} />
               <span>{item.label}</span>
             </Tag>
-            <code className="truncate font-mono text-jn-text-2">{item.path}</code>
+            <code className="truncate font-mono text-jn-text-2">{t(item.path)}</code>
           </li>
         ))}
       </ul>

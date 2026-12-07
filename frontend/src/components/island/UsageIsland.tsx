@@ -1,4 +1,5 @@
 import { useId, useState, type ReactNode } from "react"
+import { translateDynamic, useI18n } from "@/i18n"
 import "./capsule.css"
 import { cn } from "@/lib/utils"
 import { SHIMMER_CYCLE_MS, SHIMMER_MIN_CYCLES, useCycleExit } from "@/lib/motion"
@@ -203,12 +204,13 @@ function Shell({
 }
 
 function PlatformHead({ data }: { data: IslandData }) {
+  const { t } = useI18n()
   return (
     <div className="flex items-center gap-1.5">
       <PlatformLogo platform={data.logoId} />
       <span className="text-[13.5px] font-semibold text-[var(--pn-capsule-text)]">{data.platformName}</span>
       <span className={cn("cap-chip", data.localMetrics ? "" : data.kind === "auth" ? "cap-g" : "cap-b")}>
-        {data.localMetrics ? "本机" : data.kind === "auth" ? "Auth" : "API"}
+        {data.localMetrics ? t("本机") : data.kind === "auth" ? "Auth" : "API"}
       </span>
     </div>
   )
@@ -230,10 +232,11 @@ function ClassicQuotaBarRow({
   platform: PlatformId
   detailed?: boolean
 }) {
+  const { t } = useI18n()
   const pct = quota.usedPercent === null ? null : Math.max(0, Math.min(100, Math.round(quota.usedPercent)))
   const rem = quota.usedPercent === null ? null : remainingPercent(quota.usedPercent)
-  const label = windowShortLabel(quota.key) ?? quota.windowName
-  const reset = quota.resetCountdown?.replace(/^还剩\s*/, "") ?? null
+  const label = translateDynamic(windowShortLabel(quota.key) ?? quota.windowName)
+  const reset = quota.resetCountdown?.replace(/^还剩\s*/, "").replace(/\s*left$/i, "") ?? null
   const color = classicBarColor(quota, platform)
 
   if (detailed) {
@@ -241,9 +244,13 @@ function ClassicQuotaBarRow({
       <div className="flex flex-col gap-1" data-quota-row={quota.key}>
         <div className="flex items-center gap-1.5">
           <span className="text-[11.5px] font-semibold text-[var(--pn-capsule-text)]">{label}</span>
-          {reset && <span className="text-[10px] text-[var(--pn-capsule-text-3)]">{reset} 后重置</span>}
+          {reset && (
+            <span className="text-[10px] text-[var(--pn-capsule-text-3)]">
+              {reset === t("等待更新") ? reset : t("{time} 后重置", { time: reset })}
+            </span>
+          )}
           <span className="flex-1" />
-          <span className="tnum font-mono text-xs font-bold" style={{ color }} title={rem !== null ? `剩余 ${rem}%` : undefined}>
+          <span className="tnum font-mono text-xs font-bold" style={{ color }} title={rem !== null ? t("剩余 {percent}%", { percent: rem }) : undefined}>
             {pct === null ? "—" : `${pct}%`}
           </span>
         </div>
@@ -289,6 +296,7 @@ export function IslandCollapsed({
   refreshKey?: number
   refreshing?: boolean
 }) {
+  const { t } = useI18n()
   const showQuotas = data.kind === "auth" || (data.quotas?.length ?? 0) > 0
   const quotaRows = quotaRowsFor(data.platform, data.quotas)
   return (
@@ -304,7 +312,7 @@ export function IslandCollapsed({
         <span className="flex-1" />
         {data.todayTokenText ? (
           <span className="tnum font-mono text-[11px] font-semibold text-[var(--pn-capsule-text-2)]">
-            今日 {data.todayTokenText}
+            {t("今日 {tokens}", { tokens: data.todayTokenText })}
           </span>
         ) : data.sessionCountText ? (
           <span className="text-[11px] text-[var(--pn-capsule-text-2)]">{data.sessionCountText}</span>
@@ -318,10 +326,10 @@ export function IslandCollapsed({
               <div className="flex items-center gap-1.5">
                 <StatusDot tone="warn" />
                 <span className="text-xs font-medium text-warn">
-                  未收录凭证 {data.unregisteredLocal.masked}
+                  {t("未收录凭证 {masked}", { masked: data.unregisteredLocal.masked })}
                 </span>
               </div>
-              <p className="text-[11px] text-text-tertiary">双击卡片一键收录到账号管理</p>
+              <p className="text-[11px] text-text-tertiary">{t("双击卡片一键收录到账号管理")}</p>
             </div>
           ) : data.unavailable ? (
             <div className="flex flex-col gap-1">
@@ -339,14 +347,14 @@ export function IslandCollapsed({
               <p className="text-[11px] text-text-tertiary">{data.unavailable.hint}</p>
             </div>
           ) : data.localMetrics ? (
-            <><MetricRow label="本机今日 Token" value={data.localMetrics.token} /><MetricRow label="今日上报积分" value={data.localMetrics.credits} /></>
+            <><MetricRow label={t("本机今日 Token")} value={data.localMetrics.token} /><MetricRow label={t("今日上报积分")} value={data.localMetrics.credits} /></>
           ) : showQuotas ? (
             quotaRows.slice(0, 2).map((q) => <ClassicQuotaBarRow key={q.key} quota={q} platform={data.platform} />)
           ) : (
             <>
-              <MetricRow label={data.apiToday?.tokenLabel ?? "今日 Token"} value={data.apiToday?.token} />
+              <MetricRow label={data.apiToday?.tokenLabel ?? t("今日 Token")} value={data.apiToday?.token} />
               <MetricRow
-                label={data.apiToday?.costEstimated ? "本机费用（估算）" : "今日费用"}
+                label={data.apiToday?.costEstimated ? t("本机费用（估算）") : t("今日费用")}
                 value={data.apiToday?.cost}
                 tone={data.apiToday?.costEstimated ? "warn" : "default"}
               />
@@ -443,6 +451,7 @@ export function IslandExpanded({
   refreshKey?: number
   refreshing?: boolean
 }) {
+  const { t } = useI18n()
   const sessionTotal = data.sessions?.length ?? 0
   const showQuotas = data.kind === "auth" || (data.quotas?.length ?? 0) > 0
   const quotaRows = quotaRowsFor(data.platform, data.quotas)
@@ -487,8 +496,8 @@ export function IslandExpanded({
               {controlPanel && (
                 <button
                   type="button"
-                  aria-label="窗口控制"
-                  title="窗口控制（也可右键卡片直达）"
+                  aria-label={t("窗口控制")}
+                  title={t("窗口控制（也可右键卡片直达）")}
                   onPointerDown={(e) => e.stopPropagation()}
                   onDoubleClick={(e) => e.stopPropagation()}
                   onClick={(e) => {
@@ -514,9 +523,9 @@ export function IslandExpanded({
           {data.unregisteredLocal ? (
             <div className="cls-bars-box">
               <p className="text-[11px] leading-relaxed text-[var(--pn-capsule-text-2)]">
-                检测到{data.unregisteredLocal.sourceAgent ? ` ${data.unregisteredLocal.sourceAgent} ` : "本机"}当前生效凭证{" "}
+                {t("检测到 {agent} 当前生效凭证", { agent: data.unregisteredLocal.sourceAgent ?? t("本机") })}{" "}
                 <code className="font-mono text-[var(--pn-capsule-orange)]">{data.unregisteredLocal.masked}</code>{" "}
-                尚未收录，已隐藏旧账号额度以防误导。
+                {t("尚未收录，已隐藏旧账号额度以防误导。")}
               </p>
               {data.enrollNotice?.tone === "err" && (
                 <p className="text-[11px] leading-relaxed text-[var(--pn-capsule-red)]">{data.enrollNotice.text}</p>
@@ -530,7 +539,7 @@ export function IslandExpanded({
                     onClick={() => data.onEnrollLocal?.()}
                     className="cap-pill text-[var(--pn-capsule-cyan)] disabled:opacity-50"
                   >
-                    {data.enrollingLocal ? "正在收录…" : "一键收录到账号管理"}
+                    {data.enrollingLocal ? t("正在收录…") : t("一键收录到账号管理")}
                   </button>
                 )}
                 {data.onDismissUnregistered && (
@@ -540,7 +549,7 @@ export function IslandExpanded({
                     onClick={() => data.onDismissUnregistered?.()}
                     className="cap-pill text-[var(--pn-capsule-text-3)]"
                   >
-                    暂不收录
+                    {t("暂不收录")}
                   </button>
                 )}
                 {isTauri && (
@@ -550,7 +559,7 @@ export function IslandExpanded({
                     onClick={() => void api.openMainSection("connections").catch(() => {})}
                     className="cap-pill"
                   >
-                    供应商页 →
+                    {t("供应商页 →")}
                   </button>
                 )}
               </div>
@@ -559,8 +568,8 @@ export function IslandExpanded({
             <div className="cls-bars-box">
               <p className="text-[11px] leading-relaxed text-[var(--pn-capsule-text-2)]">
                 {data.localOnlyMode === "external_proxy"
-                  ? "检测到当前由外部本机代理托管，已隐藏旧账号额度，仅显示本机实时统计。"
-                  : "已忽略当前未收录凭证，仅显示本机实时统计（切换新凭证后会自动恢复提醒）。"}
+                  ? t("检测到当前由外部本机代理托管，已隐藏旧账号额度，仅显示本机实时统计。")
+                  : t("已忽略当前未收录凭证，仅显示本机实时统计（切换新凭证后会自动恢复提醒）。")}
               </p>
               {data.localOnlyMode === "ignored_unregistered" && data.onRestoreIgnoredUnregistered && (
                 <button
@@ -569,7 +578,7 @@ export function IslandExpanded({
                   onClick={() => data.onRestoreIgnoredUnregistered?.()}
                   className="cap-pill text-[var(--pn-capsule-cyan)]"
                 >
-                  恢复收录提醒
+                  {t("恢复收录提醒")}
                 </button>
               )}
             </div>
@@ -589,25 +598,25 @@ export function IslandExpanded({
                 <ClassicQuotaBarRow key={q.key} quota={q} platform={data.platform} detailed />
               ))}
               {data.balanceText && (
-                <MetricRow label="网关余额" value={data.balanceText} hint={data.balanceTimeText} tone={data.balanceLevel === "empty" ? "empty" : "success"} />
+                <MetricRow label={t("网关余额")} value={data.balanceText} hint={data.balanceTimeText} tone={data.balanceLevel === "empty" ? "empty" : "success"} />
               )}
             </div>
           ) : data.localMetrics ? (
             <div className="cls-bars-box">
-              <MetricRow label="本机今日 Token" value={data.localMetrics.token} />
-              <MetricRow label="今日上报积分" value={data.localMetrics.credits} />
+              <MetricRow label={t("本机今日 Token")} value={data.localMetrics.token} />
+              <MetricRow label={t("今日上报积分")} value={data.localMetrics.credits} />
             </div>
           ) : (
             <div className="cls-bars-box">
-              <MetricRow label={data.apiToday?.tokenLabel ?? "今日 Token"} value={data.apiToday?.token} />
+              <MetricRow label={data.apiToday?.tokenLabel ?? t("今日 Token")} value={data.apiToday?.token} />
               <MetricRow
-                label={data.apiToday?.costEstimated ? "本机费用（估算）" : "今日费用"}
+                label={data.apiToday?.costEstimated ? t("本机费用（估算）") : t("今日费用")}
                 value={data.apiToday?.cost}
                 tone={data.apiToday?.costEstimated ? "warn" : "default"}
               />
-              {data.connectionLabel && <MetricRow label="连接" value={data.connectionLabel} />}
+              {data.connectionLabel && <MetricRow label={t("连接")} value={data.connectionLabel} />}
               {data.balanceText && (
-                <MetricRow label="网关余额" value={data.balanceText} hint={data.balanceTimeText} tone={data.balanceLevel === "empty" ? "empty" : "success"} />
+                <MetricRow label={t("网关余额")} value={data.balanceText} hint={data.balanceTimeText} tone={data.balanceLevel === "empty" ? "empty" : "success"} />
               )}
             </div>
           )}
@@ -615,21 +624,21 @@ export function IslandExpanded({
           {/* 3 格紧凑统计块 */}
           <div className="cls-stat-grid">
             <div className="cls-stat-cell">
-              <span className="text-[10px] text-[var(--pn-capsule-text-3)]">今日 Token</span>
+              <span className="text-[10px] text-[var(--pn-capsule-text-3)]">{t("今日 Token")}</span>
               <span className="tnum truncate font-mono text-xs font-bold text-[var(--pn-capsule-text)]">
                 {data.todayTokenText ?? data.apiToday?.token ?? data.localMetrics?.token ?? "—"}
               </span>
             </div>
             <div className="cls-stat-cell">
-              <span className="text-[10px] text-[var(--pn-capsule-text-3)]">活跃会话</span>
+              <span className="text-[10px] text-[var(--pn-capsule-text-3)]">{t("活跃会话")}</span>
               <span className="tnum truncate font-mono text-xs font-bold text-[var(--pn-capsule-text)]">
-                {sessionTotal > 0 ? `${sessionTotal} 条` : "空闲"}
+                {sessionTotal > 0 ? t("{count} 条", { count: sessionTotal }) : t("空闲")}
               </span>
             </div>
             <div className="cls-stat-cell">
-              <span className="text-[10px] text-[var(--pn-capsule-text-3)]">刷新周期</span>
+              <span className="text-[10px] text-[var(--pn-capsule-text-3)]">{t("刷新周期")}</span>
               <span className="tnum truncate font-mono text-xs font-bold text-[var(--pn-capsule-text)]">
-                {refreshMinutes} 分钟
+                {t("{n} 分钟", { n: refreshMinutes })}
               </span>
             </div>
           </div>
@@ -638,7 +647,7 @@ export function IslandExpanded({
             <div className="flex flex-col gap-1.5">
               <div className="flex w-full items-center justify-between">
                 <span className="text-[11px] font-semibold text-[var(--pn-capsule-text-3)]">
-                  {data.sessionSectionTitle ?? `运行中的会话 · ${sessionTotal}`}
+                  {data.sessionSectionTitle ?? t("运行中的会话 · {count}", { count: sessionTotal })}
                 </span>
                 <AnimatedTokens tokens={data.deltaTokens} text={data.deltaText} countKey={data.deltaCountKey} />
               </div>
@@ -654,7 +663,7 @@ export function IslandExpanded({
 
           <div className="cap-foot-compact">
             <span className="cap-foot-note" title={footnoteFull || undefined}>
-              {footnoteCompact || "右键或点 ⚙ 翻切窗口控制面"}
+              {footnoteCompact || t("右键或点 ⚙ 翻切窗口控制面")}
             </span>
             {isTauri && (
               <span className="cap-lnk shrink-0">
@@ -663,7 +672,7 @@ export function IslandExpanded({
                   onDoubleClick={(e) => e.stopPropagation()}
                   onClick={() => void api.openMainUsage(data.platform, data.usageConnectionId ?? null).catch(() => {})}
                 >
-                  查看用量 →
+                  {t("查看用量 →")}
                 </button>
               </span>
             )}
@@ -675,12 +684,13 @@ export function IslandExpanded({
 }
 
 export function SourceFooter({ text }: { text: string }) {
+  const { t } = useI18n()
   const id = useId()
   const [open, setOpen] = useState(false)
   return (
     <div className="relative w-full border-t pt-2 text-[10px] leading-relaxed text-text-tertiary"
       onMouseEnter={() => setOpen(true)} onMouseLeave={() => setOpen(false)}>
-      <button type="button" className="block w-full truncate text-left" aria-label="查看完整统计来源说明"
+      <button type="button" className="block w-full truncate text-left" aria-label={t("查看完整统计来源说明")}
         aria-describedby={open ? id : undefined} onFocus={() => setOpen(true)} onBlur={() => setOpen(false)}
         onClick={() => setOpen(true)} onDoubleClick={(event) => event.stopPropagation()}
         onKeyDown={(event) => { if (event.key === "Escape") { setOpen(false); event.stopPropagation() } }}>

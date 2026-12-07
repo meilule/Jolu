@@ -22,13 +22,14 @@
  */
 import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from "react"
 import { cn } from "@/lib/utils"
+import { i18nKey, useI18n } from "@/i18n"
 import { Icon, type IconName } from "@/icons"
 import { IconButton } from "@/ui/actions/IconButton"
 
 const TONE = {
-  success: { icon: "success", accent: "text-jn-primary-ink", label: "成功" },
-  danger: { icon: "danger", accent: "text-jn-danger", label: "错误" },
-  info: { icon: "info", accent: "text-jn-info", label: "提示" },
+  success: { icon: "success", accent: "text-jn-primary-ink", label: i18nKey("成功") },
+  danger: { icon: "danger", accent: "text-jn-danger", label: i18nKey("错误") },
+  info: { icon: "info", accent: "text-jn-info", label: i18nKey("提示") },
 } as const satisfies Record<string, { icon: IconName; accent: string; label: string }>
 
 export type ToastTone = keyof typeof TONE
@@ -123,6 +124,7 @@ function ToastCard({
   onDismiss: () => void
   dismissible: boolean
 }) {
+  const { t } = useI18n()
   const tone = TONE[item.tone]
   return (
     <div
@@ -137,7 +139,7 @@ function ToastCard({
         )}
       </div>
       {/* 只有错误给关闭按钮：成功的 4 秒后自己走，多一个叉会让人以为必须点 */}
-      {dismissible && <IconButton icon="close" label="关闭通知" size="sm" onClick={onDismiss} />}
+      {dismissible && <IconButton icon="close" label={t("关闭通知")} size="sm" onClick={onDismiss} />}
     </div>
   )
 }

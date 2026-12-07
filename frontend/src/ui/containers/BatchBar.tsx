@@ -7,6 +7,7 @@
  */
 import type { ReactNode } from "react"
 import { cn } from "@/lib/utils"
+import { useI18n } from "@/i18n"
 import { Icon, type IconName } from "@/icons"
 import { Reveal, TactileButton } from "@/motion"
 
@@ -31,6 +32,7 @@ export function BatchBar({
   disabled = false,
   className,
 }: BatchBarProps) {
+  const { t } = useI18n()
   return (
     <Reveal
       y={4}
@@ -48,7 +50,7 @@ export function BatchBar({
         type="button"
         disabled={disabled}
         onClick={onClose}
-        aria-label="取消选择"
+        aria-label={t("取消选择")}
         className="jn-interactive grid size-8 shrink-0 place-items-center rounded-full bg-jn-inverse-chip text-jn-on-inverse hover:opacity-85 disabled:pointer-events-none disabled:opacity-45"
       >
         <Icon name="close" size="sm" />

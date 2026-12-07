@@ -283,3 +283,30 @@ fn merged_period_totals_match_per_period_queries() {
         );
     }
 }
+
+#[test]
+fn includes_cache_subtracts_cache_write_consistently() {
+    let conn = seeded(&[]);
+    crate::usage::source_store::write(
+        &conn,
+        &[crate::usage::source_store::Record {
+            request: rec("workbuddy", "w1", 1_000, Some("deepseek-v4.1-flash"), Some(1_000), Some(50), Some(200), Some(600), Some(1_050)),
+            input_semantics: "includes_cache",
+            credits: None,
+            original_credits: None,
+            billable: None,
+            context_ratio: None,
+            reasoning: None,
+            tool: None,
+            duration_ms: None,
+            first_token_ms: None,
+        }],
+    )
+    .unwrap();
+    let breakdown = usage_breakdown_at(&conn, "workbuddy", "total", None, None, 2_000).unwrap();
+    assert_eq!(breakdown.fresh_input, Some(200));
+    let fresh_tok: i64 = conn
+        .query_row(&format!("SELECT {FRESH_TOKENS_SQL} FROM requests WHERE dedup_key = 'w1'"), [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(fresh_tok, 250);
+}

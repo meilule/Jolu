@@ -137,7 +137,23 @@ pub enum UnpricedReason {
 
 
 pub use normalize::normalize_model_candidates;
+pub(crate) use normalize::is_claude_model;
 use normalize::*;
+
+/// 判断已缓存的 `models.dev` 目录是否比静态规则表（[`table::VERIFIED_ON`]）更新；
+/// 仅当来自真实远端拉取且拉取时间晚于核验日当天结束后返回 true。
+pub(crate) fn models_dev_is_newer(catalog: &CachedCatalog) -> bool {
+    if catalog.costs_from_builtin || catalog.fetched_ms <= 0 {
+        return false;
+    }
+    let Ok(date) = chrono::NaiveDate::parse_from_str(table::VERIFIED_ON, "%Y-%m-%d") else {
+        return false;
+    };
+    let Some(next_day) = date.succ_opt().and_then(|d| d.and_hms_opt(0, 0, 0)) else {
+        return false;
+    };
+    catalog.fetched_ms >= next_day.and_utc().timestamp_millis()
+}
 
 #[derive(Clone, Debug)]
 struct ResolvedTariff {
@@ -161,9 +177,63 @@ struct ResolvedTariff {
 }
 
 impl ResolvedTariff {
-    fn from_builtin(p: Price, md_cost: Option<&ModelCost>) -> Self {
-        let is_claude = p.model.starts_with("claude-") || p.platform == "claude";
-        let is_gemini = p.model.starts_with("gemini-") || p.platform == "gemini";
+    fn from_builtin(p: Price, md: Option<(&str, &str, &ModelCost)>, md_is_newer: bool) -> Self {
+        let is_claude = is_claude_model(p.model);
+        let is_gemini = is_gemini_model(p.model);
+        let md_cost = md.map(|(_, _, c)| c);
+        if md_is_newer {
+            if let Some((_, vendor, cost)) = md {
+                let base_same = (cost.input - p.input).abs() < 1e-9;
+                let cache_write = cost.cache_write.or_else(|| {
+                    if is_claude {
+                        Some(cost.input * 1.25)
+                    } else {
+                        p.cache_write.filter(|&cw| cw == 0.0 || base_same)
+                    }
+                });
+                let cache_write_1h = cost
+                    .cache_write_1h
+                    .or_else(|| is_claude.then_some(cost.input * 2.0));
+                let builtin_gemini_long = GEMINI_LONG
+                    .iter()
+                    .find(|t| t.model == p.model)
+                    .map(|t| t.model);
+                let (tiers, long_context, gemini_long_model) = if !cost.tiers.is_empty() {
+                    (cost.tiers.clone(), None, None)
+                } else {
+                    (
+                        Vec::new(),
+                        p.long_context,
+                        (base_same && p.long_context.is_none())
+                            .then_some(builtin_gemini_long)
+                            .flatten(),
+                    )
+                };
+                let source = if vendor.is_empty() {
+                    "models.dev".to_string()
+                } else {
+                    format!("models.dev/{vendor}")
+                };
+                return Self {
+                    pricing_model: p.model.to_string(),
+                    source_kind: "models_dev",
+                    source,
+                    alias_from: None,
+                    input: cost.input,
+                    output: cost.output,
+                    cache_read: cost.cache_read,
+                    cache_write,
+                    cache_write_1h,
+                    tiers,
+                    long_context,
+                    off_peak: p.off_peak,
+                    gemini_long_model,
+                    is_claude,
+                    is_gemini,
+                    scale_by_multiplier: true,
+                };
+            }
+        }
         let cache_write = p
             .cache_write
             .or_else(|| md_cost.and_then(|c| c.cache_write))
@@ -200,10 +270,10 @@ impl ResolvedTariff {
         }
     }
 
-    fn from_models_dev(id: &str, vendor: &str, cost: &ModelCost, platform: Option<&str>) -> Self {
+    fn from_models_dev(id: &str, vendor: &str, cost: &ModelCost) -> Self {
         let lower = id.to_ascii_lowercase();
-        let is_claude = is_claude_model(&lower, platform);
-        let is_gemini = is_gemini_model(&lower, platform);
+        let is_claude = is_claude_model(&lower);
+        let is_gemini = is_gemini_model(&lower);
         let cache_write = cost.cache_write.or_else(|| is_claude.then_some(cost.input * 1.25));
         let cache_write_1h = cost.cache_write_1h.or_else(|| is_claude.then_some(cost.input * 2.0));
         let source = if vendor.is_empty() {
@@ -233,8 +303,8 @@ impl ResolvedTariff {
 
     fn from_override(ov: &PricingOverride, source_kind: &'static str, scale_by_multiplier: bool) -> Self {
         let lower = ov.model_id.to_ascii_lowercase();
-        let is_claude = lower.starts_with("claude-");
-        let is_gemini = lower.starts_with("gemini-");
+        let is_claude = is_claude_model(&lower);
+        let is_gemini = is_gemini_model(&lower);
         let mut tiers = Vec::new();
         if let Some(above) = ov.long_ctx_threshold {
             if above > 0 {
@@ -373,6 +443,13 @@ impl PriceResolver {
     #[cfg(test)]
     pub fn with_model_source(mut self, source: impl Into<String>) -> Self {
         self.model_source = source.into();
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_catalog(mut self, catalog: Arc<CachedCatalog>) -> Self {
+        self.catalog = catalog;
+        self.tariff_cache.clear();
         self
     }
 
@@ -598,25 +675,28 @@ impl PriceResolver {
             }
         }
 
-        // 3) 内置规则表（本平台优先，再跨平台）+ models.dev 补充
+        // 3) 内置规则表（本平台优先，再跨平台）+ models.dev 合并（若已拉取更新于核验日期的目录则采用其基础单价，同时保留内置长上下文/峰谷规则）
+        let md_newer = models_dev_is_newer(&self.catalog);
         let plat = (!platform.is_empty()).then_some(platform);
         for cand in &candidates {
             if let Some(p) = lookup_builtin_candidate(plat, cand) {
-                let md = lookup_models_dev_candidate(&self.catalog, cand).map(|(_, _, c)| c);
-                return Some(ResolvedTariff::from_builtin(p, md));
+                let md = lookup_models_dev_candidate(&self.catalog, cand)
+                    .or_else(|| (cand != p.model).then(|| lookup_models_dev_candidate(&self.catalog, p.model)).flatten());
+                return Some(ResolvedTariff::from_builtin(p, md, md_newer));
             }
         }
         for cand in &candidates {
             if let Some(p) = lookup_builtin_candidate(None, cand) {
-                let md = lookup_models_dev_candidate(&self.catalog, cand).map(|(_, _, c)| c);
-                return Some(ResolvedTariff::from_builtin(p, md));
+                let md = lookup_models_dev_candidate(&self.catalog, cand)
+                    .or_else(|| (cand != p.model).then(|| lookup_models_dev_candidate(&self.catalog, p.model)).flatten());
+                return Some(ResolvedTariff::from_builtin(p, md, md_newer));
             }
         }
 
         // 4) models.dev 价格目录
         for cand in &candidates {
             if let Some((id, vendor, cost)) = lookup_models_dev_candidate(&self.catalog, cand) {
-                return Some(ResolvedTariff::from_models_dev(id, vendor, cost, plat));
+                return Some(ResolvedTariff::from_models_dev(id, vendor, cost));
             }
         }
 
@@ -799,23 +879,26 @@ fn resolve_stateless_tariff(platform: Option<&str>, model: &str) -> Option<Resol
         return None;
     }
     let catalog = models_dev::active_catalog();
+    let md_newer = models_dev_is_newer(&catalog);
     if let Some(plat) = platform {
         for cand in &candidates {
             if let Some(p) = lookup_builtin_candidate(Some(plat), cand) {
-                let md = lookup_models_dev_candidate(&catalog, cand).map(|(_, _, c)| c);
-                return Some(ResolvedTariff::from_builtin(p, md));
+                let md = lookup_models_dev_candidate(&catalog, cand)
+                    .or_else(|| (cand != p.model).then(|| lookup_models_dev_candidate(&catalog, p.model)).flatten());
+                return Some(ResolvedTariff::from_builtin(p, md, md_newer));
             }
         }
     }
     for cand in &candidates {
         if let Some(p) = lookup_builtin_candidate(None, cand) {
-            let md = lookup_models_dev_candidate(&catalog, cand).map(|(_, _, c)| c);
-            return Some(ResolvedTariff::from_builtin(p, md));
+            let md = lookup_models_dev_candidate(&catalog, cand)
+                .or_else(|| (cand != p.model).then(|| lookup_models_dev_candidate(&catalog, p.model)).flatten());
+            return Some(ResolvedTariff::from_builtin(p, md, md_newer));
         }
     }
     for cand in &candidates {
         if let Some((id, vendor, cost)) = lookup_models_dev_candidate(&catalog, cand) {
-            return Some(ResolvedTariff::from_models_dev(id, vendor, cost, platform));
+            return Some(ResolvedTariff::from_models_dev(id, vendor, cost));
         }
     }
     None
@@ -928,7 +1011,7 @@ pub(crate) fn builtin_entries() -> Vec<(String, f64, f64, f64, Option<f64>, &'st
         if !seen.insert(p.model) {
             continue;
         }
-        let is_claude = p.model.starts_with("claude-") || p.platform == "claude";
+        let is_claude = is_claude_model(p.model);
         let cw = p.cache_write.or_else(|| is_claude.then_some(p.input * 1.25));
         let threshold = p.long_context.map(|l| l.threshold).or_else(|| {
             GEMINI_LONG
@@ -1252,5 +1335,276 @@ mod tests {
         };
         assert_eq!(up_resolver.price_request(&make_routed()).applied.unwrap().pricing_model, "gpt-5");
         assert_eq!(req_resolver.price_request(&make_routed()).applied.unwrap().pricing_model, "my-custom-m");
+    }
+
+    #[test]
+    fn non_claude_model_on_claude_platform_does_not_get_claude_cache_write_surcharge() {
+        let db = crate::db::open(std::path::Path::new(":memory:")).unwrap();
+        store::upsert_override(&db, PricingOverride {
+            scope: "*".into(),
+            model_id: "thirdparty-relay-model".into(),
+            display_name: "ThirdParty".into(),
+            input: 2.0,
+            output: 4.0,
+            cache_read: 0.2,
+            cache_write: None,
+            cache_write_1h: None,
+            long_ctx_threshold: None,
+            long_ctx_input: None,
+            long_ctx_output: None,
+            long_ctx_cache_read: None,
+            long_ctx_cache_write: None,
+            disabled: false,
+            updated_ms: 0,
+        }).unwrap();
+        let mut resolver = PriceResolver::load(&db);
+        let at = at_utc(2026, 11, 3, 12);
+
+        // 非 Claude 模型经 Claude Code 平台调用：不应套 1.25x 缓存写（回退到 input 原价 2.0）
+        let non_claude = resolver.price_request(&PriceRequest {
+            platform: "claude",
+            model: Some("thirdparty-relay-model"),
+            upstream_model: None,
+            served_model: None,
+            connection_id: None,
+            input_semantics: "excludes_cache",
+            input: Some(0),
+            output: Some(0),
+            cache_read: Some(0),
+            cache_write: Some(1_000_000),
+            cache_write_1h: 0,
+            reasoning: 0,
+            tool: 0,
+            at,
+        });
+        assert!((non_claude.cost.unwrap() - 2.0).abs() < 1e-6, "非 Claude 模型不应加收 1.25x：{:?}", non_claude.cost);
+        assert_eq!(non_claude.applied.unwrap().cache_write, None);
+
+        // 也验证内置非 Claude 模型在 platform="claude" 下不会把 is_claude 设为 true
+        let glm_via_claude = resolver.price_request(&PriceRequest {
+            platform: "claude",
+            model: Some("glm-5.3"),
+            upstream_model: None,
+            served_model: None,
+            connection_id: None,
+            input_semantics: "excludes_cache",
+            input: Some(0),
+            output: Some(0),
+            cache_read: Some(0),
+            cache_write: Some(1_000_000),
+            cache_write_1h: 0,
+            reasoning: 0,
+            tool: 0,
+            at,
+        });
+        let glm_via_zcode = resolver.price_request(&PriceRequest {
+            platform: "zcode",
+            model: Some("glm-5.3"),
+            upstream_model: None,
+            served_model: None,
+            connection_id: None,
+            input_semantics: "excludes_cache",
+            input: Some(0),
+            output: Some(0),
+            cache_read: Some(0),
+            cache_write: Some(1_000_000),
+            cache_write_1h: 0,
+            reasoning: 0,
+            tool: 0,
+            at,
+        });
+        assert!((glm_via_claude.cost.unwrap() - glm_via_zcode.cost.unwrap()).abs() < 1e-6);
+
+        // Claude 模型即便从 custom / opencode 调用，依然按 Claude 1.25x/2.0x 计费
+        let claude_via_custom = resolver.price_request(&PriceRequest {
+            platform: "custom",
+            model: Some("claude-sonnet-4-5"),
+            upstream_model: None,
+            served_model: None,
+            connection_id: None,
+            input_semantics: "excludes_cache",
+            input: Some(0),
+            output: Some(0),
+            cache_read: Some(0),
+            cache_write: Some(1_000_000),
+            cache_write_1h: 0,
+            reasoning: 0,
+            tool: 0,
+            at,
+        });
+        assert!((claude_via_custom.cost.unwrap() - 3.75).abs() < 1e-6, "Sonnet 4.5 输入 $3，cache_write 应 $3.75/M：{:?}", claude_via_custom.cost);
+    }
+
+    #[test]
+    fn fresher_models_dev_overrides_builtin_prices_while_preserving_special_rules() {
+        use crate::gateway::models_dev::{ModelCost, ModelMeta};
+        let db = crate::db::open(std::path::Path::new(":memory:")).unwrap();
+        let after_verified = at_utc(2026, 12, 7, 12).timestamp_millis();
+        let same_day = at_utc(2026, 11, 3, 23).timestamp_millis();
+
+        let fresh_catalog = Arc::new(CachedCatalog {
+            fetched_ms: after_verified,
+            costs_from_builtin: false,
+            models: std::collections::BTreeMap::from([
+                (
+                    "claude-sonnet-4-5".into(),
+                    ModelMeta {
+                        vendor: "anthropic".into(),
+                        cost: Some(ModelCost {
+                            input: 1.5,
+                            output: 7.5,
+                            cache_read: 0.15,
+                            cache_write: None,
+                            cache_write_1h: None,
+                            tiers: Vec::new(),
+                        }),
+                        ..Default::default()
+                    },
+                ),
+                (
+                    "deepseek-v4-flash".into(),
+                    ModelMeta {
+                        vendor: "deepseek".into(),
+                        cost: Some(ModelCost {
+                            input: 0.6,
+                            output: 2.0,
+                            cache_read: 0.01,
+                            cache_write: None,
+                            cache_write_1h: None,
+                            tiers: Vec::new(),
+                        }),
+                        ..Default::default()
+                    },
+                ),
+                (
+                    "glm-5.3".into(),
+                    ModelMeta {
+                        vendor: "zai".into(),
+                        cost: Some(ModelCost {
+                            input: 2.0,
+                            output: 6.0,
+                            cache_read: 0.4,
+                            cache_write: None,
+                            cache_write_1h: None,
+                            tiers: Vec::new(),
+                        }),
+                        ..Default::default()
+                    },
+                ),
+            ]),
+        });
+
+        let mut fresh_resolver = PriceResolver::load(&db).with_catalog(Arc::clone(&fresh_catalog));
+
+        // 1) 新于 VERIFIED_ON 的 models.dev 目录生效：claude-sonnet-4-5 采用降价后 $1.5，且保留 1.25x 缓存写
+        let r_claude = fresh_resolver.price_request(&PriceRequest {
+            platform: "claude",
+            model: Some("claude-sonnet-4-5"),
+            upstream_model: None,
+            served_model: None,
+            connection_id: None,
+            input_semantics: "excludes_cache",
+            input: Some(1_000_000),
+            output: Some(0),
+            cache_read: Some(0),
+            cache_write: Some(1_000_000),
+            cache_write_1h: 0,
+            reasoning: 0,
+            tool: 0,
+            at: at_utc(2026, 12, 7, 12),
+        });
+        assert!((r_claude.cost.unwrap() - 3.375).abs() < 1e-6, "新价 1.5 + 1.875 = 3.375，实际：{:?}", r_claude.cost);
+        let applied_claude = r_claude.applied.unwrap();
+        assert_eq!(applied_claude.source_kind, "models_dev");
+        assert_eq!(applied_claude.source, "models.dev/anthropic");
+
+        // 2) DeepSeek 降/调价后仍保留周末谷时 0.5x 与 0 元 cache_write 规则
+        let r_ds_weekend = fresh_resolver.price_request(&PriceRequest {
+            platform: "zcode",
+            model: Some("deepseek-v4-flash"),
+            upstream_model: None,
+            served_model: None,
+            connection_id: None,
+            input_semantics: "excludes_cache",
+            input: Some(1_000_000),
+            output: Some(0),
+            cache_read: Some(0),
+            cache_write: Some(500_000),
+            cache_write_1h: 0,
+            reasoning: 0,
+            tool: 0,
+            at: at_utc(2026, 11, 7, 12),
+        });
+        assert!(r_ds_weekend.applied.as_ref().unwrap().off_peak);
+        assert!((r_ds_weekend.cost.unwrap() - 0.3).abs() < 1e-6, "0.6 * 0.5 = 0.3（含免费 cache_write），实际：{:?}", r_ds_weekend.cost);
+
+        // 3) GLM-5.3 调价后仍保留 >32K 长上下文 x1.5 倍率规则
+        let r_glm_long = fresh_resolver.price_request(&PriceRequest {
+            platform: "zcode",
+            model: Some("glm-5.3"),
+            upstream_model: None,
+            served_model: None,
+            connection_id: None,
+            input_semantics: "excludes_cache",
+            input: Some(40_000),
+            output: Some(0),
+            cache_read: Some(0),
+            cache_write: Some(0),
+            cache_write_1h: 0,
+            reasoning: 0,
+            tool: 0,
+            at: at_utc(2026, 12, 7, 12),
+        });
+        assert!(r_glm_long.applied.as_ref().unwrap().long_context);
+        assert!((r_glm_long.cost.unwrap() - 0.12).abs() < 1e-6, "40k * $2 * 1.5 / 1M = 0.12，实际：{:?}", r_glm_long.cost);
+
+        // 4) 同日或标为 costs_from_builtin 的目录不能覆盖内置静态表
+        let same_day_catalog = Arc::new(CachedCatalog {
+            fetched_ms: same_day,
+            ..(*fresh_catalog).clone()
+        });
+        let mut same_day_resolver = PriceResolver::load(&db).with_catalog(same_day_catalog);
+        let r_same = same_day_resolver.price_request(&PriceRequest {
+            platform: "claude",
+            model: Some("claude-sonnet-4-5"),
+            upstream_model: None,
+            served_model: None,
+            connection_id: None,
+            input_semantics: "excludes_cache",
+            input: Some(1_000_000),
+            output: Some(0),
+            cache_read: Some(0),
+            cache_write: Some(0),
+            cache_write_1h: 0,
+            reasoning: 0,
+            tool: 0,
+            at: at_utc(2026, 12, 7, 12),
+        });
+        assert_eq!(r_same.applied.unwrap().source_kind, "builtin");
+        assert!((r_same.cost.unwrap() - 3.0).abs() < 1e-6);
+
+        let backfilled_catalog = Arc::new(CachedCatalog {
+            fetched_ms: after_verified,
+            costs_from_builtin: true,
+            ..(*fresh_catalog).clone()
+        });
+        let mut backfilled_resolver = PriceResolver::load(&db).with_catalog(backfilled_catalog);
+        let r_backfilled = backfilled_resolver.price_request(&PriceRequest {
+            platform: "claude",
+            model: Some("claude-sonnet-4-5"),
+            upstream_model: None,
+            served_model: None,
+            connection_id: None,
+            input_semantics: "excludes_cache",
+            input: Some(1_000_000),
+            output: Some(0),
+            cache_read: Some(0),
+            cache_write: Some(0),
+            cache_write_1h: 0,
+            reasoning: 0,
+            tool: 0,
+            at: at_utc(2026, 12, 7, 12),
+        });
+        assert_eq!(r_backfilled.applied.unwrap().source_kind, "builtin");
     }
 }

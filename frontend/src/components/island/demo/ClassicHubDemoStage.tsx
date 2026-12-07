@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react"
+import { i18nKey, useI18n } from "@/i18n"
 import type { AppSettings } from "@/lib/api"
 import { PlatformLogo } from "@/components/brand/PlatformLogo"
 import { Icon } from "@/icons"
@@ -13,9 +14,9 @@ import {
 } from "./demoShared"
 
 const CLASSIC_DEMO_SCENES = [
-  { id: "bars", num: "1", label: "进度条直读" },
-  { id: "expand", num: "2", label: "双击展开" },
-  { id: "dock", num: "3", label: "贴边探出" },
+  { id: "bars", num: "1", label: i18nKey("进度条直读") },
+  { id: "expand", num: "2", label: i18nKey("双击展开") },
+  { id: "dock", num: "3", label: i18nKey("贴边探出") },
 ] as const
 
 /** 一级页左大卡：经典卡片克制动效演示舞台（实时反映不透明度、停靠开关与停靠条缩放） */
@@ -24,6 +25,7 @@ export function ClassicHubDemoStage({
 }: {
   settings?: Pick<AppSettings, "dock_enabled" | "island_opacity" | "island_shrink_scale" | "refresh_minutes">
 }) {
+  const { t, locale } = useI18n()
   const effectiveSettings = settings ?? FALLBACK_DEMO_SETTINGS
   const reduced = useEffectiveReducedMotion()
   const [hovered, setHovered] = useState(false)
@@ -33,8 +35,8 @@ export function ClassicHubDemoStage({
     const base = effectiveSettings.dock_enabled
       ? CLASSIC_DEMO_SCENES
       : CLASSIC_DEMO_SCENES.filter((item) => item.id !== "dock")
-    return base.map((item, idx) => ({ ...item, num: String(idx + 1) }))
-  }, [effectiveSettings.dock_enabled])
+    return base.map((item, idx) => ({ ...item, num: String(idx + 1), label: t(item.label) }))
+  }, [effectiveSettings.dock_enabled, locale, t])
 
   const { index, setIndex, running } = useDemoCycle(classicScenes.length, hovered, reduced)
   const scene = (classicScenes[index] ?? classicScenes[0]).id
@@ -54,7 +56,7 @@ export function ClassicHubDemoStage({
       <div className="flex items-center gap-2">
         <span className="inline-flex h-6 items-center gap-1.5 rounded-full border border-jn-line bg-jn-surface px-2.5 text-[10.5px] font-semibold text-jn-text-2">
           <Icon name={running ? "play" : "pause"} size="xs" />
-          动效演示 · 悬停可交互
+          {t("动效演示 · 悬停可交互")}
         </span>
         <span className="flex-1" />
         <span className="inline-flex h-6 items-center gap-1.5 rounded-full border border-jn-line bg-jn-surface px-2 text-[10px] text-jn-text-3">
@@ -65,7 +67,7 @@ export function ClassicHubDemoStage({
             <i className="h-1 w-3 rounded-full bg-jn-primary" />
             <i className="h-1 flex-1 rounded-full bg-jn-info" />
           </span>
-          {effectiveSettings.dock_enabled ? `停靠条 ${effectiveSettings.island_shrink_scale}%` : "贴边已关闭"}
+          {effectiveSettings.dock_enabled ? t("停靠条 {scale}%", { scale: effectiveSettings.island_shrink_scale }) : t("贴边已关闭")}
         </span>
       </div>
 
@@ -92,7 +94,7 @@ export function ClassicHubDemoStage({
               </m.div>
               <span className="inline-flex h-6 items-center gap-1 rounded-full border border-jn-line bg-jn-surface px-3 text-[11px] font-medium text-jn-text-2">
                 <Icon name="expand" size="xs" className="text-jn-text-3" />
-                悬停停靠条 150ms 优雅探出卡片
+                {t("悬停停靠条 150ms 优雅探出卡片")}
               </span>
             </m.div>
           ) : (
@@ -130,21 +132,21 @@ export function ClassicHubDemoStage({
                   </Presence>
                   <span className="flex-1" />
                   <span className="tnum font-mono text-[11px] opacity-65">
-                    {scene === "expand" ? `每 ${effectiveSettings.refresh_minutes}m 刷新` : "今日 1.86M"}
+                    {scene === "expand" ? t("每 {minutes}m 刷新", { minutes: effectiveSettings.refresh_minutes }) : t("今日 1.86M")}
                   </span>
                 </div>
 
                 <div className="flex flex-col gap-2">
-                  <QuotaProgressBar label="5h 额度" percent={38} barClass="bg-jn-primary" reduced={reduced} />
-                  <QuotaProgressBar label="7d 额度" percent={62} barClass="bg-jn-info" reduced={reduced} />
+                  <QuotaProgressBar label={t("5h 额度")} percent={38} barClass="bg-jn-primary" reduced={reduced} />
+                  <QuotaProgressBar label={t("7d 额度")} percent={62} barClass="bg-jn-info" reduced={reduced} />
                 </div>
 
                 <Collapse open={scene === "expand"}>
                   <div className="grid grid-cols-3 gap-1.5 border-t border-white/10 pt-2">
                     {[
-                      { k: "5h 余量", v: "62%" },
-                      { k: "7d 余量", v: "38%" },
-                      { k: "刷新间隔", v: `${effectiveSettings.refresh_minutes}m` },
+                      { k: t("5h 余量"), v: "62%" },
+                      { k: t("7d 余量"), v: "38%" },
+                      { k: t("刷新间隔"), v: `${effectiveSettings.refresh_minutes}m` },
                     ].map((item) => (
                       <span
                         key={item.k}
@@ -161,7 +163,7 @@ export function ClassicHubDemoStage({
               <Collapse open={scene !== "expand"}>
                 <span className="inline-flex h-6 items-center gap-1.5 rounded-full border border-jn-line bg-jn-surface px-3 text-[10.5px] text-jn-text-2">
                   <Icon name="expand" size="xs" className="text-jn-text-3" />
-                  进度条平滑充能 · 双击可展开完整账号详情
+                  {t("进度条平滑充能 · 双击可展开完整账号详情")}
                 </span>
               </Collapse>
             </m.div>

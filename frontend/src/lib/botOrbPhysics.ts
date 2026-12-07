@@ -45,12 +45,13 @@ export interface PullOutEvaluation {
  * - `14 ~ 36px`：橡皮筋 0.35× 阻尼拉丝跟随
  * - `>= 36px`：临界断离，弹出独立 Bot 圆球
  */
-export function evaluatePullOut(dx: number, dy: number): PullOutEvaluation {
+export function evaluatePullOut(dx: number, dy: number, snapPx = PULL_OUT_SNAP_PX): PullOutEvaluation {
+  const effectiveSnap = Math.max(PULL_OUT_START_PX + 4, snapPx)
   const dist = Math.hypot(dx, dy)
   if (dist < PULL_OUT_START_PX) {
     return { phase: "idle", dist, rubberX: 0, rubberY: 0, progress: 0 }
   }
-  if (dist >= PULL_OUT_SNAP_PX) {
+  if (dist >= effectiveSnap) {
     return {
       phase: "snapped",
       dist,
@@ -59,7 +60,7 @@ export function evaluatePullOut(dx: number, dy: number): PullOutEvaluation {
       progress: 1,
     }
   }
-  const progress = Math.min(1, Math.max(0, (dist - PULL_OUT_START_PX) / (PULL_OUT_SNAP_PX - PULL_OUT_START_PX)))
+  const progress = Math.min(1, Math.max(0, (dist - PULL_OUT_START_PX) / (effectiveSnap - PULL_OUT_START_PX)))
   return {
     phase: "stretching",
     dist,
@@ -75,10 +76,14 @@ export function isWithinApproachZone(orbCenter: Point2D, ownerCenter: Point2D | 
   return Math.hypot(orbCenter.x - ownerCenter.x, orbCenter.y - ownerCenter.y) < APPROACH_EXPAND_PX
 }
 
-/** 判断圆球中心是否进入主胶囊左槽的 60px 磁吸捕获区。 */
-export function isWithinRecallMagnet(orbCenter: Point2D, ownerCenter: Point2D | null | undefined): boolean {
+/** 判断圆球中心是否进入主胶囊左槽的磁吸捕获区（默认 60px，可在圆球工坊调节）。 */
+export function isWithinRecallMagnet(
+  orbCenter: Point2D,
+  ownerCenter: Point2D | null | undefined,
+  magnetPx = MAGNET_RECALL_PX,
+): boolean {
   if (!ownerCenter) return false
-  return Math.hypot(orbCenter.x - ownerCenter.x, orbCenter.y - ownerCenter.y) < MAGNET_RECALL_PX
+  return Math.hypot(orbCenter.x - ownerCenter.x, orbCenter.y - ownerCenter.y) < magnetPx
 }
 
 /** 将自由悬浮的圆球中心夹在显示器工作区内，并返回是否紧贴左右屏边（用于侧边探头）。 */

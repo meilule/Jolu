@@ -1,5 +1,6 @@
 import * as Menu from "@radix-ui/react-dropdown-menu"
 import { useState, type ReactNode } from "react"
+import { useI18n } from "@/i18n"
 import { cn } from "@/lib/utils"
 import { PENDING_SKILL_PROVIDERS, SKILL_PLATFORMS, inlineParts, markdownBlocks, splitFrontmatter } from "@/lib/skillsManager"
 import type { SkillItemDto, SkillPlatformDto } from "@/lib/skillsApi"
@@ -56,11 +57,14 @@ export function ProviderMark({ platform, size = 18 }: { platform: string; size?:
 /* ───────────── 供应商下拉 ───────────── */
 
 export function ProviderMenu({ value, platforms, onChange }: { value: string; platforms: SkillPlatformDto[]; onChange: (platform: string) => void }) {
+  const { t } = useI18n()
   const glide = useGlidePill()
   const [query, setQuery] = useState("")
   const total = platforms.reduce((sum, p) => sum + p.count, 0)
   const q = query.trim().toLowerCase()
   const show = (name: string) => !q || name.toLowerCase().includes(q)
+  const allLabel = t("全部供应商")
+  const customLabel = t("自定义")
   const row = (id: string, name: string, note: string, enabled: boolean, icon: ReactNode) => (
     <Menu.Item
       key={id}
@@ -80,11 +84,11 @@ export function ProviderMenu({ value, platforms, onChange }: { value: string; pl
   return (
     <Menu.Root modal={false} onOpenChange={(open) => !open && setQuery("")}>
       <Menu.Trigger
-        aria-label="选择供应商"
+        aria-label={t("选择供应商")}
         className="jn-interactive inline-flex h-9 w-[176px] shrink-0 items-center gap-2 rounded-full border border-jn-line bg-jn-surface px-3.5 text-xs font-medium text-jn-text shadow-jn-surface outline-none hover:bg-jn-well data-[state=open]:bg-jn-well"
       >
         <ProviderMark platform={value} />
-        <span className="min-w-0 flex-1 truncate text-left">{value === "all" ? "全部供应商" : providerName(value)}</span>
+        <span className="min-w-0 flex-1 truncate text-left">{value === "all" ? allLabel : providerName(value)}</span>
         <Icon name="expand" size="xs" className="jn-chevron text-jn-text-3" />
       </Menu.Trigger>
       <Menu.Portal>
@@ -95,25 +99,25 @@ export function ProviderMenu({ value, platforms, onChange }: { value: string; pl
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               onKeyDown={(event) => event.stopPropagation()}
-              placeholder="搜索供应商"
-              aria-label="搜索供应商"
+              placeholder={t("搜索供应商")}
+              aria-label={t("搜索供应商")}
               className="min-w-0 flex-1 bg-transparent text-xs text-jn-text outline-none placeholder:text-jn-text-3"
             />
           </label>
           <div ref={glide} className="relative flex min-h-0 flex-col gap-0.5 overflow-y-auto">
-            {show("全部供应商") && row("all", "全部供应商", `${total} 个安装项`, true, <Icon name="blocks" size="sm" className="text-jn-text-3" />)}
+            {show(allLabel) && row("all", allLabel, t("{count} 个安装项", { count: total }), true, <Icon name="blocks" size="sm" className="text-jn-text-3" />)}
             {SKILL_PLATFORMS.filter((id) => show(providerName(id))).map((id) => {
               const p = platforms.find((x) => x.id === id)
-              return row(id, providerName(id), p?.detected ? `${p.count} 个安装项` : "未检测到目录", true, <PlatformLogo platform={id} size={18} />)
+              return row(id, providerName(id), p?.detected ? t("{count} 个安装项", { count: p.count }) : t("未检测到目录"), true, <PlatformLogo platform={id} size={18} />)
             })}
-            {PENDING_SKILL_PROVIDERS.filter((p) => show(p.name)).map((p) => row(p.id, p.name, "待接入", false, <PlatformLogo platform={p.id as PlatformId} size={18} />))}
-            {show("自定义") && row("custom", "自定义", "只读扫描", true, (
+            {PENDING_SKILL_PROVIDERS.filter((p) => show(p.name)).map((p) => row(p.id, p.name, t("待接入"), false, <PlatformLogo platform={p.id as PlatformId} size={18} />))}
+            {show(customLabel) && row("custom", customLabel, t("只读扫描"), true, (
               <span className="grid size-5 place-items-center rounded-md bg-jn-primary-wash text-jn-primary-ink">
                 <Icon name="file" size="xs" />
               </span>
             ))}
           </div>
-          <span className="text-[11px] text-jn-text-3">安装项按供应商与实际目录区分；未核对目录规则的工具标「待接入」。</span>
+          <span className="text-[11px] text-jn-text-3">{t("安装项按供应商与实际目录区分；未核对目录规则的工具标「待接入」。")}</span>
         </Menu.Content>
       </Menu.Portal>
     </Menu.Root>
@@ -138,6 +142,7 @@ export function FieldSelect({ value, options, onChange, label, disabled, placeho
   disabled?: boolean
   placeholder?: string
 }) {
+  const { t } = useI18n()
   const glide = useGlidePill()
   const selected = options.find((o) => o.value === value)
   return (
@@ -147,7 +152,7 @@ export function FieldSelect({ value, options, onChange, label, disabled, placeho
         disabled={disabled}
         className="jn-interactive flex h-10 w-full min-w-0 items-center gap-2 rounded-[14px] border-[1.5px] border-transparent bg-jn-well px-3.5 text-left text-xs text-jn-text outline-none hover:bg-jn-track/60 focus-visible:border-jn-primary data-[state=open]:border-jn-primary data-[state=open]:bg-jn-surface disabled:cursor-not-allowed disabled:opacity-45"
       >
-        <span className={cn("min-w-0 flex-1 truncate", !selected && "text-jn-text-3")}>{selected?.label ?? placeholder ?? "请选择"}</span>
+        <span className={cn("min-w-0 flex-1 truncate", !selected && "text-jn-text-3")}>{selected?.label ?? placeholder ?? t("请选择")}</span>
         <Icon name="expand" size="xs" className="jn-chevron shrink-0 text-jn-text-3" />
       </Menu.Trigger>
       <Menu.Portal>
@@ -237,9 +242,10 @@ function Inline({ text }: { text: string }) {
 
 /** SKILL.md 预览：忽略 frontmatter，覆盖标题、段落、列表、代码块 */
 export function MarkdownPreview({ source, stripFront = true }: { source: string; stripFront?: boolean }) {
+  const { t } = useI18n()
   const body = stripFront ? splitFrontmatter(source).body : source
   const blocks = markdownBlocks(body)
-  if (!blocks.length) return <p className="text-xs text-jn-text-3">没有正文内容</p>
+  if (!blocks.length) return <p className="text-xs text-jn-text-3">{t("没有正文内容")}</p>
   let first = true
   return (
     <div className="flex flex-col gap-[18px] break-words">

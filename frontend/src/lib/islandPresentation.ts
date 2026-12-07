@@ -1,4 +1,5 @@
 import type { Connection } from "../types"
+import { intlLocale, t } from "../i18n/core.ts"
 
 /** 两个平台共用连接规则；只有网关 API 同时提供额度和钱包查询。 */
 export function connectionQueries(connection: Connection | null) {
@@ -52,12 +53,12 @@ export function islandConnectionStatus(
   localAuth: boolean,
   hasSavedSelection: boolean,
 ): { tone: "success" | "warn" | "danger"; label: string } {
-  if (status === "paused") return { tone: "warn", label: "已断开" }
-  if (status === "invalid") return { tone: "danger", label: "凭证无效" }
-  if (status === "offline") return { tone: "warn", label: "离线" }
-  if (status === "expired") return { tone: "warn", label: "凭证已过期" }
-  if (status === "connected" || localAuth) return { tone: "success", label: "已连接" }
-  return { tone: "warn", label: hasSavedSelection ? "所选连接不可用" : "未选择连接" }
+  if (status === "paused") return { tone: "warn", label: t("已断开") }
+  if (status === "invalid") return { tone: "danger", label: t("凭证无效") }
+  if (status === "offline") return { tone: "warn", label: t("离线") }
+  if (status === "expired") return { tone: "warn", label: t("凭证已过期") }
+  if (status === "connected" || localAuth) return { tone: "success", label: t("已连接") }
+  return { tone: "warn", label: hasSavedSelection ? t("所选连接不可用") : t("未选择连接") }
 }
 
 function validCost(value: number | null | undefined): value is number {
@@ -84,7 +85,7 @@ export function islandCost(
  */
 export function balanceSnapshotTime(fetchedAt: Date | null | undefined): string | null {
   if (!fetchedAt) return null
-  return `· ${fetchedAt.toLocaleTimeString("zh-CN", { hour12: false })} 获取`
+  return t("· {time} 获取", { time: fetchedAt.toLocaleTimeString(intlLocale(), { hour12: false }) })
 }
 
 /**
@@ -99,14 +100,18 @@ export function sourceBreakdownView(
   if (!breakdown || breakdown.rows.length === 0) return null
   const rows = breakdown.rows.slice(0, 5).map((row) => ({
     id: row.connection_id,
-    name: row.name?.trim() || "已删除的连接",
-    value: row.tokens === null ? `${row.requests} 次 · Token 未知` : `${formatTokens(row.tokens)} Token`,
+    name: row.name?.trim() || t("已删除的连接"),
+    value: row.tokens === null
+      ? t("{requests} 次 · Token 未知", { requests: row.requests })
+      : t("{tokens} Token", { tokens: formatTokens(row.tokens) }),
   }))
   const attributed = breakdown.total_requests - breakdown.unattributed_requests
   return {
     rows,
     more: Math.max(0, breakdown.rows.length - rows.length),
-    coverage: breakdown.unattributed_requests > 0 ? `${attributed}/${breakdown.total_requests} 条已归属` : null,
+    coverage: breakdown.unattributed_requests > 0
+      ? t("{attributed}/{total} 条已归属", { attributed, total: breakdown.total_requests })
+      : null,
   }
 }
 
@@ -187,10 +192,14 @@ export function todayTokenView(args: {
       ? { text: format(sum), note: null, state: "empty" }
       : { text: dash, note: null, state: "missing" }
   }
-  if (coverage.known === 0) return { text: dash, note: `${coverage.unknown} 条记录没有 Token`, state: "missing" }
+  if (coverage.known === 0) return { text: dash, note: t("{count} 条记录没有 Token", { count: coverage.unknown }), state: "missing" }
   const text = format(sum ?? 0)
   if (coverage.unknown > 0) {
-    return { text, note: `${coverage.known} / ${coverage.known + coverage.unknown} 条有 Token`, state: "partial" }
+    return {
+      text,
+      note: t("{known} / {total} 条有 Token", { known: coverage.known, total: coverage.known + coverage.unknown }),
+      state: "partial",
+    }
   }
   return { text, note: null, state: "known" }
 }

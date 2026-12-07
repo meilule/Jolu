@@ -17,11 +17,11 @@ fn parse(v:&Value,id:&str,session:&str,ts:i64)->Option<Record>{
     let tokens=v.get("tokens")?;if !tokens.is_object(){return None}
     let n=|key:&str|tokens.pointer(key).and_then(Value::as_i64).filter(|v|*v>=0);
     let input=n("/input");let visible=n("/output");let reasoning=n("/reasoning");
-    let output=visible.zip(reasoning).and_then(|(v,r)|v.checked_add(r));let read=n("/cache/read");let write=n("/cache/write");
+    let output=visible.and_then(|v|v.checked_add(reasoning.unwrap_or(0))).or(reasoning);let read=n("/cache/read");let write=n("/cache/write");
     if [input,visible,reasoning,read,write,n("/total")].iter().all(Option::is_none){return None}
     // 持久化 TokenUsage.output 是可见输出；上游 AI.Usage.outputTokens 才包含 reasoning。
-    // 来源显式 total 优先；否则缺失字段保持未知，不用零补齐。
-    let total=n("/total").or_else(||[input,visible,reasoning,read,write].into_iter().try_fold(0i64,|a,b|a.checked_add(b?)));
+    // 来源显式 total 优先；否则基于已知 input/output 累加可选字段，并保持缺失分项（如 reasoning）为 None。
+    let total=n("/total").or_else(||input.zip(output).and_then(|(i,o)|i.checked_add(o)?.checked_add(read.unwrap_or(0))?.checked_add(write.unwrap_or(0))));
     let provider=v.get("providerID").or_else(||v.pointer("/model/providerID")).and_then(Value::as_str).unwrap_or("unknown");
     let created = v.pointer("/time/created").and_then(Value::as_i64).unwrap_or(ts);
     let duration_ms = v.pointer("/time/completed").and_then(Value::as_i64)
@@ -200,7 +200,9 @@ pub fn read_session_states(db: &Connection, layout: OpenCodeLayout, since_ms: i6
     use super::*;
     #[test] fn missing_reasoning_is_not_a_known_zero(){
         let r=parse(&serde_json::json!({"role":"assistant","tokens":{"output":30,"total":30}}),"m","s",1).unwrap();
-        assert_eq!(r.request.output_tokens,None);assert_eq!(r.request.total_tokens,Some(30));assert_eq!(r.reasoning,None);
+        assert_eq!(r.request.output_tokens,Some(30));assert_eq!(r.request.total_tokens,Some(30));assert_eq!(r.reasoning,None);
+        let no_total=parse(&serde_json::json!({"role":"assistant","tokens":{"input":100,"output":30}}),"m2","s",2).unwrap();
+        assert_eq!(no_total.request.output_tokens,Some(30));assert_eq!(no_total.request.total_tokens,Some(130));assert_eq!(no_total.reasoning,None);
     }
     #[test] fn coexistence_preserves_v1_and_prefers_v2_duplicates(){
         let db=Connection::open_in_memory().unwrap();

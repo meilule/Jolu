@@ -18,16 +18,18 @@ import { useEffect, useState } from "react"
 import { getCurrentWindow } from "@tauri-apps/api/window"
 import { cn } from "@/lib/utils"
 import { isTauri } from "@/lib/api"
+import { i18nKey, useI18n } from "@/i18n"
 import { Icon, type IconName } from "@/icons"
 import { TactileButton } from "@/motion"
 
 const ACTIONS: { action: "minimize" | "maximize" | "close"; label: string; icon: IconName }[] = [
-  { action: "minimize", label: "最小化", icon: "minimize" },
-  { action: "maximize", label: "最大化", icon: "maximize" },
-  { action: "close", label: "关闭主面板", icon: "close" },
+  { action: "minimize", label: i18nKey("最小化"), icon: "minimize" },
+  { action: "maximize", label: i18nKey("最大化"), icon: "maximize" },
+  { action: "close", label: i18nKey("关闭主面板"), icon: "close" },
 ]
 
 export function WindowControls({ className }: { className?: string }) {
+  const { t } = useI18n()
   const [maximized, setMaximized] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -51,7 +53,7 @@ export function WindowControls({ className }: { className?: string }) {
         setMaximized(await win.isMaximized())
       } else await win.close()
     } catch {
-      setError("窗口操作失败，请重试")
+      setError(t("窗口操作失败，请重试"))
     }
   }
 
@@ -62,28 +64,31 @@ export function WindowControls({ className }: { className?: string }) {
           {error}
         </span>
       )}
-      {ACTIONS.map(({ action, label, icon }) => (
-        <TactileButton
-          key={action}
-          variant="icon"
-          type="button"
-          aria-label={action === "maximize" && maximized ? "还原" : label}
-          title={isTauri ? (action === "maximize" && maximized ? "还原" : label) : `${label}（仅桌面端可用）`}
-          disabled={!isTauri}
-          onClick={() => void act(action)}
-          className={cn(
-            "jn-interactive flex size-8 items-center justify-center rounded-[10px] text-jn-text-2 disabled:pointer-events-none disabled:opacity-45",
-            // 关闭键悬停变红：三枚按钮里只有它是「消失」，需要区分出来
-            action === "close" ? "hover:bg-jn-danger-soft hover:text-jn-danger" : "hover:bg-jn-well",
-          )}
-        >
-          {/* 最大化后图标换成「还原」语义：与 aria-label 保持一致 */}
-          <Icon
-            name={action === "maximize" && maximized ? "restore" : icon}
-            size={action === "maximize" ? "sm" : "md"}
-          />
-        </TactileButton>
-      ))}
+      {ACTIONS.map(({ action, label, icon }) => {
+        const baseLabel = action === "maximize" && maximized ? t("还原") : t(label)
+        return (
+          <TactileButton
+            key={action}
+            variant="icon"
+            type="button"
+            aria-label={baseLabel}
+            title={isTauri ? baseLabel : t("{label}（仅桌面端可用）", { label: baseLabel })}
+            disabled={!isTauri}
+            onClick={() => void act(action)}
+            className={cn(
+              "jn-interactive flex size-8 items-center justify-center rounded-[10px] text-jn-text-2 disabled:pointer-events-none disabled:opacity-45",
+              // 关闭键悬停变红：三枚按钮里只有它是「消失」，需要区分出来
+              action === "close" ? "hover:bg-jn-danger-soft hover:text-jn-danger" : "hover:bg-jn-well",
+            )}
+          >
+            {/* 最大化后图标换成「还原」语义：与 aria-label 保持一致 */}
+            <Icon
+              name={action === "maximize" && maximized ? "restore" : icon}
+              size={action === "maximize" ? "sm" : "md"}
+            />
+          </TactileButton>
+        )
+      })}
     </div>
   )
 }

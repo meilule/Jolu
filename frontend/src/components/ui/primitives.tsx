@@ -1,6 +1,7 @@
 import * as React from "react"
 import { Check } from "lucide-react"
 import { cn } from "@/lib/utils"
+import { useI18n } from "@/i18n"
 import { useSlidingIndicator } from "@/hooks/useSlidingIndicator"
 
 /* ---------------------------------------------------------------------------
@@ -44,7 +45,8 @@ export function Chip({
 
 /** 接入类型徽标（§3）：官方订阅绿 Auth、API Key 蓝 API */
 export function ConnectionKindChip({ kind, local = false }: { kind: "auth" | "api"; local?: boolean }) {
-  if (local) return <Chip tone="neutral">本机</Chip>
+  const { t } = useI18n()
+  if (local) return <Chip tone="neutral">{t("本机")}</Chip>
   if (kind === "auth") return <Chip tone="success" mono>Auth</Chip>
   return <Chip tone="accent" mono>API</Chip>
 }

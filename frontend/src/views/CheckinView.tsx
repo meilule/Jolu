@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { intlLocale as currentIntlLocale, translateDynamic, useI18n } from "@/i18n"
 import { EVENTS } from "@/lib/events"
 import { api, invoke, isTauri, listenEvent } from "@/lib/api"
 import { checkinApi, type CheckinRecordDto, type CheckinUpdate } from "@/lib/checkinApi"
@@ -44,7 +45,7 @@ function compactNumber(n: number): string {
   if (n >= 1_000_000_000) return `${+(n / 1_000_000_000).toFixed(1)}B`
   if (n >= 1_000_000) return `${+(n / 1_000_000).toFixed(0)}M`
   if (n >= 10_000) return `${+(n / 1_000).toFixed(1)}K`
-  return n.toLocaleString("zh-CN", { maximumFractionDigits: 2 })
+  return n.toLocaleString(currentIntlLocale(), { maximumFractionDigits: 2 })
 }
 
 function failedUpdate(account: CheckinAccount, message: string, state: "failed" | "unknown" = "failed"): CheckinUpdate {
@@ -62,6 +63,7 @@ function failedUpdate(account: CheckinAccount, message: string, state: "failed" 
  * 融合 I-Fusion · 一键签到：4×2 竖版光泽礼券、双圈圆章落印、自动签到双档巡检与可折叠日志舱。
  */
 export function CheckinView({ active = true, visible = true }: { active?: boolean; visible?: boolean }) {
+  const { t, intlLocale, isEn } = useI18n()
   const [connecting, setConnecting] = useState<ProviderId | null>(null)
   const connectingRef = useRef<ProviderId | null>(null)
   const [choosingProvider, setChoosingProvider] = useState(false)
@@ -141,7 +143,7 @@ export function CheckinView({ active = true, visible = true }: { active?: boolea
           const account = targets[cursor++]
           let update: CheckinUpdate
           try { update = await checkinSource.status(account.id) }
-          catch { update = failedUpdate(account, "签到状态读取失败，请重新查询") }
+          catch { update = failedUpdate(account, t("签到状态读取失败，请重新查询")) }
           if (notify && alive.current && activeRef.current && update.account_key !== null) {
             try { await api.connectionQuota(account.id, true) } catch { /* 额度区独立展示查询失败 */ }
           }
@@ -153,14 +155,16 @@ export function CheckinView({ active = true, visible = true }: { active?: boolea
       }))
       if (notify && alive.current) {
         const summary = checkinSummary(rows)
-        const detail = `${summary.ready} 个待盖章 · ${summary.claimed} 个已盖章${summary.errors ? ` · ${summary.errors} 个需处理` : ""}`
-        if (summary.errors) toast.warn("签到状态已刷新", detail)
-        else toast.success("签到状态已刷新", detail)
+        const detail = summary.errors
+          ? t("{ready} 个待盖章 · {claimed} 个已盖章 · {errors} 个需处理", { ready: summary.ready, claimed: summary.claimed, errors: summary.errors })
+          : t("{ready} 个待盖章 · {claimed} 个已盖章", { ready: summary.ready, claimed: summary.claimed })
+        if (summary.errors) toast.warn(t("签到状态已刷新"), detail)
+        else toast.success(t("签到状态已刷新"), detail)
       }
     } catch {
       if (alive.current) {
-        setError("签到账号或记录读取失败，请重新读取。")
-        if (notify) toast.danger("签到状态刷新失败", "签到账号或记录读取失败，请重新读取。")
+        setError(t("签到账号或记录读取失败，请重新读取。"))
+        if (notify) toast.danger(t("签到状态刷新失败"), t("签到账号或记录读取失败，请重新读取。"))
       }
     } finally {
       operating.current = false
@@ -169,7 +173,7 @@ export function CheckinView({ active = true, visible = true }: { active?: boolea
         if (pendingRefresh.current) void refreshRef.current()
       }
     }
-  }, [toast])
+  }, [toast, t])
   refreshRef.current = refresh
 
   useEffect(() => {
@@ -212,7 +216,7 @@ export function CheckinView({ active = true, visible = true }: { active?: boolea
       const result = await checkinSource.status(account.id)
       if (alive.current) setAccounts((rows) => applyCheckinUpdate(rows, result))
     } catch {
-      if (alive.current) setAccounts((rows) => applyCheckinUpdate(rows, failedUpdate(account, "签到状态读取失败，请重新查询")))
+      if (alive.current) setAccounts((rows) => applyCheckinUpdate(rows, failedUpdate(account, t("签到状态读取失败，请重新查询"))))
     } finally {
       operating.current = false
       if (alive.current) { setActivity(null); if (pendingRefresh.current) void refresh() }
@@ -233,10 +237,10 @@ export function CheckinView({ active = true, visible = true }: { active?: boolea
       for (const account of targets) {
         if (!alive.current) break
         if (!checkinTargets(rows).some((a) => a.id === account.id)) { finished++; continue }
-        setActivity({ kind: "claim", done: finished, total: targets.length, name: hidden ? "账号" : account.name })
+        setActivity({ kind: "claim", done: finished, total: targets.length, name: hidden ? t("账号") : account.name })
         let update: CheckinUpdate
         try { update = await checkinSource.claim(account.id, account.account_key!) }
-        catch { update = failedUpdate(account, "领取结果尚未确认，请先刷新状态核实", "unknown") }
+        catch { update = failedUpdate(account, t("领取结果尚未确认，请先刷新状态核实"), "unknown") }
         rows = applyCheckinUpdate(rows, update)
         if (update.outcome.state === "claimed") {
           claimed++
@@ -251,11 +255,13 @@ export function CheckinView({ active = true, visible = true }: { active?: boolea
         }
       }
       if (alive.current) {
-        const title = failures ? `本次盖章完成：${claimed} 个已盖章，${failures} 个需处理` : `本次盖章完成：${claimed} 个已盖章`
-        if (failures) toast.warn(title, "请查看对应礼券卡状态；未自动重试领取。")
+        const title = failures
+          ? t("本次盖章完成：{claimed} 个已盖章，{failures} 个需处理", { claimed, failures })
+          : t("本次盖章完成：{claimed} 个已盖章", { claimed })
+        if (failures) toast.warn(title, t("请查看对应礼券卡状态；未自动重试领取。"))
         else toast.success(title)
         try { setRecords((await checkinSource.overview()).records) }
-        catch { setError("签到操作已结束，但最新记录读取失败，请刷新状态。") }
+        catch { setError(t("签到操作已结束，但最新记录读取失败，请刷新状态。")) }
       }
     } finally {
       operating.current = false
@@ -271,10 +277,10 @@ export function CheckinView({ active = true, visible = true }: { active?: boolea
     try {
       const saved = await checkinSource.setAutoEnabled(next)
       setAutoEnabled(saved)
-      toast.success(saved ? "已开启自动签到" : "已关闭自动签到", saved ? "应用启动时自动补签，并在每日 00:05 / 10:05 自动巡检盖章" : undefined)
+      toast.success(saved ? t("已开启自动签到") : t("已关闭自动签到"), saved ? t("应用启动时自动补签，并在每日 00:05 / 10:05 自动巡检盖章") : undefined)
     } catch (err) {
       setAutoEnabled(prev)
-      toast.danger("保存自动签到设置失败", String(err))
+      toast.danger(t("保存自动签到设置失败"), String(err))
     } finally {
       setAutoSaving(false)
     }
@@ -285,10 +291,10 @@ export function CheckinView({ active = true, visible = true }: { active?: boolea
     setAccounts((rows) => rows.map((r) => (r.id === account.id ? { ...r, auto_checkin: next } : r)))
     try {
       await checkinSource.setAccountAuto(account.id, next)
-      toast.success(next ? "已为此账号启用自动签" : "已暂停此账号的自动签")
+      toast.success(next ? t("已为此账号启用自动签") : t("已暂停此账号的自动签"))
     } catch (err) {
       setAccounts((rows) => rows.map((r) => (r.id === account.id ? { ...r, auto_checkin: !next } : r)))
-      toast.danger("更新失败", String(err))
+      toast.danger(t("更新失败"), String(err))
     }
   }
 
@@ -318,7 +324,7 @@ export function CheckinView({ active = true, visible = true }: { active?: boolea
       setAccounts((rows) => rows.filter((row) => row.id !== account.id))
       removingAccountRef.current = null
       setRemovingAccount(null)
-      toast.success("账号已删除", "已移除 Jolu 中的连接，签到记录保留。")
+      toast.success(t("账号已删除"), t("已移除 Jolu 中的连接，签到记录保留。"))
       pendingRefresh.current = true
     } catch (reason) {
       if (alive.current) setRemoveError(String(reason))
@@ -339,7 +345,7 @@ export function CheckinView({ active = true, visible = true }: { active?: boolea
   }
 
   const removeSelected = async (ids: string[]): Promise<BatchAccountDeleteResult> => {
-    if (operating.current) return { deletedIds: [], failed: ids.map((id) => ({ id, message: "当前操作尚未结束，请稍后重试" })) }
+    if (operating.current) return { deletedIds: [], failed: ids.map((id) => ({ id, message: t("当前操作尚未结束，请稍后重试") })) }
     const confirmed = new Set(batchTargetsRef.current?.map((target) => target.id))
     const accepted = ids.filter((id) => confirmed.has(id))
     operating.current = true
@@ -350,8 +356,8 @@ export function CheckinView({ active = true, visible = true }: { active?: boolea
         const deleted = new Set(result.deletedIds)
         setAccounts((rows) => rows.filter((row) => !deleted.has(row.id)))
         selection.discard(result.deletedIds)
-        if (result.failed.length) toast.warn(`已删除 ${result.deletedIds.length} 个账号，${result.failed.length} 个未删除`, "失败账号已保留，可在确认窗口重试。")
-        else toast.success(`已删除 ${result.deletedIds.length} 个账号`, "签到记录保留，原工具登录不受影响。")
+        if (result.failed.length) toast.warn(t("已删除 {deleted} 个账号，{failed} 个未删除", { deleted: result.deletedIds.length, failed: result.failed.length }), t("失败账号已保留，可在确认窗口重试。"))
+        else toast.success(t("已删除 {deleted} 个账号", { deleted: result.deletedIds.length }), t("签到记录保留，原工具登录不受影响。"))
         pendingRefresh.current = true
       }
       return result
@@ -415,8 +421,8 @@ export function CheckinView({ active = true, visible = true }: { active?: boolea
     const todayClaims = records.filter((r) => r.created_ms >= todayMidnightMs && r.outcome.state === "claimed" && r.outcome.reward !== null && r.platform !== "zcode")
     if (todayClaims.length === 0) return null
     const total = todayClaims.reduce((sum, r) => sum + (r.outcome.reward ?? 0), 0)
-    return total > 0 ? `已入账 +${compactNumber(total)}` : null
-  }, [records, todayMidnightMs])
+    return total > 0 ? t("已入账 +{amount}", { amount: compactNumber(total) }) : null
+  }, [records, todayMidnightMs, t])
 
   const filteredRecords = useMemo(() => {
     return records.filter((r) => {
@@ -427,13 +433,16 @@ export function CheckinView({ active = true, visible = true }: { active?: boolea
     })
   }, [records, logFilter, todayMidnightMs])
 
+  const tzRaw = isEn ? localZone() : zoneName(localZone())
+  const tzLabel = tzRaw === /* i18n-ignore */ "本地" ? t("本地") : tzRaw
+
   return (
-    <section aria-label="每日签到" className="@container flex min-w-0 flex-col gap-3.5">
+    <section aria-label={t("每日签到")} className="@container flex min-w-0 flex-col gap-3.5">
       {/* 页头操作槽（融合 I-Fusion：仅本页可见时挂入页头 Portal，防止保活隐藏态串到其他页面） */}
       <PageActions active={visible}>
         <IconButton
           icon="refresh"
-          label="刷新签到状态"
+          label={t("刷新签到状态")}
           kind="surface"
           size="sm"
           disabled={busy}
@@ -441,7 +450,7 @@ export function CheckinView({ active = true, visible = true }: { active?: boolea
         />
         <IconButton
           icon={hidden ? "eyeOff" : "eye"}
-          label={hidden ? "显示账号" : "隐藏账号"}
+          label={hidden ? t("显示账号") : t("隐藏账号")}
           kind="surface"
           size="sm"
           onClick={privacy}
@@ -455,7 +464,7 @@ export function CheckinView({ active = true, visible = true }: { active?: boolea
           />
         )}
         <Button kind="soft" size="sm" icon="add" disabled={busy} onClick={() => { choosingProviderRef.current = true; setChoosingProvider(true) }}>
-          添加账号
+          {t("添加账号")}
         </Button>
       </PageActions>
 
@@ -473,7 +482,7 @@ export function CheckinView({ active = true, visible = true }: { active?: boolea
                 return {
                   id: account.id,
                   label: checkinAccountLabel(account, hidden),
-                  provider: entry ? `${entry.name} ${entry.region}` : "版本未识别",
+                  provider: entry ? `${t(entry.name)} ${t(entry.region)}` : t("版本未识别"),
                   current: account.id.startsWith("monitor:native:"),
                 }
               })
@@ -496,22 +505,23 @@ export function CheckinView({ active = true, visible = true }: { active?: boolea
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-[14.5px] font-bold text-jn-text">
                   {activity?.kind === "refresh"
-                    ? "正在查询签到状态…"
+                    ? t("正在查询签到状态…")
                     : error
-                      ? "状态可能已过期，请刷新核实"
+                      ? t("状态可能已过期，请刷新核实")
                       : !loaded
-                        ? "读取签到状态…"
+                        ? t("读取签到状态…")
                         : claimableReadyCount > 0
-                          ? `今日 ${summary.claimed}/${actionableTotal} 已盖章 · ${claimableReadyCount} 个待签`
+                          ? t("今日 {claimed}/{total} 已盖章 · {ready} 个待签", { claimed: summary.claimed, total: actionableTotal, ready: claimableReadyCount })
                           : actionableTotal > 0
-                            ? `今日 ${summary.claimed}/${actionableTotal} 已全部盖章`
-                            : "尚未连接可签到账号"}
+                            ? t("今日 {claimed}/{total} 已全部盖章", { claimed: summary.claimed, total: actionableTotal })
+                            : t("尚未连接可签到账号")}
                 </span>
                 {todayClaimedRewardText && <StatusPill tone="success">{todayClaimedRewardText}</StatusPill>}
               </div>
               <span className="truncate text-[11px] text-jn-text-3">
-                {summary.errors > 0 ? `${summary.errors} 个登录异常阻断 · ` : ""}
-                今天 00:00 / 10:00 分档开启 · {zoneName(localZone())}时区
+                {summary.errors > 0
+                  ? t("{errors} 个登录异常阻断 · 今天 00:00 / 10:00 分档开启 · {zone}时区", { errors: summary.errors, zone: tzLabel })
+                  : t("今天 00:00 / 10:00 分档开启 · {zone}时区", { zone: tzLabel })}
               </span>
             </div>
           </div>
@@ -524,15 +534,15 @@ export function CheckinView({ active = true, visible = true }: { active?: boolea
             )}
           >
             <Icon name="spark" size="xs" className={autoEnabled ? "text-jn-primary" : "text-jn-text-3"} />
-            <span className="text-[12px] font-bold text-jn-text">自动签到</span>
+            <span className="text-[12px] font-bold text-jn-text">{t("自动签到")}</span>
             <Switch
               size="sm"
               checked={autoEnabled}
               disabled={autoSaving || busy}
-              label="自动签到总开关"
+              label={t("自动签到总开关")}
               onChange={(next) => void toggleGlobalAuto(next)}
             />
-            <span className="hidden text-[11px] text-jn-text-2 @[1080px]:inline">启动补签 + 00:05 / 10:05</span>
+            <span className="hidden text-[11px] text-jn-text-2 @[1080px]:inline">{t("启动补签 + 00:05 / 10:05")}</span>
           </div>
 
           <span className="min-w-0 flex-1" />
@@ -542,10 +552,10 @@ export function CheckinView({ active = true, visible = true }: { active?: boolea
             value={selection.active ? "all" : statusFilter}
             onChange={(next) => { if (!selection.active) setStatusFilter(next) }}
             items={[
-              { key: "all" as const, label: `全部 ${couponItems.length}` },
-              { key: "ready" as const, label: `待签 ${readyCount}` },
-              { key: "claimed" as const, label: `已盖章 ${claimedCount}` },
-              { key: "auto" as const, label: `自动签 ${autoFilterCount}` },
+              { key: "all" as const, label: t("全部 {count}", { count: couponItems.length }) },
+              { key: "ready" as const, label: t("待签 {count}", { count: readyCount }) },
+              { key: "claimed" as const, label: t("已盖章 {count}", { count: claimedCount }) },
+              { key: "auto" as const, label: t("自动签 {count}", { count: autoFilterCount }) },
             ]}
           />
 
@@ -557,13 +567,13 @@ export function CheckinView({ active = true, visible = true }: { active?: boolea
             loading={activity?.kind === "claim"}
             onClick={() => void runClaim()}
           >
-            {claimableReadyCount > 0 ? `一键盖章 (${claimableReadyCount})` : "一键盖章"}
+            {claimableReadyCount > 0 ? t("一键盖章 ({count})", { count: claimableReadyCount }) : t("一键盖章")}
           </Button>
         </div>
       </Card>
 
       {error && (
-        <Banner tone="warning" action={<Button size="sm" kind="danger" disabled={busy} onClick={() => void refresh()}>重新读取</Button>}>
+        <Banner tone="warning" action={<Button size="sm" kind="danger" disabled={busy} onClick={() => void refresh()}>{t("重新读取")}</Button>}>
           {error}
         </Banner>
       )}
@@ -573,8 +583,8 @@ export function CheckinView({ active = true, visible = true }: { active?: boolea
       ) : (
         <>
           {unresolved.length > 0 && (
-            <Banner tone="warning" action={selection.active ? undefined : <Button size="sm" kind="ghost" disabled={busy} onClick={() => openConnection("claude")}>连接账号</Button>}>
-              {unresolved.length} 个账号的版本无法核实，请重新授权对应版本。
+            <Banner tone="warning" action={selection.active ? undefined : <Button size="sm" kind="ghost" disabled={busy} onClick={() => openConnection("claude")}>{t("连接账号")}</Button>}>
+              {t("{count} 个账号的版本无法核实，请重新授权对应版本。", { count: unresolved.length })}
             </Banner>
           )}
 
@@ -583,9 +593,9 @@ export function CheckinView({ active = true, visible = true }: { active?: boolea
             <Card>
               <EmptyState
                 icon="check"
-                title="当前筛选下没有礼券卡"
-                reason="切换上方筛选分类，或点击「全部」查看全部已连接账号。"
-                action={<Button kind="soft" size="sm" onClick={() => setStatusFilter("all")}>查看全部</Button>}
+                title={t("当前筛选下没有礼券卡")}
+                reason={t("切换上方筛选分类，或点击「全部」查看全部已连接账号。")}
+                action={<Button kind="soft" size="sm" onClick={() => setStatusFilter("all")}>{t("查看全部")}</Button>}
               />
             </Card>
           ) : (
@@ -626,13 +636,13 @@ export function CheckinView({ active = true, visible = true }: { active?: boolea
                   <span className="grid size-[46px] place-items-center rounded-[15px] border border-jn-primary-soft bg-jn-surface text-jn-primary shadow-[0_4px_12px_rgba(22,168,98,0.14)]">
                     <Icon name="add" size="md" />
                   </span>
-                  <span className="text-[14px] font-bold text-jn-text">添加签到账号</span>
+                  <span className="text-[14px] font-bold text-jn-text">{t("添加签到账号")}</span>
                   <span className="max-w-[186px] whitespace-normal text-[11px] leading-relaxed text-jn-text-3">
-                    支持连接同一平台的多个独立账号，分别追踪每日积分、Credits 与礼包。
+                    {t("支持连接同一平台的多个独立账号，分别追踪每日积分、Credits 与礼包。")}
                   </span>
                   <span className="jn-coupon-btn-mint mt-1 inline-flex h-7 items-center gap-1 rounded-full px-3 text-[11px] font-semibold">
                     <Icon name="add" size="xs" />
-                    选择供应商连接
+                    {t("选择供应商连接")}
                   </span>
                 </button>
               )}
@@ -643,17 +653,17 @@ export function CheckinView({ active = true, visible = true }: { active?: boolea
           <Card className="gap-2.5 p-4">
             <div className="flex flex-wrap items-center gap-2">
               <Icon name="listChecks" size="sm" className="shrink-0 text-jn-primary" />
-              <span className="text-[13.5px] font-bold text-jn-text">签到与自动巡检日志</span>
+              <span className="text-[13.5px] font-bold text-jn-text">{t("签到与自动巡检日志")}</span>
               <Count>{filteredRecords.length}</Count>
               <Tabs
                 style="segment"
                 value={logFilter}
                 onChange={setLogFilter}
                 items={[
-                  { key: "all" as const, label: "全部" },
-                  { key: "today" as const, label: "今日入账" },
-                  { key: "errors" as const, label: "异常阻断" },
-                  { key: "history" as const, label: "历史记录" },
+                  { key: "all" as const, label: t("全部") },
+                  { key: "today" as const, label: t("今日入账") },
+                  { key: "errors" as const, label: t("异常阻断") },
+                  { key: "history" as const, label: t("历史记录") },
                 ]}
               />
               <span className="min-w-0 flex-1" />
@@ -662,7 +672,7 @@ export function CheckinView({ active = true, visible = true }: { active?: boolea
                 onClick={() => setLogOpen((v) => !v)}
                 className="jn-interactive inline-flex h-7 items-center gap-1 rounded-full bg-jn-well px-3 text-[11.5px] font-medium text-jn-text-2 hover:text-jn-text"
               >
-                {logOpen ? "收起日志" : "展开日志"}
+                {logOpen ? t("收起日志") : t("展开日志")}
                 <Icon name={logOpen ? "collapse" : "expand"} size="xs" />
               </button>
             </div>
@@ -670,7 +680,7 @@ export function CheckinView({ active = true, visible = true }: { active?: boolea
             <Collapse open={logOpen}>
               {filteredRecords.length === 0 ? (
                 <p className="py-5 text-center text-xs text-jn-text-3">
-                  {records.length === 0 ? "在任一礼券卡上点「立即签到盖章」或等待自动巡检后，记录会显示在这里。" : "当前筛选下没有签到记录。"}
+                  {records.length === 0 ? t("在任一礼券卡上点「立即签到盖章」或等待自动巡检后，记录会显示在这里。") : t("当前筛选下没有签到记录。")}
                 </p>
               ) : (
                 <ol className="flex max-h-60 flex-col gap-1.5 overflow-y-auto pt-1 pr-0.5">
@@ -682,16 +692,16 @@ export function CheckinView({ active = true, visible = true }: { active?: boolea
                     const isAuto = record.source === "auto"
                     const pillTone: StatusTone = claimed ? "success" : isZcode ? "info" : unauthorized ? "warning" : "neutral"
                     const pillText = claimed
-                      ? (isAuto ? "自动盖章" : "手动盖章")
+                      ? (isAuto ? t("自动盖章") : t("手动盖章"))
                       : isZcode
-                        ? "礼包提醒"
+                        ? t("礼包提醒")
                         : unauthorized
-                          ? "异常阻断"
-                          : STATE_LABELS[record.outcome.state]
+                          ? t("异常阻断")
+                          : t(STATE_LABELS[record.outcome.state])
                     const isToday = record.created_ms >= todayMidnightMs
                     const timeStr = isToday
-                      ? `今天 ${new Date(record.created_ms).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}`
-                      : new Date(record.created_ms).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })
+                      ? t("今天 {time}", { time: new Date(record.created_ms).toLocaleTimeString(intlLocale, { hour: "2-digit", minute: "2-digit" }) })
+                      : new Date(record.created_ms).toLocaleString(intlLocale, { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })
                     return (
                       <li
                         key={record.id}
@@ -700,18 +710,18 @@ export function CheckinView({ active = true, visible = true }: { active?: boolea
                           unauthorized ? "bg-jn-warning-soft/55" : claimed ? "bg-jn-primary-wash/55" : "bg-jn-well",
                         )}
                       >
-                        <time dateTime={new Date(record.created_ms).toISOString()} className="w-[84px] shrink-0 font-mono text-[11px] text-jn-text-3">
+                        <time dateTime={new Date(record.created_ms).toISOString()} className="min-w-[84px] shrink-0 font-mono text-[11px] text-jn-text-3">
                           {timeStr}
                         </time>
                         <StatusPill tone={pillTone}>{pillText}</StatusPill>
                         <span className="font-semibold text-jn-text">
-                          {entry ? `${entry.name} ${entry.region}` : record.platform}
+                          {entry ? `${t(entry.name)} ${t(entry.region)}` : record.platform}
                         </span>
                         <span className="font-mono text-[11px] text-jn-text-3">
-                          {hidden ? "账号已隐藏" : record.name}
+                          {hidden ? t("账号已隐藏") : record.name}
                         </span>
-                        <span className="min-w-[160px] flex-1 truncate text-[11.5px] text-jn-text-2" title={record.outcome.message}>
-                          {record.outcome.message}
+                        <span className="min-w-[160px] flex-1 truncate text-[11.5px] text-jn-text-2" title={translateDynamic(record.outcome.message)}>
+                          {translateDynamic(record.outcome.message)}
                         </span>
                         {record.outcome.reward !== null ? (
                           <span className="tnum shrink-0 font-mono text-[11.5px] font-bold text-jn-primary-ink">
@@ -723,7 +733,7 @@ export function CheckinView({ active = true, visible = true }: { active?: boolea
                             onClick={() => openConnection(connectionProviderId({ platformId: record.platform, edition: record.edition }))}
                             className="shrink-0 font-semibold text-jn-warning hover:underline"
                           >
-                            重新登录 →
+                            {t("重新登录 →")}
                           </button>
                         ) : null}
                       </li>
@@ -747,8 +757,14 @@ export function CheckinView({ active = true, visible = true }: { active?: boolea
           active={active}
           showHistory={detailsAccount.entry.manual}
           accountLabel={checkinAccountLabel(detailsAccount.account, hidden)}
-          providerLabel={`${detailsAccount.entry.name} ${detailsAccount.entry.region}`}
-          statusMessage={detailsAccount.account.connection_status === "paused" ? "已暂停查询，配置与历史保留。" : detailsAccount.account.checked_at === null ? "还没有查询过签到状态" : currentOutcome(detailsAccount.account).message}
+          providerLabel={`${t(detailsAccount.entry.name)} ${t(detailsAccount.entry.region)}`}
+          statusMessage={
+            detailsAccount.account.connection_status === "paused"
+              ? t("已暂停查询，配置与历史保留。")
+              : detailsAccount.account.checked_at === null
+                ? t("还没有查询过签到状态")
+                : translateDynamic(currentOutcome(detailsAccount.account).message)
+          }
           removeDisabled={busy}
           onRemove={() => {
             const target = detailsAccount.account
@@ -830,6 +846,7 @@ function CheckinCouponCard({
   onRemove: (account: CheckinAccount) => void
   onOpenZcodeClient: () => void
 }) {
+  const { t, intlLocale, isEn } = useI18n()
   const { entry, account, pausedCount } = item
   const isZcode = entry.platform === "zcode"
   const outcome = account ? currentOutcome(account) : null
@@ -837,9 +854,9 @@ function CheckinCouponCard({
   const claimed = outcome?.state === "claimed"
   const unauthorized = outcome?.state === "unauthorized"
   const accountPaused = account?.connection_status === "paused"
-  const label = account ? checkinAccountLabel(account, hidden) : (pausedCount ? `${pausedCount} 个账号已暂停` : "尚未连接账号")
+  const label = account ? checkinAccountLabel(account, hidden) : (pausedCount ? t("{count} 个账号已暂停", { count: pausedCount }) : t("尚未连接账号"))
   const accountAuto = account ? (account.auto_checkin ?? true) : false
-  const autoSlot = entry.platform === "qoder" ? "10:05 档" : "00:05 档"
+  const autoSlot = entry.platform === "qoder" ? t("10:05 档") : t("00:05 档")
 
   const weekStat = account ? checkinPeriodDisplay(account.statistics, "week", outcome?.official_statistics) : null
   const monthStat = account ? checkinPeriodDisplay(account.statistics, "month", outcome?.official_statistics) : null
@@ -859,12 +876,16 @@ function CheckinCouponCard({
             : "claimed"
 
   const checkedTimeText = account?.checked_at
-    ? new Date(account.checked_at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })
-    : "今日"
+    ? new Date(account.checked_at).toLocaleTimeString(intlLocale, { hour: "2-digit", minute: "2-digit" })
+    : t("今日")
+
+  const entryTitle = `${t(entry.name)} ${t(entry.region)}`
+  const weekDaysText = isEn ? (weekStat?.days ?? "—") : (weekStat?.days?.replace(/\s+/g, "") ?? "—")
+  const monthDaysText = isEn ? (monthStat?.days ?? "—") : (monthStat?.days?.replace(/\s+/g, "") ?? "—")
 
   return (
     <article
-      aria-label={`${entry.name} ${entry.region}`}
+      aria-label={entryTitle}
       data-checkin-edition={entry.id}
       data-checkin-account={account?.id}
       data-coupon-tone={couponTone}
@@ -898,7 +919,7 @@ function CheckinCouponCard({
         <div className="flex items-start gap-2">
           {selection.active && account && (
             <Checkbox
-              label={`选择账号 ${label}`}
+              label={t("选择账号 {label}", { label })}
               checked={selection.selected.has(account.id)}
               disabled={selectionDisabled}
               onChange={() => selection.toggle(account.id)}
@@ -910,9 +931,9 @@ function CheckinCouponCard({
           </span>
           <div className="flex min-w-0 flex-1 flex-col gap-0.5">
             <div className="flex min-w-0 items-center gap-1.5">
-              <span className="truncate text-[13.5px] leading-snug font-bold text-jn-text">{entry.name}</span>
+              <span className="truncate text-[13.5px] leading-snug font-bold text-jn-text">{t(entry.name)}</span>
               <span className="shrink-0 rounded-full bg-jn-surface/85 px-1.5 py-[1px] text-[10px] font-medium text-jn-text-3 shadow-[0_1px_2px_rgba(11,31,21,0.04)]">
-                {entry.region}
+                {t(entry.region)}
               </span>
             </div>
             <span className="truncate font-mono text-[10.5px] text-jn-text-3" title={hidden ? undefined : label}>
@@ -926,7 +947,7 @@ function CheckinCouponCard({
           {isZcode ? (
             <span className="inline-flex min-w-0 items-center gap-1 truncate rounded-full border border-jn-info/25 bg-jn-info-soft/90 px-2 py-0.5 text-[10.5px] font-semibold text-jn-info">
               <Icon name="gift" size="xs" className="shrink-0" />
-              <span className="truncate">{claimed ? "本批礼包已领取" : ready || outcome?.state === "unsupported" ? "新礼包 · 客户端领" : "活动礼包检测"}</span>
+              <span className="truncate">{claimed ? t("本批礼包已领取") : ready || outcome?.state === "unsupported" ? t("新礼包 · 客户端领") : t("活动礼包检测")}</span>
             </span>
           ) : !entry.manual ? (
             <span className={cn(
@@ -936,13 +957,13 @@ function CheckinCouponCard({
                 : "border-jn-line bg-jn-surface/80 text-jn-text-2",
             )}>
               <Icon name="spark" size="xs" className="shrink-0" />
-              <span className="truncate">{entry.platform === "workbuddy" ? "活跃任务自动结算" : "官方未开放每日签到"}</span>
+              <span className="truncate">{entry.platform === "workbuddy" ? t("活跃任务自动结算") : t("官方未开放每日签到")}</span>
             </span>
           ) : account ? (
             unauthorized ? (
               <span className="inline-flex min-w-0 items-center gap-1 truncate rounded-full border border-jn-warning/35 bg-jn-warning-soft/90 px-2 py-0.5 text-[10.5px] font-semibold text-jn-warning">
                 <Icon name="warning" size="xs" className="shrink-0" />
-                <span className="truncate">登录过期 · 自动签暂停</span>
+                <span className="truncate">{t("登录过期 · 自动签暂停")}</span>
               </span>
             ) : (
               <button
@@ -959,8 +980,8 @@ function CheckinCouponCard({
                 <Icon name={accountAuto ? "check" : "clock"} size="xs" className="shrink-0" />
                 <span className="truncate">
                   {accountAuto
-                    ? (autoGlobalEnabled ? `自动签 · ${autoSlot}` : "待开自动总开关")
-                    : "自动签：未开"}
+                    ? (autoGlobalEnabled ? t("自动签 · {slot}", { slot: autoSlot }) : t("待开自动总开关"))
+                    : t("自动签：未开")}
                 </span>
               </button>
             )
@@ -970,8 +991,8 @@ function CheckinCouponCard({
             <div className="flex shrink-0 items-center gap-0.5">
               <button
                 type="button"
-                aria-label={`查看详情 ${label}`}
-                title="查看详情与统计"
+                aria-label={t("查看详情 {label}", { label })}
+                title={t("查看详情与统计")}
                 onClick={() => onOpenDetails(account)}
                 className="jn-interactive grid size-5.5 place-items-center rounded-[6px] bg-jn-surface/75 text-jn-text-3 hover:bg-jn-surface hover:text-jn-text"
               >
@@ -979,8 +1000,8 @@ function CheckinCouponCard({
               </button>
               <button
                 type="button"
-                aria-label={`删除账号 ${label}`}
-                title="删除账号"
+                aria-label={t("删除账号 {label}", { label })}
+                title={t("删除账号")}
                 disabled={busy}
                 onClick={() => onRemove(account)}
                 className="jn-interactive grid size-5.5 place-items-center rounded-[6px] bg-jn-surface/75 text-jn-text-3 hover:bg-jn-danger-soft hover:text-jn-danger disabled:opacity-45"
@@ -997,17 +1018,17 @@ function CheckinCouponCard({
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="text-[10.5px] text-jn-text-3">
             {!entry.manual
-              ? (entry.platform === "workbuddy" ? "奖励结算方式" : "区域策略")
+              ? (entry.platform === "workbuddy" ? t("奖励结算方式") : t("区域策略"))
               : isZcode
-                ? "本批活动额度"
+                ? t("本批活动额度")
                 : claimed
-                  ? "今日已入账"
-                  : "今日可领奖励"}
+                  ? t("今日已入账")
+                  : t("今日可领奖励")}
           </span>
           <div className="flex items-baseline gap-1">
             {!entry.manual ? (
               <span className="text-[22px] leading-tight font-bold text-jn-text">
-                {entry.platform === "workbuddy" ? "自动入账" : "无需签到"}
+                {entry.platform === "workbuddy" ? t("自动入账") : t("无需签到")}
               </span>
             ) : account && outcome?.reward !== null && outcome?.reward !== undefined ? (
               <>
@@ -1017,16 +1038,16 @@ function CheckinCouponCard({
                 )}>
                   {isZcode ? compactNumber(outcome.reward) : `+${compactNumber(outcome.reward)}`}
                 </span>
-                <span className="text-[11px] font-semibold text-jn-text-2">{outcome.unit}</span>
+                <span className="text-[11px] font-semibold text-jn-text-2">{translateDynamic(outcome.unit)}</span>
               </>
             ) : (
               <span className="font-mono text-[22px] leading-tight font-bold text-jn-text">
-                {claimed ? "已领取" : entry.platform === "qoder" ? "+Credits" : isZcode ? "礼包额度" : "+积分"}
+                {claimed ? t("已领取") : entry.platform === "qoder" ? "+Credits" : isZcode ? t("礼包额度") : t("+积分")}
               </span>
             )}
           </div>
           <span className={cn("truncate text-[10.5px]", unauthorized ? "font-medium text-jn-warning" : "text-jn-text-3")}>
-            {unauthorized ? "凭证已过期，重登后恢复领取" : entry.description}
+            {unauthorized ? t("凭证已过期，重登后恢复领取") : t(entry.description)}
           </span>
         </div>
 
@@ -1037,11 +1058,11 @@ function CheckinCouponCard({
               <span aria-hidden className="jn-coupon-stamp-halo pointer-events-none absolute -inset-2.5 rounded-full" />
               <StampDrop fresh={freshStamp}>
                 <div
-                  aria-label="已签到圆章"
+                  aria-label={t("已签到圆章")}
                   className="jn-coupon-stamp grid size-[82px] rotate-[10deg] place-items-center rounded-full"
                 >
                   <div className="flex size-[68px] flex-col items-center justify-center rounded-full border border-dashed border-jn-primary/70 text-center">
-                    <span className="text-[11px] leading-none font-extrabold tracking-wide text-jn-primary-ink">已盖章</span>
+                    <span className="text-[11px] leading-none font-extrabold tracking-wide text-jn-primary-ink">{t("已盖章")}</span>
                     <span className="mt-1 font-mono text-[9.5px] leading-none font-semibold text-jn-primary">{checkedTimeText}</span>
                   </div>
                 </div>
@@ -1052,13 +1073,13 @@ function CheckinCouponCard({
               type="button"
               disabled={busy}
               onClick={() => onClaim(account)}
-              title="点击立即签到盖章"
+              title={t("点击立即签到盖章")}
               className="jn-interactive relative grid size-[80px] shrink-0 place-items-center rounded-full border-[1.5px] border-dashed border-jn-primary/45 bg-jn-surface/60 text-center hover:border-jn-primary hover:bg-jn-surface/85 disabled:opacity-50"
             >
               <span aria-hidden className="pointer-events-none absolute inset-[6px] rounded-full border border-jn-primary/20" />
               <span className="flex flex-col items-center gap-0.5">
                 <Icon name="check" size="xs" className="text-jn-primary" />
-                <span className="text-[10.5px] font-bold text-jn-primary-ink">待盖章</span>
+                <span className="text-[10.5px] font-bold text-jn-primary-ink">{t("待盖章")}</span>
               </span>
             </button>
           ) : null
@@ -1076,7 +1097,7 @@ function CheckinCouponCard({
         <div className="jn-coupon-cabin flex flex-col gap-2 rounded-[14px] p-2.5">
           {account && entry.manual && !isZcode ? (
             <div className="flex items-center justify-between gap-1.5 text-[10px]">
-              <div className="flex shrink-0 items-center gap-[3px]" aria-label={`本周已签 ${litDots} 天`}>
+              <div className="flex shrink-0 items-center gap-[3px]" aria-label={t("本周已签 {days} 天", { days: litDots })}>
                 {Array.from({ length: 7 }, (_, idx) => (
                   <span
                     key={idx}
@@ -1088,13 +1109,13 @@ function CheckinCouponCard({
                 ))}
               </div>
               <span className="truncate font-mono text-jn-text-3">
-                周 {weekStat?.days?.replace(/\s+/g, "") ?? "—"} · 月 {monthStat?.days?.replace(/\s+/g, "") ?? "—"}
+                {t("周 {week} · 月 {month}", { week: weekDaysText, month: monthDaysText })}
               </span>
             </div>
           ) : (
             <div className="flex items-center justify-between text-[10.5px] text-jn-text-3">
-              <span>{account ? "账号连接正常" : (pausedCount ? `${pausedCount} 个账号已暂停` : "连接后同步额度与记录")}</span>
-              {account && <span>点右上角看额度</span>}
+              <span>{account ? t("账号连接正常") : (pausedCount ? t("{count} 个账号已暂停", { count: pausedCount }) : t("连接后同步额度与记录"))}</span>
+              {account && <span>{t("点右上角看额度")}</span>}
             </div>
           )}
 
@@ -1109,11 +1130,11 @@ function CheckinCouponCard({
                 !entry.manual && entry.platform === "trae" ? "jn-coupon-btn-porcelain" : "jn-coupon-btn-mint",
               )}
             >
-              {!entry.manual && entry.platform === "trae" ? "官方暂未开放" : "+ 连接账号跟踪额度"}
+              {!entry.manual && entry.platform === "trae" ? t("官方暂未开放") : t("+ 连接账号跟踪额度")}
             </button>
           ) : accountPaused ? (
             <button type="button" disabled className="jn-coupon-btn-porcelain inline-flex h-[30px] w-full items-center justify-center rounded-[9px] text-[11.5px] font-semibold opacity-60">
-              已暂停查询
+              {t("已暂停查询")}
             </button>
           ) : isZcode ? (
             <button
@@ -1123,7 +1144,7 @@ function CheckinCouponCard({
               className="jn-coupon-btn-zcode jn-interactive inline-flex h-[30px] w-full items-center justify-center gap-1 rounded-[9px] text-[11.5px] font-semibold disabled:opacity-50"
             >
               <Icon name="external" size="xs" />
-              去 ZCode 客户端领取
+              {t("去 ZCode 客户端领取")}
             </button>
           ) : !entry.manual ? (
             <button
@@ -1131,7 +1152,7 @@ function CheckinCouponCard({
               onClick={() => onOpenDetails(account)}
               className="jn-coupon-btn-porcelain jn-interactive inline-flex h-[30px] w-full items-center justify-center rounded-[9px] text-[11.5px] font-semibold"
             >
-              查看额度详情
+              {t("查看额度详情")}
             </button>
           ) : unauthorized ? (
             <button
@@ -1141,7 +1162,7 @@ function CheckinCouponCard({
               className="jn-coupon-btn-warning jn-interactive inline-flex h-[30px] w-full items-center justify-center gap-1 rounded-[9px] text-[11.5px] font-semibold disabled:opacity-50"
             >
               <Icon name="refresh" size="xs" />
-              重新登录恢复自动签
+              {t("重新登录恢复自动签")}
             </button>
           ) : ready ? (
             <button
@@ -1151,7 +1172,7 @@ function CheckinCouponCard({
               className="jn-coupon-btn-ready jn-interactive inline-flex h-[30px] w-full items-center justify-center gap-1 rounded-[9px] text-[11.5px] font-bold disabled:opacity-50"
             >
               <Icon name="check" size="xs" />
-              立即签到盖章
+              {t("立即签到盖章")}
             </button>
           ) : claimed ? (
             <button
@@ -1159,7 +1180,7 @@ function CheckinCouponCard({
               onClick={() => onOpenDetails(account)}
               className="jn-coupon-btn-porcelain jn-interactive inline-flex h-[30px] w-full items-center justify-center rounded-[9px] text-[11.5px] font-semibold"
             >
-              查看当期记录
+              {t("查看当期记录")}
             </button>
           ) : (
             <button
@@ -1169,7 +1190,7 @@ function CheckinCouponCard({
               className="jn-coupon-btn-mint jn-interactive inline-flex h-[30px] w-full items-center justify-center gap-1 rounded-[9px] text-[11.5px] font-semibold disabled:opacity-50"
             >
               <Icon name="refresh" size="xs" />
-              {outcome ? STATE_LABELS[outcome.state] : "查询签到状态"}
+              {outcome ? t(STATE_LABELS[outcome.state]) : t("查询签到状态")}
             </button>
           )}
         </div>

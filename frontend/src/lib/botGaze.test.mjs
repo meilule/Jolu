@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { gazeAmp, gazeBase, gazeSizeGain, gazeSmooth, gazeStep, gazeTarget, GAZE_MAX_X, GAZE_MAX_Y, GAZE_SIZE_GAIN_CAP } from "./botGaze.ts"
+import { gazeAmp, gazeBase, gazeSizeGain, gazeSmooth, gazeStep, gazeTarget, sphereGlassesTransform, GAZE_MAX_X, GAZE_MAX_Y, GAZE_SIZE_GAIN_CAP } from "./botGaze.ts"
 
 const face = { cx: 100, cy: 100, width: 28 }
 const opt = { base: { x: 0, y: 0 }, amp: 1 }
@@ -79,4 +79,42 @@ test("插值逼近目标并最终落稳；减少动效一步到位", () => {
   assert.equal(settled, true)
   assert.deepEqual(cur, target)
   assert.equal(gazeStep({ x: 0, y: 0 }, target, gazeSmooth(true)).settled, true)
+})
+
+function parseGlassesTransform(transform) {
+  const m = transform.match(/^translate\(([-\d.]+) ([-\d.]+)\) rotate\(([-\d.]+)\) scale\(([-\d.]+), ([-\d.]+)\) translate\(([-\d.]+) ([-\d.]+)\)$/)
+  assert.ok(m, `意外的 transform 格式: ${transform}`)
+  return {
+    tx: Number(m[1]),
+    ty: Number(m[2]),
+    rot: Number(m[3]),
+    sx: Number(m[4]),
+    sy: Number(m[5]),
+    invX: Number(m[6]),
+    invY: Number(m[7]),
+  }
+}
+
+test("sphereGlassesTransform：静息居中、右看平移收窄、斜视方向与夹紧符合预期", () => {
+  const f = { gapPx: 6.21, cyPx: 23, sizePx: 46 }
+
+  const rest = parseGlassesTransform(sphereGlassesTransform({ x: 0, y: 0 }, f))
+  assert.equal(rest.tx, 44)
+  assert.equal(rest.ty, 44)
+  assert.equal(rest.rot, 0)
+  assert.equal(rest.sx, 1)
+  assert.ok(rest.sy >= 0.95 && rest.sy <= 1)
+  assert.equal(rest.invX, -44)
+  assert.equal(rest.invY, -44)
+
+  const right = parseGlassesTransform(sphereGlassesTransform({ x: 0.16, y: 0 }, f))
+  assert.ok(right.tx > 44, `右看应右移，实际 tx=${right.tx}`)
+  assert.equal(right.ty, 44)
+  assert.ok(right.sx < 1 && right.sx >= 0.62, `右看应水平收窄且受夹紧保护，实际 sx=${right.sx}`)
+
+  const diag = parseGlassesTransform(sphereGlassesTransform({ x: 0.5, y: 0.5 }, f))
+  assert.ok(diag.tx > 44 && diag.ty > 44, `斜看右下应向右下平移，实际 (${diag.tx}, ${diag.ty})`)
+  assert.ok(diag.sx >= 0.62 && diag.sx <= 1.05)
+  assert.ok(diag.sy >= 0.72 && diag.sy <= 1.05)
+  assert.ok(Math.abs(diag.rot) <= 22)
 })

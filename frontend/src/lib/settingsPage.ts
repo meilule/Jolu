@@ -3,17 +3,19 @@
  * 界面组件在 components/settings/，这里只放可以 node --test 直接验证的部分。
  */
 
+import { i18nKey, t } from "../i18n/core.ts"
+
 export type SettingsTab = "general" | "appearance" | "network" | "privacy" | "data" | "notifications" | "about"
 
 /** 左侧分类导航 */
 export const SETTINGS_TABS: readonly { id: SettingsTab; label: string }[] = [
-  { id: "general", label: "常规" },
-  { id: "appearance", label: "外观" },
-  { id: "network", label: "网络与代理" },
-  { id: "privacy", label: "隐私脱敏" },
-  { id: "data", label: "数据与存储" },
-  { id: "notifications", label: "通知" },
-  { id: "about", label: "关于与更新" },
+  { id: "general", label: i18nKey("常规") },
+  { id: "appearance", label: i18nKey("外观") },
+  { id: "network", label: i18nKey("网络与代理") },
+  { id: "privacy", label: i18nKey("隐私脱敏") },
+  { id: "data", label: i18nKey("数据与存储") },
+  { id: "notifications", label: i18nKey("通知") },
+  { id: "about", label: i18nKey("关于与更新") },
 ]
 
 /** 托盘 / 菜单或页面跳转发来的设置分区换算成设置分类；认不出的回到「常规」 */
@@ -53,12 +55,19 @@ export function formatCount(value: number | null | undefined): string | null {
 
 /** 导入预览的三个数字（画板 100 · 05）：「1,200 条有效 · 180 条重复 · 2 条无效」 */
 export function importCountsText(preview: { valid: number; duplicate: number; invalid: number }): string {
-  return `${formatCount(preview.valid)} 条有效 · ${formatCount(preview.duplicate)} 条重复 · ${formatCount(preview.invalid)} 条无效`
+  return t("{valid} 条有效 · {duplicate} 条重复 · {invalid} 条无效", {
+    valid: formatCount(preview.valid),
+    duplicate: formatCount(preview.duplicate),
+    invalid: formatCount(preview.invalid),
+  })
 }
 
 /** 导入完成提示（画板 100 · 05）：跳过 = 重复项 + 无效项 */
 export function importDoneText(summary: { requests_changed: number; skipped: number }): string {
-  return `完成：已导入 ${formatCount(summary.requests_changed)} 条，跳过 ${formatCount(summary.skipped)} 条`
+  return t("完成：已导入 {imported} 条，跳过 {skipped} 条", {
+    imported: formatCount(summary.requests_changed),
+    skipped: formatCount(summary.skipped),
+  })
 }
 
 /**
@@ -77,9 +86,9 @@ export const RETENTION_OPTIONS = [30, 90, 180, 365] as const
 /** 端口校验（画板 100 · 02）：返回错误文案，合法时返回 null */
 export function portError(draft: string): string | null {
   const text = draft.trim()
-  if (!/^\d+$/.test(text)) return "请输入 1024–65535 的整数"
+  if (!/^\d+$/.test(text)) return t("请输入 1024–65535 的整数")
   const port = Number(text)
-  return port >= 1024 && port <= 65535 ? null : "请输入 1024–65535 的整数"
+  return port >= 1024 && port <= 65535 ? null : t("请输入 1024–65535 的整数")
 }
 
 /** 余额提醒阈值：大于 0、不超过 10 亿；合法返回数值，否则 null */
@@ -103,8 +112,8 @@ export function saveState({ saving, error, dirty }: { saving: boolean; error: st
 }
 
 export const SAVE_STATE_LABEL: Record<SaveState, string> = {
-  saved: "已保存",
-  saving: "保存中…",
-  dirty: "有未保存更改",
-  failed: "保存失败",
+  saved: i18nKey("已保存"),
+  saving: i18nKey("保存中…"),
+  dirty: i18nKey("有未保存更改"),
+  failed: i18nKey("保存失败", "settingsStatus"),
 }

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useI18n } from "@/i18n"
 import { ArrowDownWideNarrow, ArrowLeft, ChartColumnStacked, ChevronDown, ChevronRight, History, LayoutGrid, Radio, RefreshCw, Search } from "lucide-react"
 import { cn } from "@/lib/utils"
 import {
@@ -33,6 +34,7 @@ export function SessionObservation({ platform, sessionId, view, groupName, onBac
   groupName: (slug: string) => string | null
   onBack: () => void
 }) {
+  const { t, locale, intlLocale } = useI18n()
   const [history, setHistory] = useState<ContextSnapshotSummaryDto[] | null>(null)
   const [historyFailed, setHistoryFailed] = useState(false)
   const [follow, setFollow] = useState<FollowState>(initialFollow)
@@ -111,7 +113,7 @@ export function SessionObservation({ platform, sessionId, view, groupName, onBac
   const latestId = history?.[0]?.id ?? null
   const newCount = history ? newSince(follow, history) : 0
   const summary: ContextSnapshotSummaryDto | null = detail ?? selectedSummary
-  const rows = useMemo(() => tableRows(detail?.parts ?? null), [detail])
+  const rows = useMemo(() => tableRows(detail?.parts ?? null), [detail, locale])
   const shown = visibleRows(rows, kind, search, sort)
   const parts = composition(detail?.parts ?? null)
   const total = parts.reduce((sum, part) => sum + part.tokens, 0)
@@ -120,6 +122,7 @@ export function SessionObservation({ platform, sessionId, view, groupName, onBac
   const title = view ? sessionTitle(view.session) : sessionTitle({ title: null, session_id: sessionId })
   const project = projectOf(view?.session.cwd)
   const lastReady = history?.find((row) => row.state === "ready")?.ts ?? null
+  const deviation = detail?.parts ? deviationNote(detail) : null
 
   return (
     // @container：本组件的窄窗降级全部按这个容器的宽度判断（右侧详情面板宽，不随窗口直接变化）
@@ -127,10 +130,10 @@ export function SessionObservation({ platform, sessionId, view, groupName, onBac
       <div className="flex items-center gap-2">
         <button type="button" onClick={onBack}
           className="flex items-center gap-1.5 text-[12px] text-jn-text-3 outline-none hover:text-jn-text focus-visible:outline-2 focus-visible:outline-jn-primary">
-          <ArrowLeft aria-hidden className="size-4" />运行概览
+          <ArrowLeft aria-hidden className="size-4" />{t("运行概览")}
         </button>
         <span className="flex-1" />
-        <span className="text-[11px] text-jn-text-3">当前会话 · {requests ?? history?.length ?? "—"} 次请求</span>
+        <span className="text-[11px] text-jn-text-3">{t("当前会话 · {count} 次请求", { count: requests ?? history?.length ?? "—" })}</span>
       </div>
 
       <div className="flex items-center gap-3">
@@ -138,7 +141,7 @@ export function SessionObservation({ platform, sessionId, view, groupName, onBac
         <div className="flex min-w-0 flex-col gap-0.5">
           <h2 className="truncate text-[21px] font-semibold text-jn-text" title={title}>{title}</h2>
           <span className="truncate text-[11px] text-jn-text-3" title={view?.session.cwd ?? undefined}>
-            {[agent ? agentLabel(agent) : null, project ? `${project} 项目` : null, view?.session.cwd].filter(Boolean).join(" · ") || sessionId}
+            {[agent ? agentLabel(agent) : null, project ? t("{project} 项目", { project }) : null, view?.session.cwd].filter(Boolean).join(" · ") || sessionId}
           </span>
         </div>
         <span className="flex-1" />
@@ -146,13 +149,17 @@ export function SessionObservation({ platform, sessionId, view, groupName, onBac
           <button type="button" aria-haspopup="listbox" aria-expanded={picker} onClick={() => setPicker((open) => !open)} disabled={!history || history.length === 0}
             className="flex h-9 items-center gap-1.5 rounded-lg border border-jn-line px-3 text-[12px] font-medium text-jn-text outline-none hover:bg-jn-well focus-visible:outline-2 focus-visible:outline-jn-primary disabled:opacity-45">
             <History aria-hidden className="size-3.5 text-jn-text-3" />
-            {selectedId == null ? "还没有请求" : `${selectedId === latestId ? "最近一次请求" : "历史请求"} · #${selectedId}`}
+            {selectedId == null
+              ? t("还没有请求")
+              : selectedId === latestId
+                ? t("最近一次请求 · #{id}", { id: selectedId })
+                : t("历史请求 · #{id}", { id: selectedId })}
             <ChevronDown aria-hidden className="size-3 text-jn-text-3" />
           </button>
           {picker && history && (
-            <div role="listbox" aria-label="选择本次会话的一次请求"
+            <div role="listbox" aria-label={t("选择本次会话的一次请求")}
               className="absolute right-0 top-11 z-20 flex w-72 flex-col rounded-xl border border-jn-line bg-jn-surface p-1.5 shadow-lg">
-              <span className="px-2.5 py-1.5 text-[11px] text-jn-text-3">选择本次会话的一次请求</span>
+              <span className="px-2.5 py-1.5 text-[11px] text-jn-text-3">{t("选择本次会话的一次请求")}</span>
               {history.map((row) => (
                 <button key={row.id} type="button" role="option" aria-selected={row.id === selectedId}
                   onClick={() => { setPicker(false); if (row.id === latestId && follow.following) return; paused(row.id) }}
@@ -160,7 +167,7 @@ export function SessionObservation({ platform, sessionId, view, groupName, onBac
                   <span className="flex w-full items-center gap-2 text-[12px]">
                     <span className="font-medium text-jn-text">#{row.id}</span>
                     <span className="flex-1" />
-                    <span className="tabular-nums text-[11px] text-jn-text-3">{new Date(row.ts).toLocaleTimeString("zh-CN", { hour12: false })}</span>
+                    <span className="tabular-nums text-[11px] text-jn-text-3">{new Date(row.ts).toLocaleTimeString(intlLocale, { hour12: false })}</span>
                   </span>
                   <span className={cn("text-[11px]", row.route_result && row.route_result !== "ok" ? "text-jn-danger" : "text-jn-text-3")}>
                     {historyLabel(row, row.id === latestId, row.id === selectedId)}
@@ -174,29 +181,30 @@ export function SessionObservation({ platform, sessionId, view, groupName, onBac
           className={cn("flex h-9 items-center gap-1.5 rounded-lg px-3 text-[12px] font-medium outline-none focus-visible:outline-2 focus-visible:outline-jn-primary",
             follow.following ? "bg-jn-primary-wash text-jn-primary-ink" : "border border-jn-line text-jn-text-3 hover:bg-jn-surface")}>
           <Radio aria-hidden className="size-3.5" />
-          {follow.following ? "跟随最新" : "跟随已暂停"}
+          {follow.following ? t("跟随最新") : t("跟随已暂停")}
         </button>
       </div>
 
       {!follow.following && (
         <div className="flex items-center gap-3 rounded-lg bg-jn-primary-wash/60 px-4 py-2 text-[12px]">
           <span className="text-jn-text">
-            {selectedId !== latestId && selectedId != null ? `正在查看历史请求 #${selectedId}。` : "正在查看条目，已暂停跟随。"}
-            {newCount > 0 ? `已有 ${newCount} 次新请求，内容保持不变。` : "有新请求时只计数，不替换正在看的内容。"}
+            {selectedId !== latestId && selectedId != null ? t("正在查看历史请求 #{id}。", { id: selectedId }) : t("正在查看条目，已暂停跟随。")}
+            {" "}
+            {newCount > 0 ? t("已有 {count} 次新请求，内容保持不变。", { count: newCount }) : t("有新请求时只计数，不替换正在看的内容。")}
           </span>
           <span className="flex-1" />
           <button type="button" onClick={resumeFollow} className="shrink-0 font-medium text-jn-primary-ink outline-none hover:underline focus-visible:outline-2 focus-visible:outline-jn-primary">
-            恢复跟随最新 →
+            {t("恢复跟随最新 →")}
           </button>
         </div>
       )}
 
-      {history === null && !historyFailed && <Skeleton lines={6} label="正在读取会话快照" />}
+      {history === null && !historyFailed && <Skeleton lines={6} label={t("正在读取会话快照")} />}
       {historyFailed && history === null && (
-        <StateCard title="读取失败" detail="上下文快照读取失败，稍后自动重试。" action={{ label: "重试读取", run: () => void loadHistory() }} />
+        <StateCard title={t("读取失败")} detail={t("上下文快照读取失败，稍后自动重试。")} action={{ label: t("重试读取"), run: () => void loadHistory() }} />
       )}
       {history && history.length === 0 && (
-        <StateCard title="暂无请求" detail="这个会话还没有经过 Jolu 的模型路由。等待下一次请求；不显示历史累计用量作为上下文。" />
+        <StateCard title={t("暂无请求")} detail={t("这个会话还没有经过 Jolu 的模型路由。等待下一次请求；不显示历史累计用量作为上下文。")} />
       )}
 
       {summary && <Overview summary={summary} groupName={groupName} />}
@@ -204,11 +212,11 @@ export function SessionObservation({ platform, sessionId, view, groupName, onBac
       {history && history.length > 0 && (
         <section className="flex flex-col gap-3">
           <div className="flex items-center gap-2.5">
-            <span className="text-[15px] font-semibold text-jn-text">上下文组成</span>
-            <span className="text-[11px] text-jn-text-3">{summary?.counted ? "本地估算 · 已按上游实测换算" : "本地估算"}</span>
+            <span className="text-[15px] font-semibold text-jn-text">{t("上下文组成")}</span>
+            <span className="text-[11px] text-jn-text-3">{summary?.counted ? t("本地估算 · 已按上游实测换算") : t("本地估算")}</span>
             <span className="flex-1" />
-            <ChartToggle active={chart === "bar"} onClick={() => setChart("bar")} icon={ChartColumnStacked} label="分类堆叠条" />
-            <ChartToggle active={chart === "treemap"} onClick={() => setChart("treemap")} icon={LayoutGrid} label="矩形图" />
+            <ChartToggle active={chart === "bar"} onClick={() => setChart("bar")} icon={ChartColumnStacked} label={t("分类堆叠条")} />
+            <ChartToggle active={chart === "treemap"} onClick={() => setChart("treemap")} icon={LayoutGrid} label={t("矩形图")} />
           </div>
           <CompositionArea detail={detail} detailFailed={detailFailed} lastReady={lastReady} onRetry={() => void loadDetail()}
             chart={chart} parts={parts} total={total} kind={kind} onKind={chooseKind}
@@ -216,17 +224,19 @@ export function SessionObservation({ platform, sessionId, view, groupName, onBac
           {detail?.parts && (
             <>
               <p className="text-[11px] text-jn-text-3">
-                分类为本地估算；Skills、记忆与文件仅计入有本次来源证据的内容，其余保留为未分类。{deviationNote(detail) ?? ""}
+                {deviation
+                  ? t("分类为本地估算；Skills、记忆与文件仅计入有本次来源证据的内容，其余保留为未分类。{note}", { note: deviation })
+                  : t("分类为本地估算；Skills、记忆与文件仅计入有本次来源证据的内容，其余保留为未分类。")}
               </p>
-              <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="按类别筛选">
-                <Chip active={kind === null} onClick={() => chooseKind(null)} label="全部" />
-                {KINDS.map((meta) => <Chip key={meta.kind} active={kind === meta.kind} onClick={() => chooseKind(meta.kind)} label={meta.chip} />)}
+              <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={t("按类别筛选")}>
+                <Chip active={kind === null} onClick={() => chooseKind(null)} label={t("全部")} />
+                {KINDS.map((meta) => <Chip key={meta.kind} active={kind === meta.kind} onClick={() => chooseKind(meta.kind)} label={t(meta.chip)} />)}
               </div>
               <div className="flex flex-wrap items-center gap-x-2.5 gap-y-2">
                 <label className="flex h-9 w-full min-w-0 max-w-72 flex-1 items-center gap-1.5 rounded-lg border border-jn-line px-2.5 focus-within:outline-2 focus-within:outline-jn-primary">
                   <Search aria-hidden className="size-3.5 shrink-0 text-jn-text-3" />
                   <input value={search} onChange={(event) => { if (event.target.value) paused(); setSearch(event.target.value) }}
-                    placeholder="搜索名称、路径或摘要" aria-label="搜索名称、路径或摘要"
+                    placeholder={t("搜索名称、路径或摘要")} aria-label={t("搜索名称、路径或摘要")}
                     className="min-w-0 flex-1 bg-transparent text-[12px] text-jn-text outline-none placeholder:text-jn-text-3" />
                 </label>
                 <span className="hidden flex-1 @[640px]:block" />
@@ -234,7 +244,7 @@ export function SessionObservation({ platform, sessionId, view, groupName, onBac
                 <button type="button" onClick={() => setSort((mode) => (mode === "tokens" ? "kind" : "tokens"))}
                   className="flex h-9 items-center gap-1.5 rounded-lg border border-jn-line px-3 text-[12px] font-medium text-jn-text outline-none hover:bg-jn-well focus-visible:outline-2 focus-visible:outline-jn-primary">
                   <ArrowDownWideNarrow aria-hidden className="size-3.5 text-jn-text-3" />
-                  {sort === "tokens" ? "按占用排序" : "按类别排序"}
+                  {sort === "tokens" ? t("按占用排序") : t("按类别排序")}
                 </button>
               </div>
               <ItemTable rows={shown} counted={detail.counted} expanded={expanded} onToggle={toggleRow} snapshotId={detail.id} />
@@ -244,13 +254,14 @@ export function SessionObservation({ platform, sessionId, view, groupName, onBac
       )}
 
       <footer className="text-[11px] text-jn-text-3">
-        展开、筛选或选择旧请求时暂停跟随；摘要先脱敏，正文未采集时不补写预览。Skills、记忆与文件必须有本次请求的来源证据，没有证据则保留为未分类。
+        {t("展开、筛选或选择旧请求时暂停跟随；摘要先脱敏，正文未采集时不补写预览。Skills、记忆与文件必须有本次请求的来源证据，没有证据则保留为未分类。")}
       </footer>
     </div>
   )
 }
 
 function Overview({ summary, groupName }: { summary: ContextSnapshotSummaryDto; groupName: (slug: string) => string | null }) {
+  const { t } = useI18n()
   const chain = routeChain(summary, groupName)
   const run = runSummary(summary)
   const ctx = contextCard(summary)
@@ -259,11 +270,11 @@ function Overview({ summary, groupName }: { summary: ContextSnapshotSummaryDto; 
     <>
       {/* 链路行窄容器折行（三个格子 w-52 固定，不折行会互相挤压截断） */}
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl bg-jn-surface px-4 py-3">
-        <ChainCell label="请求模型" value={chain.requested} mono />
+        <ChainCell label={t("请求模型")} value={chain.requested} mono />
         <ChevronRight aria-hidden className="size-4 shrink-0 text-jn-text-3" />
-        <ChainCell label="路由分组" value={chain.group ?? "未经分组"} muted={!chain.group} />
+        <ChainCell label={t("路由分组")} value={chain.group ?? t("未经分组")} muted={!chain.group} />
         <ChevronRight aria-hidden className="size-4 shrink-0 text-jn-text-3" />
-        <ChainCell label="实际模型 / 来源账号" value={chain.actual} grow />
+        <ChainCell label={t("实际模型 / 来源账号")} value={chain.actual} grow />
       </div>
       <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-jn-text-3">
         <span className={cn("font-medium whitespace-nowrap", run.tone === "on" ? "text-jn-primary-ink" : run.tone === "danger" ? "text-jn-danger" : "text-jn-text-3")}>● {run.status}</span>
@@ -273,8 +284,8 @@ function Overview({ summary, groupName }: { summary: ContextSnapshotSummaryDto; 
       </div>
       {/* 双栏在窄容器降为上下堆叠（提示词缓存列 360px 固定，容器不足时被裁出面板） */}
       <div className="grid gap-4 py-1 @[640px]:grid-cols-[1fr_360px] @[640px]:gap-6">
-        <UsageBlock title="上下文占用" basis={ctx.basis} value={ctx.value} ratio={ctx.ratio} ratioText={ctx.ratio != null ? `${(ctx.ratio * 100).toFixed(1)}%` : null} note={ctx.note} danger={ctx.ratio != null && ctx.ratio >= 0.8} />
-        <UsageBlock title="提示词缓存" basis="" value={cache.value} ratio={cache.ratio} ratioText={cache.ratio != null ? `占输入 ${(cache.ratio * 100).toFixed(1)}%` : null} note={cache.note} />
+        <UsageBlock title={t("上下文占用")} basis={ctx.basis} value={ctx.value} ratio={ctx.ratio} ratioText={ctx.ratio != null ? `${(ctx.ratio * 100).toFixed(1)}%` : null} note={ctx.note} danger={ctx.ratio != null && ctx.ratio >= 0.8} />
+        <UsageBlock title={t("提示词缓存")} basis="" value={cache.value} ratio={cache.ratio} ratioText={cache.ratio != null ? t("占输入 {percent}%", { percent: (cache.ratio * 100).toFixed(1) }) : null} note={cache.note} />
       </div>
     </>
   )
@@ -290,11 +301,12 @@ function ChainCell({ label, value, mono, muted, grow }: { label: string; value: 
 }
 
 function UsageBlock({ title, basis, value, ratio, ratioText, note, danger }: { title: string; basis: string; value: string; ratio: number | null; ratioText: string | null; note: string; danger?: boolean }) {
+  const { t } = useI18n()
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <span className="flex items-center gap-2">
         <span className="text-[12px] font-semibold text-jn-text">{title}</span>
-        {basis && <span className={cn("text-[11px]", basis === "上游实测" ? "text-jn-primary-ink" : "text-jn-text-3")}>{basis}</span>}
+        {basis && <span className={cn("text-[11px]", basis === t("上游实测") ? "text-jn-primary-ink" : "text-jn-text-3")}>{basis}</span>}
       </span>
       <span className="flex items-baseline gap-2">
         <span className={cn("text-[25px] font-semibold tabular-nums", danger ? "text-jn-danger" : "text-jn-text")}>{value}</span>
@@ -347,6 +359,7 @@ function CompositionArea({ detail, detailFailed, lastReady, onRetry, chart, part
   /** 上下文窗口总量；给了就在矩形图里画「剩余空间」块 */
   ctxWindow: number | null
 }) {
+  const { t, intlLocale } = useI18n()
   /* 所有 hooks 必须在任何 early return 之前 —— 下面有 6 个按 detail 状态提前 return 的分支，
      hooks 放在它们之后会导致不同渲染间 hook 数量变化（React 会直接报错）。 */
   /**
@@ -374,16 +387,23 @@ function CompositionArea({ detail, detailFailed, lastReady, onRetry, chart, part
     return () => ro.disconnect()
   }, [chart])
 
-  if (detailFailed && !detail) return <StateCard title="读取失败" detail="这次请求的上下文读取失败。" action={{ label: "重试读取", run: onRetry }} />
-  if (detail === undefined) return <Skeleton lines={2} label="正在读取上下文组成" />
-  if (detail === null) return <StateCard title="暂无请求" detail="这次请求的快照已被清理（每个会话只保留最近 20 次）。" />
-  if (detail.state === "analyzing" && !detail.parts) return <Skeleton lines={2} label="正在分析请求快照：总量可用时先展示，组成显示骨架，不以 0 占位。" />
-  if (detail.state === "no_body") return <StateCard title="尚未采集上下文" detail="已记录路由去向，这次请求没有内容快照。" />
-  if (detail.state === "unsupported") return <StateCard title="此来源暂不支持内容分析" detail="可查看路由与上游用量，无法拆分内容组成。" />
+  if (detailFailed && !detail) return <StateCard title={t("读取失败")} detail={t("这次请求的上下文读取失败。")} action={{ label: t("重试读取"), run: onRetry }} />
+  if (detail === undefined) return <Skeleton lines={2} label={t("正在读取上下文组成")} />
+  if (detail === null) return <StateCard title={t("暂无请求")} detail={t("这次请求的快照已被清理（每个会话只保留最近 20 次）。")} />
+  if (detail.state === "analyzing" && !detail.parts) return <Skeleton lines={2} label={t("正在分析请求快照：总量可用时先展示，组成显示骨架，不以 0 占位。")} />
+  if (detail.state === "no_body") return <StateCard title={t("尚未采集上下文")} detail={t("已记录路由去向，这次请求没有内容快照。")} />
+  if (detail.state === "unsupported") return <StateCard title={t("此来源暂不支持内容分析")} detail={t("可查看路由与上游用量，无法拆分内容组成。")} />
   if (detail.state === "failed" || !detail.parts) {
     return (
-      <StateCard title="采集失败" detail={`请求已完成，但上下文快照没有保存成功${lastReady ? `；上次成功 ${new Date(lastReady).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false })}` : ""}。`}
-        action={{ label: "重试读取", run: onRetry }} />
+      <StateCard
+        title={t("采集失败")}
+        detail={
+          lastReady
+            ? t("请求已完成，但上下文快照没有保存成功；上次成功 {time}。", { time: new Date(lastReady).toLocaleTimeString(intlLocale, { hour: "2-digit", minute: "2-digit", hour12: false }) })
+            : t("请求已完成，但上下文快照没有保存成功。")
+        }
+        action={{ label: t("重试读取"), run: onRetry }}
+      />
     )
   }
   const selected = kind ? parts.find((part) => part.kind === kind) : null
@@ -406,8 +426,9 @@ function CompositionArea({ detail, detailFailed, lastReady, onRetry, chart, part
         >
           {parts.filter((part) => part.tokens > 0).map((part, n, shown) => {
             const meta = kindMeta(part.kind)
+            const label = t(meta.label)
             return (
-              <button key={part.kind} type="button" aria-label={`${meta.label} ${compactTokens(part.tokens)}`} title={`${meta.label} · ${compactTokens(part.tokens)}（${((part.share ?? 0) * 100).toFixed(1)}%）`}
+              <button key={part.kind} type="button" aria-label={`${label} ${compactTokens(part.tokens)}`} title={t("{label} · {tokens}（{pct}%）", { label, tokens: compactTokens(part.tokens), pct: ((part.share ?? 0) * 100).toFixed(1) })}
                 onClick={() => press(kind === part.kind ? null : part.kind)}
                 onPointerEnter={() => setHot(part.kind)}
                 onFocus={() => setHot(part.kind)}
@@ -460,9 +481,9 @@ function CompositionArea({ detail, detailFailed, lastReady, onRetry, chart, part
                     height: `calc(${tile.h * 100}% - 3px)`,
                     background: "color-mix(in srgb, var(--jn-text) 5%, transparent)",
                   }}
-                  title={`剩余上下文空间 ${compactTokens(tile.tokens)}`}
+                  title={t("剩余上下文空间 {tokens}", { tokens: compactTokens(tile.tokens) })}
                 >
-                  {wide && <span className="text-[11px] text-jn-text-3">剩余</span>}
+                  {wide && <span className="text-[11px] text-jn-text-3">{t("剩余", undefined, "treemap")}</span>}
                   {wide && <span className="text-[11px] tabular-nums text-jn-text-3">{compactTokens(tile.tokens)}</span>}
                   {wide && pct != null && <span className="text-[11px] tabular-nums text-jn-text-3/70">{pct}%</span>}
                 </div>
@@ -494,7 +515,9 @@ function CompositionArea({ detail, detailFailed, lastReady, onRetry, chart, part
             return (
               <button key={tile.kind ?? "unknown"} type="button" onClick={() => press(kind === tile.kind ? null : tile.kind!)}
                 onPointerEnter={() => setHot(tile.kind)} onFocus={() => setHot(tile.kind)}
-                title={`${meta.label} · ${compactTokens(tile.tokens)}（${pct}%）${tile.floored ? " · 面积已放大便于点击" : ""}`}
+                title={tile.floored
+                  ? t("{label} · {tokens}（{pct}%） · 面积已放大便于点击", { label: t(meta.label), tokens: compactTokens(tile.tokens), pct })
+                  : t("{label} · {tokens}（{pct}%）", { label: t(meta.label), tokens: compactTokens(tile.tokens), pct })}
                 className={cn(
                   "absolute flex flex-col items-start justify-start gap-0.5 overflow-hidden text-left outline-none",
                   "focus-visible:outline-2 focus-visible:outline-jn-primary",
@@ -512,7 +535,7 @@ function CompositionArea({ detail, detailFailed, lastReady, onRetry, chart, part
                   borderRadius: 6,
                 }}>
                 <span className={cn("w-full truncate font-semibold", big ? "text-[13px]" : "text-[11px]")}>
-                  {meta.label}
+                  {t(meta.label)}
                 </span>
                 {mid && (
                   <span className={cn("w-full truncate tabular-nums opacity-80", big ? "text-[15px] font-semibold" : "text-[11px]")}>
@@ -540,7 +563,7 @@ function CompositionArea({ detail, detailFailed, lastReady, onRetry, chart, part
               onPointerEnter={() => setHot(part.kind)}
               onFocus={() => setHot(part.kind)}
               onBlur={() => setHot(null)}
-              aria-label={`${meta.label} ${compactTokens(part.tokens)}`}
+              aria-label={`${t(meta.label)} ${compactTokens(part.tokens)}`}
               className={cn(
                 "flex items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[11px] outline-none transition-colors duration-150",
                 "focus-visible:outline-2 focus-visible:outline-jn-primary",
@@ -549,7 +572,7 @@ function CompositionArea({ detail, detailFailed, lastReady, onRetry, chart, part
               )}
             >
               <span aria-hidden className={cn("size-[7px] shrink-0 rounded-[2px]", meta.fill)} />
-              <span className="whitespace-nowrap">{meta.label}</span>
+              <span className="whitespace-nowrap">{t(meta.label)}</span>
               <span className="tabular-nums">{compactTokens(part.tokens)}</span>
               {/* 悬停时补上占比——平时不占位置，避免图例跳动 */}
               {on && part.share != null && (
@@ -568,11 +591,11 @@ function CompositionArea({ detail, detailFailed, lastReady, onRetry, chart, part
         const isHot = hot !== null
         return (
           <p className={cn("text-[11px]", isHot ? "text-jn-text-3" : "text-jn-primary-ink")}>
-            {isHot ? "悬停：" : "已选："}
-            <b className="font-medium text-jn-text">{meta.label}</b>
+            {isHot ? t("悬停：") : t("已选：")}
+            <b className="font-medium text-jn-text">{t(meta.label)}</b>
             {" · "}{compactTokens(shown.tokens)}
-            {shown.share != null && `（${(shown.share * 100).toFixed(1)}%）`}
-            {!isHot && <span className="text-jn-text-3">　/　点击空白或「全部」清除筛选</span>}
+            {shown.share != null && ` (${(shown.share * 100).toFixed(1)}%)`}
+            {!isHot && <span className="text-jn-text-3">{" / "}{t("点击空白或「全部」清除筛选")}</span>}
           </p>
         )
       })()}
@@ -600,16 +623,17 @@ function ItemTable({ rows, counted, expanded, onToggle, snapshotId }: {
   onToggle: (key: string) => void
   snapshotId: number
 }) {
+  const { t } = useI18n()
   return (
     <div className="flex flex-col overflow-hidden rounded-xl border border-jn-line">
       <div className={cn("grid gap-3.5 bg-jn-surface px-4 py-2 text-[11px] text-jn-text-3", ITEM_GRID)}>
-        <span className="whitespace-nowrap">名称 / 来源</span>
-        <span className="whitespace-nowrap @max-[459px]:hidden">类别</span>
-        <span className="whitespace-nowrap">次数</span>
-        <span className="whitespace-nowrap">{counted ? "Token · 换算" : "Token · 估算"}</span>
-        <span className="whitespace-nowrap @max-[619px]:hidden">占输入</span>
+        <span className="whitespace-nowrap">{t("名称 / 来源")}</span>
+        <span className="whitespace-nowrap @max-[459px]:hidden">{t("类别")}</span>
+        <span className="whitespace-nowrap">{t("次数")}</span>
+        <span className="whitespace-nowrap">{counted ? t("Token · 换算") : t("Token · 估算")}</span>
+        <span className="whitespace-nowrap @max-[619px]:hidden">{t("占输入")}</span>
       </div>
-      {rows.length === 0 && <p className="border-t border-jn-line px-4 py-6 text-center text-[12px] text-jn-text-3">没有符合条件的条目。</p>}
+      {rows.length === 0 && <p className="border-t border-jn-line px-4 py-6 text-center text-[12px] text-jn-text-3">{t("没有符合条件的条目。")}</p>}
       {rows.map((row) => {
         const open = expanded.has(row.key)
         const meta = kindMeta(row.kind)
@@ -626,7 +650,7 @@ function ItemTable({ rows, counted, expanded, onToggle, snapshotId }: {
                   <span className="truncate text-[11px] text-jn-text-3" title={row.subtitle}>{row.subtitle}</span>
                 </span>
               </span>
-              <span className="text-[11px] text-jn-text-3 @max-[459px]:hidden">{meta.label}</span>
+              <span className="text-[11px] text-jn-text-3 @max-[459px]:hidden">{t(meta.label)}</span>
               <span className="text-[11px] tabular-nums text-jn-text-3">{row.countText}</span>
               <span className="text-[11px] tabular-nums text-jn-text-3">{compactTokens(row.tokens)}</span>
               <span className="@max-[619px]:hidden"><ShareCell share={row.share} fill={meta.fill} /></span>
@@ -668,6 +692,7 @@ function ShareCell({ share, fill }: { share: number | null; fill: string }) {
 
 /** 某个工具的单次返回（V10-05）：只有脱敏摘要，正文未采集 */
 function CallsPanel({ snapshotId, tool, counted }: { snapshotId: number; tool: string; counted: boolean }) {
+  const { t } = useI18n()
   const [calls, setCalls] = useState<ContextToolResultDto[] | null | undefined>(undefined)
   const [all, setAll] = useState(false)
   useEffect(() => {
@@ -675,18 +700,22 @@ function CallsPanel({ snapshotId, tool, counted }: { snapshotId: number; tool: s
     gatewayApi.contextToolItems(snapshotId, tool).then((rows) => { if (alive) setCalls(rows) }).catch(() => { if (alive) setCalls(null) })
     return () => { alive = false }
   }, [snapshotId, tool])
-  if (calls === undefined) return <div className="px-[42px] py-3 text-[11px] text-jn-text-3">正在读取单次返回…</div>
-  if (calls === null) return <div className="px-[42px] py-3 text-[11px] text-jn-danger">单次返回读取失败。</div>
+  if (calls === undefined) return <div className="px-[42px] py-3 text-[11px] text-jn-text-3">{t("正在读取单次返回…")}</div>
+  if (calls === null) return <div className="px-[42px] py-3 text-[11px] text-jn-danger">{t("单次返回读取失败。")}</div>
   const { lines, total, tokens } = callLines(calls, all ? null : CALLS_PREVIEW)
-  if (total === 0) return <div className="px-[42px] py-3 text-[11px] text-jn-text-3">这次请求没有记下 {tool} 的单次返回（每次请求最多记 200 条）。</div>
+  if (total === 0) return <div className="px-[42px] py-3 text-[11px] text-jn-text-3">{t("这次请求没有记下 {tool} 的单次返回（每次请求最多记 200 条）。", { tool })}</div>
   return (
     <div className="flex flex-col gap-2 bg-jn-surface/40 py-3 pl-[42px] pr-4">
       <div className="flex items-center gap-3 text-[11px] text-jn-text-3">
-        <span>本次输入保留 {total} 条返回 · 合计 {compactTokens(tokens)} Token（{counted ? "按实测换算" : "估算"}）</span>
+        <span>
+          {counted
+            ? t("本次输入保留 {total} 条返回 · 合计 {tokens} Token（按实测换算）", { total, tokens: compactTokens(tokens) })
+            : t("本次输入保留 {total} 条返回 · 合计 {tokens} Token（估算）", { total, tokens: compactTokens(tokens) })}
+        </span>
         <span className="flex-1" />
         {total > CALLS_PREVIEW && (
           <button type="button" onClick={() => setAll((value) => !value)} className="font-medium text-jn-primary-ink outline-none hover:underline focus-visible:outline-2 focus-visible:outline-jn-primary">
-            {all ? "只看最近几条" : `查看全部 ${total} 条 →`}
+            {all ? t("只看最近几条") : t("查看全部 {total} 条 →", { total })}
           </button>
         )}
       </div>
@@ -698,7 +727,7 @@ function CallsPanel({ snapshotId, tool, counted }: { snapshotId: number; tool: s
             <span className="shrink-0 tabular-nums text-jn-text-3">{line.tokens}</span>
           </span>
           <span className="text-[11px] text-jn-text">{line.summary}</span>
-          <span className="text-[11px] text-jn-text-3">{line.masked ? "已脱敏摘要（本机路径、用户名或凭证已替换）" : "摘要"}　/　正文未采集</span>
+          <span className="text-[11px] text-jn-text-3">{line.masked ? t("已脱敏摘要（本机路径、用户名或凭证已替换） / 正文未采集") : t("摘要 / 正文未采集")}</span>
         </div>
       ))}
     </div>

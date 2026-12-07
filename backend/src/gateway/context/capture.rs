@@ -192,8 +192,12 @@ impl Metered {
             return;
         }
         self.meter.finish();
-        let (input, output) = self.meter.parts();
-        capture.finish(Usage { input, output, cache_read: self.meter.cache_read() });
+        let (_, output) = self.meter.parts();
+        capture.finish(Usage {
+            input: self.meter.total_input_incl_cache(),
+            output,
+            cache_read: self.meter.cache_read(),
+        });
     }
 }
 

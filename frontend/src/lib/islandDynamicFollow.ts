@@ -9,6 +9,7 @@ import type {
   LocalActiveAccountDto,
   PlatformLiveBriefDto,
 } from "./api"
+import { t } from "../i18n/core.ts"
 
 /** 焦点 Agent 本轮结束后的防抖驻留时长：避免多工具交替停顿时主胶囊来回跳切 */
 export const FOCUS_END_HOLD_MS = 2_400
@@ -189,7 +190,7 @@ export function cycleDynamicFocus(
     holdUntilMs: null,
     switchCue: {
       kind: "agent",
-      label: `已切换至 ${platformLabel(nextPlatform)}`,
+      label: t("已切换至 {platform}", { platform: platformLabel(nextPlatform) }),
       untilMs: nowMs + SWITCH_CUE_MS,
     },
   }
@@ -285,11 +286,13 @@ export function stepDynamicFollow(
     if (changedAccount.state === "matched" && changedAccount.connection_name) {
       nextCue = {
         kind: "account",
-        label: `已跟随 · ${changedAccount.connection_name}`,
+        label: t("已跟随 · {name}", { name: changedAccount.connection_name }),
         untilMs: nowMs + SWITCH_CUE_MS,
       }
     } else if (changedAccount.state === "unregistered" && !isIgnored(changedAccount)) {
-      const prefix = changedAccount.source_agent ? `${changedAccount.source_agent} · 未收录` : "未保存凭证"
+      const prefix = changedAccount.source_agent
+        ? t("{agent} · 未收录", { agent: changedAccount.source_agent })
+        : t("未保存凭证")
       nextCue = {
         kind: "unregistered",
         label: `${prefix} · ${changedAccount.masked}`,
@@ -321,7 +324,7 @@ export function stepDynamicFollow(
           focusedPlatform = handoff.platform
           nextCue = {
             kind: "agent",
-            label: `已接力 · ${platformLabel(handoff.platform)}`,
+            label: t("已接力 · {platform}", { platform: platformLabel(handoff.platform) }),
             untilMs: nowMs + SWITCH_CUE_MS,
           }
         } else {

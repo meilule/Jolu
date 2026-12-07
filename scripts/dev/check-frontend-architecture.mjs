@@ -48,6 +48,7 @@ export const ENFORCED_DIRS = [
   "motion",
   "features",
   "theme",
+  "i18n",
   "components/island/demo",
   "views/island",
 ]

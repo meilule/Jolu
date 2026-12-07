@@ -1,0 +1,46 @@
+/** 动态来自后端 DTO / 探测 / 价目 / 额度窗口的中文短语译文（供 `translateDynamic()` 使用，不要求在前端存在静态 `t()` 调用）。 */
+export const dynamic: Record<string, string> = {
+  // Quota windows & units
+  "月额度": "Monthly Quota",
+  "当日额度": "Daily Quota",
+  "本期订阅额度": "Current Plan Quota",
+  "快速请求": "Fast Requests",
+  "慢速请求": "Slow Requests",
+  "不限量模型": "Unlimited Models",
+  "慢速不限量": "Slow Unlimited",
+  "赠送额度": "Bonus Quota",
+  "常规额度": "Regular Quota",
+  "官方返回": "Official",
+  "官方返回记录": "Official Records",
+  "本期活动": "Current Campaign",
+  "加购额度": "Add-on Quota",
+  "组织额度": "Org Quota",
+  "每日额度": "Daily Quota",
+  "每日免费额度": "Daily Free Quota",
+  "专属包 A": "Pack A",
+
+  // Pricing & FX
+  "内置参考价": "Built-in Reference Rate",
+
+  // Agent wiring & CLI update notices
+  "该工具不在接线范围": "This tool is not eligible for wiring",
+  "未找到用户目录": "User home directory not found",
+  "尚未安装或未生成配置文件": "Not installed or config file not generated yet",
+  "上次接线未完成；启动时会按配置文件的实际内容修复": "Previous connection incomplete; will repair from config on startup",
+  "新会话生效；已在运行的会话需重开": "Applies to new sessions; restart running sessions",
+  "保留 ChatGPT 登录时只改请求地址；需重启 Codex 后生效": "Updates endpoint only while keeping ChatGPT sign-in; restart Codex to take effect",
+  "接线期间改用网关 Key，断开时恢复原登录；需重启 Gemini 后生效": "Uses gateway key while connected and restores original sign-in on disconnect; restart Gemini to take effect",
+  "需重启该工具后生效": "Restart the tool to take effect",
+  "需重启 ZCode 后生效": "Restart ZCode to take effect",
+  "需重启 Kimi 后生效": "Restart Kimi to take effect",
+  "新会话生效；已打开的会话保持原模型": "Applies to new sessions; open sessions keep their current model",
+  "Pencil 启动时读自定义模型：重启 Pencil 后在模型选择器里选 Jolu 的模型": "Pencil reads custom models on startup: restart Pencil and select a Jolu model in the picker",
+  "Antigravity CLI 只从环境变量读取网关地址与 Key：用同目录生成的 jolu-agy.cmd 启动；直接运行 agy 不经过模型路由": "Antigravity CLI reads gateway settings from env vars only: launch via jolu-agy.cmd in the same folder; running agy directly bypasses Model Routing",
+  "重启 WorkBuddy 后生效（它只在启动时读这个文件）": "Restart WorkBuddy to take effect (only read on startup)",
+  "由工具自身或桌面客户端管理升级": "Updates are managed by the tool or desktop client itself",
+  "安装方式未能识别：请按官方文档升级，避免用错包管理器": "Unrecognized install method: please upgrade via official docs to avoid package manager mismatches",
+  "桌面客户端：请打开客户端内置更新器升级（本机未检测到 winget）": "Desktop client: use the in-app updater (winget not found on this machine)",
+  "探测超时，稍后重试": "Detection timed out, please try again later",
+  "通过 Volta 安装：请使用 volta install 升级": "Installed via Volta: upgrade with volta install",
+  "通过 Yarn 安装：请使用 yarn global upgrade 升级": "Installed via Yarn: upgrade with yarn global upgrade",
+}

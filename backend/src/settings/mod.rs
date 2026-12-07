@@ -612,4 +612,20 @@ mod tests {
         std::fs::remove_file(dir.join("settings.json")).unwrap();
         std::fs::remove_dir_all(dir).unwrap();
     }
+
+    #[test]
+    fn language_defaults_to_zh_cn_and_validates_supported_values() {
+        let old: Settings = serde_json::from_str(r#"{"island_platform":"claude","dnd":false,"island_visible":true}"#).unwrap();
+        assert_eq!(old.language, "zh-CN");
+        assert_eq!(Settings::default().language, "zh-CN");
+        assert!(validate_language("zh-CN").is_ok());
+        assert!(validate_language("en").is_ok());
+        assert!(validate_language("system").is_ok());
+        assert!(validate_language("fr").is_err());
+        assert_eq!(resolve_language("en"), "en");
+        assert_eq!(resolve_language("zh-CN"), "zh-CN");
+        assert_eq!(resolve_language("unknown"), "zh-CN");
+        assert!(is_english("en"));
+        assert!(!is_english("zh-CN"));
+    }
 }

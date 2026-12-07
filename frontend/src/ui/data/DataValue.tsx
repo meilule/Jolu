@@ -30,6 +30,7 @@
  */
 import type { ReactNode } from "react"
 import { cn } from "@/lib/utils"
+import { useI18n } from "@/i18n"
 import { AnimatedNumber } from "@/motion"
 
 /** 数字格式化。默认按千分位，调用方可传 compact（1.2K）这类格式。 */
@@ -66,14 +67,15 @@ export type DataValueProps =
 const NUMBER = "tnum font-mono text-[15px] font-semibold"
 
 export function DataValue(props: DataValueProps) {
+  const { t } = useI18n()
   // ── 未知 / 失败 / 不支持：没有数字，只有占位符与一句说明 ──
   if (props.state !== "value" && props.state !== "zero" && props.state !== "estimated" && props.state !== "stale") {
     const { note, className } = props
     const failed = props.state === "failed"
     const text =
-      props.state === "unknown" ? "—" : props.state === "failed" ? "—" : "不支持"
+      props.state === "unknown" ? "—" : props.state === "failed" ? "—" : t("不支持")
     const label =
-      note ?? (props.state === "unknown" ? "未知" : props.state === "failed" ? "采集失败" : undefined)
+      note ?? (props.state === "unknown" ? t("未知") : props.state === "failed" ? t("采集失败") : undefined)
     return (
       <span className={cn("inline-flex items-baseline gap-1.5", className)}>
         <span className={cn(NUMBER, failed ? "text-jn-danger" : "text-jn-text-3")}>{text}</span>
@@ -94,10 +96,10 @@ export function DataValue(props: DataValueProps) {
       {estimated && <span className="text-jn-text-3 text-[15px]">≈</span>}
       <AnimatedNumber value={props.value} format={format} className={cn(NUMBER, stale ? "text-jn-text-3" : "text-jn-text")} />
       {unit && <span className="text-[11px] text-jn-text-3">{unit}</span>}
-      {estimated && <span className="text-[11px] text-jn-text-3">{note ?? "估算"}</span>}
+      {estimated && <span className="text-[11px] text-jn-text-3">{note ?? t("估算")}</span>}
       {stale && (
         <span className="text-[11px] text-jn-text-3">
-          {note ?? `已过期 · ${props.age}`}
+          {note ?? t("已过期 · {age}", { age: props.age })}
         </span>
       )}
     </span>

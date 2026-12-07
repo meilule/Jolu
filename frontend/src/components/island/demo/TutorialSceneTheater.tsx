@@ -1,3 +1,4 @@
+import { useI18n } from "@/i18n"
 import type { IslandLinkageDto } from "@/lib/api"
 import type { BotExpr, BotProp } from "@/lib/botExpression"
 import type { TutorialBeatId } from "@/lib/islandDemoModel"
@@ -25,6 +26,7 @@ export function TutorialSceneTheater({
   manualPokeExpr: BotExpr | null
   onPoke: () => void
 }) {
+  const { t } = useI18n()
   const propsOn = Boolean(linkage.props_theater)
   const confettiOn = Boolean(linkage.milestone_confetti)
   const pokeOn = Boolean(linkage.poke_reaction)
@@ -74,18 +76,18 @@ export function TutorialSceneTheater({
               <>
                 <Icon name="coffee" size="sm" className={propsOn ? "text-jn-warning" : "opacity-45"} />
                 <span className="text-[13px] font-bold">
-                  {propsOn ? (showCoffee ? "深夜加班 · 递上热咖啡" : "23:10 持续编码中…") : "道具小剧场已关闭"}
+                  {propsOn ? (showCoffee ? t("深夜加班 · 递上热咖啡") : t("23:10 持续编码中…")) : t("道具小剧场已关闭")}
                 </span>
               </>
             ) : beatId === "confetti" ? (
               <>
                 <Icon name="celebrate" size="sm" className={confettiOn ? "text-jn-warning" : "opacity-45"} />
                 <span className="tnum font-mono text-[13px] font-bold">
-                  {subPhase === 0 ? "今日 998K Token" : "今日突破 1.00M Token"}
+                  {subPhase === 0 ? t("今日 998K Token") : t("今日突破 1.00M Token")}
                 </span>
                 {showConfetti && (
                   <span className="rounded-full bg-jn-primary/20 px-2 py-0.5 text-[10.5px] font-semibold text-jn-primary">
-                    1M 勋章
+                    {t("1M 勋章")}
                   </span>
                 )}
               </>
@@ -94,19 +96,19 @@ export function TutorialSceneTheater({
                 <Icon name="smile" size="sm" className={pokeOn ? "text-jn-primary" : "opacity-45"} />
                 <span className="text-[13px] font-bold">
                   {!pokeOn
-                    ? "戳一戳反应已关闭"
+                    ? t("戳一戳反应已关闭")
                     : subPhase === 0
-                      ? "空闲待命中 · 试着戳我"
+                      ? t("空闲待命中 · 试着戳我")
                       : subPhase === 1
-                        ? "单击 1× · 眨眼回应！"
-                        : "连戳 3× · 害羞挤眼 > <"}
+                        ? t("单击 1× · 眨眼回应！")
+                        : t("连戳 3× · 害羞挤眼 > <")}
                 </span>
               </>
             ) : (
               <>
                 <Icon name="trophy" size="sm" className={recapOn ? "text-jn-warning" : "opacity-45"} />
                 <span className="text-[13px] font-bold">
-                  {recapOn ? "18:30 空闲 · 今日回顾已就绪" : "今日回顾已关闭"}
+                  {recapOn ? t("18:30 空闲 · 今日回顾已就绪") : t("今日回顾已关闭")}
                 </span>
               </>
             )}
@@ -126,7 +128,7 @@ export function TutorialSceneTheater({
               className="flex h-[42px] items-center gap-2 border border-white/15 px-3.5 text-xs font-semibold"
             >
               <Icon name="coffee" size="sm" className="text-jn-primary" />
-              <span>深夜写码辛苦啦 · 记得喝口水</span>
+              <span>{t("深夜写码辛苦啦 · 记得喝口水")}</span>
             </m.div>
           )}
         </Presence>
@@ -146,12 +148,12 @@ export function TutorialSceneTheater({
           >
             <span className="inline-flex items-center gap-1.5 font-bold text-jn-primary">
               <Icon name="trophy" size="sm" />
-              今日回顾卡
+              {t("今日回顾卡")}
             </span>
-            <span className="tnum font-mono opacity-90">总计 1.86M</span>
-            <span className="opacity-70">· 连续活跃 5 天</span>
+            <span className="tnum font-mono opacity-90">{t("总计 1.86M")}</span>
+            <span className="opacity-70">{t("· 连续活跃 5 天")}</span>
             <span className="rounded-full bg-jn-warning/20 px-2 py-0.5 text-[10.5px] font-semibold text-jn-warning">
-              解锁 3 项成就
+              {t("解锁 3 项成就")}
             </span>
           </m.div>
         )}
@@ -163,7 +165,7 @@ export function TutorialSceneTheater({
         y={subPhase === 0 ? 18 : 6}
         pressing={subPhase >= 1}
         rippleKey={subPhase}
-        label={!pokeOn ? "点击无彩蛋" : subPhase === 0 ? "准备戳 Bot" : subPhase === 1 ? "单击眨眼" : "连戳 3 次！"}
+        label={!pokeOn ? t("点击无彩蛋") : subPhase === 0 ? t("准备戳 Bot") : subPhase === 1 ? t("单击眨眼") : t("连戳 3 次！")}
         reduced={reduced}
       />
     </div>

@@ -8,6 +8,7 @@
  */
 import { cn } from "@/lib/utils"
 import { isTauri } from "@/lib/api"
+import { useI18n } from "@/i18n"
 import { useSettings } from "@/hooks/useSettings"
 import { useConnections } from "@/hooks/useConnections"
 import { useQuota } from "@/hooks/useQuota"
@@ -22,6 +23,7 @@ export function SidebarIslandCard({
   collapsed: boolean
   onOpenIsland: () => void
 }) {
+  const { t } = useI18n()
   const { settings } = useSettings()
   const { connections } = useConnections()
   const target = settings.island_connection_id
@@ -46,17 +48,20 @@ export function SidebarIslandCard({
     : null
   const title = target
     ? `${platformName} · ${target.baseName}`
-    : settings.island_connection_name || "灵动岛"
+    : settings.island_connection_name || t("灵动岛")
 
   const cloneCount = settings.island_clones?.length ?? 0
   const visible = settings.island_visible
+  const baseSubtitle = usedPercent !== null
+    ? t("剩余 {percent}%", { percent: remaining ?? 0 })
+    : target
+      ? (target.kind === "api" ? t("API Key · 额度不可查") : t("暂无额度读数"))
+      : t("灵动岛运行中")
   const subtitle = !visible
-    ? "灵动岛已隐藏 · 点击设置"
-    : usedPercent !== null
-      ? `剩余 ${remaining}%${cloneCount > 0 ? ` · ${cloneCount + 1} 个岛` : ""}`
-      : target
-        ? `${target.kind === "api" ? "API Key · 额度不可查" : "暂无额度读数"}${cloneCount > 0 ? ` · ${cloneCount + 1} 个岛` : ""}`
-        : `灵动岛运行中${cloneCount > 0 ? ` · ${cloneCount + 1} 个岛` : ""}`
+    ? t("灵动岛已隐藏 · 点击设置")
+    : cloneCount > 0
+      ? t("{status} · {count} 个岛", { status: baseSubtitle, count: cloneCount + 1 })
+      : baseSubtitle
 
   if (collapsed) {
     return (
@@ -65,7 +70,7 @@ export function SidebarIslandCard({
           variant="icon"
           type="button"
           onClick={onOpenIsland}
-          aria-label={`灵动岛状态：${title}`}
+          aria-label={t("灵动岛状态：{title}", { title })}
           className="jn-interactive flex h-12 w-full items-center justify-center rounded-2xl bg-jn-primary-wash hover:brightness-[0.98]"
         >
           <QuotaRing usedPercent={usedPercent} size="sm" />

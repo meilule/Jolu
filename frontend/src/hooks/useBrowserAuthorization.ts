@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { api, type LoginDetectionDto } from "@/lib/api"
+import { t } from "@/i18n"
 
 /** 授权 ID 不是凭证；换平台、换区域、关闭时取消，迟到结果不能覆盖当前草稿。 */
 export function useBrowserAuthorization(platform: string, edition: string, enabled: boolean) {
@@ -53,7 +54,7 @@ export function useBrowserAuthorization(platform: string, edition: string, enabl
         const status = await api.browserAuthorizationStatus(current)
         if (request !== revision.current) return
         if (status.state === "ready" && status.detection?.found) { setDetection(status.detection); return }
-        if (status.state !== "waiting") throw new Error(status.message ?? "授权未完成，请重新发起")
+        if (status.state !== "waiting") throw new Error(status.message ?? t("授权未完成，请重新发起"))
         setMessage(status.message)
         setLoginUrl(status.login_url ?? null)
         await new Promise(resolve => window.setTimeout(resolve, 2_000))
@@ -66,7 +67,7 @@ export function useBrowserAuthorization(platform: string, edition: string, enabl
   }
 
   const save = async (name: string, serve = true) => {
-    if (!id.current || !detection?.found) throw new Error("浏览器授权尚未验证通过")
+    if (!id.current || !detection?.found) throw new Error(t("浏览器授权尚未验证通过"))
     return api.saveBrowserConnection(id.current, name, serve)
   }
   return { pending, detection, error, message, loginUrl, supported, start, cancel, save }

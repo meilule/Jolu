@@ -1,6 +1,7 @@
 import { Icon } from "@/icons"
 import { cn } from "@/lib/utils"
 import type { WiringFileDiffDto } from "@/lib/gatewayApi"
+import { useI18n } from "@/i18n"
 
 /**
  * 写入预览 / 写入的改动 —— 设计稿 R1-33「差异」卡。
@@ -13,6 +14,7 @@ import type { WiringFileDiffDto } from "@/lib/gatewayApi"
  * 行号列因此不显示数字（画板有，数据没有，标「待确认」）。
  */
 export function DiffView({ file, caption }: { file: WiringFileDiffDto; caption: string }) {
+  const { t } = useI18n()
   const added = file.lines.filter((line) => line.op === "+").length
   const removed = file.lines.filter((line) => line.op === "-").length
   return (
@@ -26,7 +28,7 @@ export function DiffView({ file, caption }: { file: WiringFileDiffDto; caption: 
         {removed > 0 && <span className="shrink-0 text-[12px] font-semibold text-jn-danger">−{removed}</span>}
       </header>
       <div className="max-h-[420px] overflow-auto py-2">
-        {file.lines.length === 0 && <p className="px-4 py-2 text-[11px] text-jn-text-3">没有改动</p>}
+        {file.lines.length === 0 && <p className="px-4 py-2 text-[11px] text-jn-text-3">{t("没有改动")}</p>}
         {file.lines.map((line, index) => (
           <div
             key={index}

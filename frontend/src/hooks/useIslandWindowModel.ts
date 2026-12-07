@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { translateDynamic, useI18n } from "@/i18n"
 import { EVENTS } from "@/lib/events"
 import type { DeltaPhase } from "@/components/island/TokenDelta"
 import type { IslandData } from "@/components/island/UsageIsland"
@@ -64,6 +65,7 @@ export interface IslandWindowModelInput {
  * 数据表达式与拆分前逐字一致——拆容器不能顺带改数据语义。
  */
 export function useIslandWindowModel({ capsule, mode, peek, dragging }: IslandWindowModelInput) {
+  const { t, intlLocale, locale } = useI18n()
   const [quotaNow, setQuotaNow] = useState(() => Date.now())
 
   useEffect(() => {
@@ -212,7 +214,7 @@ export function useIslandWindowModel({ capsule, mode, peek, dragging }: IslandWi
         ignoredUnregistered: ignoredUnregKeys,
         nowMs: Math.max(quotaNow, dynamicClock),
       },
-      (plat) => platformConfig(plat as PlatformId).name,
+      (plat) => translateDynamic(platformConfig(plat as PlatformId).name),
     )
     followStateRef.current = out.state
     if (out.refreshQuotaConnectionId) {
@@ -232,6 +234,7 @@ export function useIslandWindowModel({ capsule, mode, peek, dragging }: IslandWi
     ignoredUnregKeys,
     quotaNow,
     dynamicClock,
+    locale,
   ])
 
   // 到期自动唤醒防抖驻留（2.4s）与轻提示（1.5s），无需轮询
@@ -239,7 +242,7 @@ export function useIslandWindowModel({ capsule, mode, peek, dragging }: IslandWi
     const deadlines = [
       dynamicOut.state.holdUntilMs,
       dynamicOut.activeCue?.untilMs ?? null,
-    ].filter((t): t is number => t !== null)
+    ].filter((ms): ms is number => ms !== null)
     if (deadlines.length === 0) return
     const earliest = Math.min(...deadlines)
     const waitMs = Math.max(20, earliest - Date.now() + 15)
@@ -254,11 +257,11 @@ export function useIslandWindowModel({ capsule, mode, peek, dragging }: IslandWi
     followStateRef.current = cycleDynamicFocus(
       followStateRef.current,
       activePlatforms,
-      (plat) => platformConfig(plat as PlatformId).name,
+      (plat) => translateDynamic(platformConfig(plat as PlatformId).name),
       Date.now(),
     )
     setDynamicClock(Date.now())
-  }, [liveOverview, linkage.strict_writing])
+  }, [liveOverview, linkage.strict_writing, locale])
 
   const dynamicConnection = followActiveEnabled && dynamicOut.targetConnectionId
     ? connections.find((c) => c.id === dynamicOut.targetConnectionId && c.status !== "paused") ?? null
@@ -321,8 +324,8 @@ export function useIslandWindowModel({ capsule, mode, peek, dragging }: IslandWi
       writeIgnoredUnregistered(next)
       return next
     })
-    setEnrollNotice({ tone: "ok", text: "已忽略此凭证，当前仅展示本机统计" })
-  }, [dynamicOut.unregisteredLocal])
+    setEnrollNotice({ tone: "ok", text: t("已忽略此凭证，当前仅展示本机统计") })
+  }, [dynamicOut.unregisteredLocal, t])
 
   const handleRestoreIgnoredUnregistered = useCallback(() => {
     const key = dynamicOut.ignoredCredentialKey
@@ -346,10 +349,10 @@ export function useIslandWindowModel({ capsule, mode, peek, dragging }: IslandWi
         if (!followActiveEnabled && enrolled.platform === ownProfile.platform) {
           await api.setIslandConnection(enrolled.connection_id, cloneId).catch(() => {})
         }
-        const modelHint = enrolled.models_fetched > 0 ? `（已同步 ${enrolled.models_fetched} 个模型）` : ""
+        const modelHint = enrolled.models_fetched > 0 ? t("（已同步 {count} 个模型）", { count: enrolled.models_fetched }) : ""
         setEnrollNotice({
           tone: enrolled.warning ? "warn" : "ok",
-          text: enrolled.warning ?? `已收录「${enrolled.name}」${modelHint}`,
+          text: enrolled.warning ?? t("已收录「{name}」{modelHint}", { name: enrolled.name, modelHint }),
         })
       })
       .catch((err) => {
@@ -358,7 +361,7 @@ export function useIslandWindowModel({ capsule, mode, peek, dragging }: IslandWi
       .finally(() => {
         setEnrollingLocal(false)
       })
-  }, [dynamicOut.unregisteredLocal, enrollingLocal, followActiveEnabled, ownProfile.platform, cloneId])
+  }, [dynamicOut.unregisteredLocal, enrollingLocal, followActiveEnabled, ownProfile.platform, cloneId, t])
 
   const active = safeguardUnregistered
     ? null
@@ -599,7 +602,7 @@ export function useIslandWindowModel({ capsule, mode, peek, dragging }: IslandWi
       .flatMap((b) =>
         b.sessions.slice(0, 3).map((s) => ({
           platform: b.platform as PlatformId,
-          platformName: platformConfig(b.platform as PlatformId).name,
+          platformName: translateDynamic(platformConfig(b.platform as PlatformId).name),
           id: s.session_id,
           title: s.title,
           state: (s.state !== "recent" ? s.state : "unknown") as "running" | "done" | "failed" | "unknown",
@@ -608,15 +611,15 @@ export function useIslandWindowModel({ capsule, mode, peek, dragging }: IslandWi
           confidence: s.attribution?.confidence ?? "platform",
         })),
       )
-  }, [primaryDynamicScope, mode, liveOverview, islandPlatform])
+  }, [primaryDynamicScope, mode, liveOverview, islandPlatform, locale])
 
   const concurrentPeersView = useMemo(
     () =>
       dynamicOut.concurrentPeers.map((p) => ({
         ...p,
-        platformName: platformConfig(p.platform as PlatformId).name,
+        platformName: translateDynamic(platformConfig(p.platform as PlatformId).name),
       })),
-    [dynamicOut.concurrentPeers],
+    [dynamicOut.concurrentPeers, locale],
   )
 
   const approvalAlertView = useMemo(() => {
@@ -624,16 +627,33 @@ export function useIslandWindowModel({ capsule, mode, peek, dragging }: IslandWi
     if (!alert) return null
     return {
       platform: alert.platform,
-      platformName: platformConfig(alert.platform as PlatformId).name,
+      platformName: translateDynamic(platformConfig(alert.platform as PlatformId).name),
       kind: alert.kind,
       sessionId: alert.session_id,
       summary: alert.summary,
     }
-  }, [dynamicOut.approvalAlert])
+  }, [dynamicOut.approvalAlert, locale])
 
-  const fallbackPlatformName = platformConfig(islandPlatform as PlatformId).name
+  const fallbackPlatformName = translateDynamic(platformConfig(islandPlatform as PlatformId).name)
   const displayPlatformName = active ? connectionDisplayLabel(active, fallbackPlatformName) : fallbackPlatformName
   const displayLogoId = active ? connectionLogoId(active) : (islandPlatform as PlatformId)
+
+  const sourceParts: string[] = []
+  if (collection.status && !collection.status.ok) {
+    sourceParts.push(t("采集异常：{errors}", { errors: collection.status.errors.join(t("；")) }))
+  }
+  if (officialApiUsage.state?.state === "ok") {
+    sourceParts.push(t("API 用量来源：{source}", { source: officialApiUsage.state.source }))
+  }
+  sourceParts.push(t("统计来源：本机 {platform} 会话记录（无法按账号区分）", { platform: fallbackPlatformName }))
+  sourceParts.push(
+    live.activityKind === "running"
+      ? t("按本轮开始／结束事件及会话存活状态判断；思考、等待输入及压缩期间保留会话与 Token")
+      : islandPlatform === "zcode"
+        ? t("{seconds} 秒内有新记录视为最近活跃；完成 / 失败 / 运行中按本机库的请求状态标注", { seconds: live.activeWindowSeconds })
+        : t("{seconds} 秒内有新记录视为最近活跃", { seconds: live.activeWindowSeconds }),
+  )
+  const sourceText = sourceParts.join(" · ")
 
   const data: IslandData = isTauri || live.live
     ? {
@@ -644,8 +664,8 @@ export function useIslandWindowModel({ capsule, mode, peek, dragging }: IslandWi
         // 部分覆盖时把说明接到 message 末尾，避免同屏出现两种口径。
         localMetrics: nativeMonitor ? {
           token: todayView.text,
-          credits: sourceMetrics.data?.credits?.toLocaleString("zh-CN", { maximumFractionDigits: 4 }) ?? null,
-          message: todayView.note ? `${todayView.note}；本机留存记录，上报积分不等于余额。` : "本机留存记录；上报积分不等于余额。",
+          credits: sourceMetrics.data?.credits?.toLocaleString(intlLocale, { maximumFractionDigits: 4 }) ?? null,
+          message: todayView.note ? t("{note}；本机留存记录，上报积分不等于余额。", { note: todayView.note }) : t("本机留存记录；上报积分不等于余额。"),
         } : undefined,
         kind: islandKind,
         // Auth 保持额度布局；未知值不回退成 API 用量。
@@ -653,7 +673,7 @@ export function useIslandWindowModel({ capsule, mode, peek, dragging }: IslandWi
         // fetch-only 平台（Grok / ZCode / WorkBuddy 等）的后端同样返回 QuotaWindow[]，
         // 此前用 remainingMetrics 文本行渲染导致同一个岛上有两套订阅样式。
         quotas: islandKind === "auth" && islandPlatform === "codex" && quotaWindows
-          ? authQuotaRows(quotaWindows, "账号额度接口未返回该窗口")
+          ? authQuotaRows(quotaWindows, t("账号额度接口未返回该窗口"))
           : quotaWindows ?? undefined,
         quotaUnavailable: !quotaWindows,
         connected: localQuotaPlatform || Boolean(active && active.status !== "paused"),
@@ -678,44 +698,52 @@ export function useIslandWindowModel({ capsule, mode, peek, dragging }: IslandWi
           ? { kind: dynamicOut.activeCue.kind, label: dynamicOut.activeCue.label }
           : null,
         // 4.2b：短时信号（免打扰或减少动效时只改颜色）、跟随主窗口
-        signal: signal ? { kind: signal.kind, label: SIGNAL_LABEL[signal.kind], at: signal.at, motion: !settings.dnd && !settings.reduce_motion } : null,
-        following: followed ? { label: `跟随中：${mainContext?.page === "usage" ? "用量" : mainContext?.page === "providers" ? "供应商" : "主窗口"} · ${followed.name}`, onUnfollow: () => setUnfollowed(contextKey) } : null,
+        signal: signal ? { kind: signal.kind, label: t(SIGNAL_LABEL[signal.kind]), at: signal.at, motion: !settings.dnd && !settings.reduce_motion } : null,
+        following: followed
+          ? {
+              label: t("跟随中：{page} · {name}", {
+                page: mainContext?.page === "usage" ? t("用量") : mainContext?.page === "providers" ? t("供应商") : t("主窗口"),
+                name: followed.name,
+              }),
+              onUnfollow: () => setUnfollowed(contextKey),
+            }
+          : null,
         // 只有真正发起了额度查询、且结果是失败类状态时才算查询失败；不支持与加载中不算
         queryFailed: (localQuotaPlatform || Boolean(queries.quota)) && !displayQuota.loading
           && Boolean(displayQuota.state) && !["ok", "unsupported"].includes(displayQuota.state!.state),
-        quotaMessage: active?.status === "paused" ? "连接已断开，请在设置中重新连接"
-          : quota.stale ? "额度可能已过期，请刷新"
-          : quota.loading && !quotaWindows ? "正在查询额度…"
+        quotaMessage: active?.status === "paused" ? t("连接已断开，请在设置中重新连接")
+          : quota.stale ? t("额度可能已过期，请刷新")
+          : quota.loading && !quotaWindows ? t("正在查询额度…")
           : quota.state && quota.state.state !== "ok" ? quota.state.reason
-          : islandPlatform !== "grok" && quotaWindows && !quotaWindows.some(w => w.key === "5h") ? "当前连接未提供 5h 额度"
-          : !quotaWindows && islandKind === "auth" ? "暂无额度信息" : undefined,
+          : islandPlatform !== "grok" && quotaWindows && !quotaWindows.some(w => w.key === "5h") ? t("当前连接未提供 5h 额度")
+          : !quotaWindows && islandKind === "auth" ? t("暂无额度信息") : undefined,
         apiToday: {
-          tokenLabel: officialApiUsage.state?.state === "ok" ? "组织今日 Token" : "本机今日 Token",
+          tokenLabel: officialApiUsage.state?.state === "ok" ? t("组织今日 Token") : t("本机今日 Token"),
           token: officialApiUsage.state?.state === "ok"
-            ? `${officialApiUsage.state.total_tokens.toLocaleString("en-US")} Token`
+            ? t("{tokens} Token", { tokens: officialApiUsage.state.total_tokens.toLocaleString(intlLocale) })
             : todayView.text,
           ...islandCost(officialApiUsage.state?.state === "ok" ? officialApiUsage.state.cost_usd : null, localCost),
         },
         balanceText: queries.balance && balance.state?.state === "ok" ? `${balance.state.balance.toFixed(2)} ${balance.state.currency}` : undefined,
         balanceLevel: queries.balance && balance.state?.state === "ok" ? (balance.state.balance <= 0 ? "empty" : "healthy") : undefined,
         balanceTimeText: queries.balance && balance.state?.state === "ok" ? balanceSnapshotTime(balance.fetchedAt) ?? undefined : undefined,
-        apiMessage: islandKind !== "api" ? undefined : active?.status === "paused" ? "连接已断开，当前仅显示本机统计"
-          : !active ? "请先在连接管理中启用连接，当前仅显示本机统计"
-          : queries.balance ? balance.stale ? "余额可能已过期，请刷新" : balance.state && balance.state.state !== "ok" ? balance.state.reason : undefined
+        apiMessage: islandKind !== "api" ? undefined : active?.status === "paused" ? t("连接已断开，当前仅显示本机统计")
+          : !active ? t("请先在连接管理中启用连接，当前仅显示本机统计")
+          : queries.balance ? balance.stale ? t("余额可能已过期，请刷新") : balance.state && balance.state.state !== "ok" ? balance.state.reason : undefined
           : officialApiUsage.state?.state === "ok" ? officialApiUsage.state.cost_reason ?? undefined
-          : officialApiUsage.state?.reason ?? (officialApiUsage.loading ? "正在查询组织用量，暂显示本机统计" : undefined),
+          : officialApiUsage.state?.reason ?? (officialApiUsage.loading ? t("正在查询组织用量，暂显示本机统计") : undefined),
         todayTokenText: todayView.text,
         todayTokenNote: todayView.note,
         connectionLabel: active?.name ?? (profile.connection_id
-          ? `${profile.connection_name ?? "所选连接"}（不可用）`
+          ? t("{name}（不可用）", { name: profile.connection_name ?? t("所选连接") })
           : conn.label ?? undefined),
         sessions: islandSessions,
         sessionStatusUnknown: sourceFailed,
         sessionCountText: sourceFailed && live.sessions.length > 0
-          ? `${live.sessions.length} 个会话状态未知`
+          ? t("{count} 个会话状态未知", { count: live.sessions.length })
           : live.activityCountText,
         sessionSectionTitle: sourceFailed && live.sessions.length > 0
-          ? `${live.sessions.length} 个会话状态未知`
+          ? t("{count} 个会话状态未知", { count: live.sessions.length })
           : live.activityCountText ?? undefined,
         // 逐帧追数由叶子组件经 LiveCountsContext 订阅，岛体本身不随每帧重渲染
         deltaCountKey: "total",
@@ -733,15 +761,15 @@ export function useIslandWindowModel({ capsule, mode, peek, dragging }: IslandWi
         carriedSource,
         carriedCountKey,
         status: safeguardUnregistered && dynamicOut.unregisteredLocal
-          ? { tone: "warn", label: `本机未保存凭证（${dynamicOut.unregisteredLocal.masked}）` }
+          ? { tone: "warn", label: t("本机未保存凭证（{masked}）", { masked: dynamicOut.unregisteredLocal.masked }) }
           : effectiveLocalOnlyMode === "external_proxy"
-            ? { tone: "success", label: "外部代理托管 · 仅本机统计" }
+            ? { tone: "success", label: t("外部代理托管 · 仅本机统计") }
             : effectiveLocalOnlyMode === "ignored_unregistered"
-              ? { tone: "success", label: "已忽略此凭证 · 仅本机统计" }
+              ? { tone: "success", label: t("已忽略此凭证 · 仅本机统计") }
               : nativeMonitor && active?.status === "connected"
-                ? { tone: "success", label: "本机监控" }
+                ? { tone: "success", label: t("本机监控") }
                 : islandConnectionStatus(active?.status ?? null, false, Boolean(profile.connection_id)),
-        sourceText: `${collection.status && !collection.status.ok ? `采集异常：${collection.status.errors.join("；")} · ` : ""}${officialApiUsage.state?.state === "ok" ? `API 用量来源：${officialApiUsage.state.source} · ` : ""}统计来源：本机 ${fallbackPlatformName} 会话记录（无法按账号区分）· ${live.activityKind === "running" ? "按本轮开始／结束事件及会话存活状态判断；思考、等待输入及压缩期间保留会话与 Token" : islandPlatform === "zcode" ? `${live.activeWindowSeconds} 秒内有新记录视为最近活跃；完成 / 失败 / 运行中按本机库的请求状态标注` : `${live.activeWindowSeconds} 秒内有新记录视为最近活跃`}`,
+        sourceText,
       }
     : {
         platform: "claude",
@@ -754,8 +782,8 @@ export function useIslandWindowModel({ capsule, mode, peek, dragging }: IslandWi
         deltaText: TOTAL_DELTA_TEXT,
         deltaPhase: "hold" as DeltaPhase,
         todayTokenText: "12.84M",
-        status: { tone: "success", label: "已连接" },
-        sourceText: `统计来源：${LOCAL_SOURCE.name}（${LOCAL_SOURCE.scope}）· 设计示例`,
+        status: { tone: "success", label: t("已连接") },
+        sourceText: t("统计来源：{name}（{scope}）· 设计示例", { name: LOCAL_SOURCE.name, scope: LOCAL_SOURCE.scope }),
       }
 
   const mainWindowCenter = followed && mainContext?.main_center

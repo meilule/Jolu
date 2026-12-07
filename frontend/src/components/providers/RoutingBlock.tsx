@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react"
+import { useI18n } from "@/i18n"
 import { cn } from "@/lib/utils"
 import { api, isTauri, listenEvent } from "@/lib/api"
 import { EVENTS } from "@/lib/events"
@@ -80,6 +81,7 @@ export function useRoutingIndex(): RoutingIndex {
 }
 
 function useServeToggle(account: Connection, onChanged: () => void, hasModels: () => boolean) {
+  const { t } = useI18n()
   const toast = useToast()
   const [busy, setBusy] = useState(false)
   const toggle = async () => {
@@ -88,7 +90,7 @@ function useServeToggle(account: Connection, onChanged: () => void, hasModels: (
     const turningOn = !account.serve_enabled
     try {
       await gatewayApi.setServe(account.id, turningOn)
-      toast.success(turningOn ? `已把 ${account.baseName} 加入模型池` : `已把 ${account.baseName} 移出模型池`)
+      toast.success(turningOn ? t("已把 {name} 加入模型池", { name: account.baseName }) : t("已把 {name} 移出模型池", { name: account.baseName }))
       onChanged()
       const alreadyHasModels = hasModels()
       if (turningOn && canLiveFetchAccount(account) && (!alreadyHasModels || account.platformId === "codex")) {
@@ -97,12 +99,12 @@ function useServeToggle(account: Connection, onChanged: () => void, hasModels: (
           onChanged()
         } catch (error) {
           if (!alreadyHasModels) {
-            toast.danger("模型清单还没拉到", `${String(error)}。可在模型池中点「刷新模型」重试`)
+            toast.danger(t("模型清单还没拉到"), t("{error}。可在模型池中点「刷新模型」重试", { error: String(error) }))
           }
         }
       }
     } catch (error) {
-      toast.danger("操作失败", String(error))
+      toast.danger(t("操作失败"), String(error))
     } finally {
       setBusy(false)
     }
@@ -120,6 +122,7 @@ export function ZcodeChannelRow({
   compact?: boolean
   onChanged: () => void
 }) {
+  const { t } = useI18n()
   const toast = useToast()
   const [busy, setBusy] = useState(false)
   const current = account.startChannel ?? "auto"
@@ -128,17 +131,17 @@ export function ZcodeChannelRow({
     setBusy(true)
     try {
       await api.setZcodeChannel(account.id, channel)
-      toast.success(channel === "auto" ? "订阅通道已切回自动" : channel === "start-plan" ? "已锁定 Start Plan 通道" : "已锁定 Coding Plan 通道")
+      toast.success(channel === "auto" ? t("订阅通道已切回自动") : channel === "start-plan" ? t("已锁定 Start Plan 通道") : t("已锁定 Coding Plan 通道"))
       onChanged()
     } catch (error) {
-      toast.danger("切换失败", String(error))
+      toast.danger(t("切换失败"), String(error))
     } finally {
       setBusy(false)
     }
   }
   const choices = compact
-    ? ([["auto", "自动"], ["start-plan", "Start"], ["coding-plan", "Coding"]] as const)
-    : ([["auto", "自动"], ["start-plan", "Start Plan"], ["coding-plan", "Coding Plan"]] as const)
+    ? ([["auto", t("自动")], ["start-plan", "Start"], ["coding-plan", "Coding"]] as const)
+    : ([["auto", t("自动")], ["start-plan", "Start Plan"], ["coding-plan", "Coding Plan"]] as const)
   return (
     <div
       className={cn(
@@ -147,7 +150,7 @@ export function ZcodeChannelRow({
       )}
       data-channel-row
     >
-      <span className={cn("shrink-0 text-jn-text-3", compact ? "text-[10px]" : "text-[11px]")}>通道</span>
+      <span className={cn("shrink-0 text-jn-text-3", compact ? "text-[10px]" : "text-[11px]")}>{t("通道")}</span>
       <div className="ml-auto flex items-center gap-0.5">
         {choices.map(([channel, label]) => (
           <button
@@ -184,20 +187,23 @@ export function RoutingCardRow({
   onChanged: () => void
   onOpenPool?: (poolSlug: string | null) => void
 }) {
+  const { t } = useI18n()
   const poolKey = account.poolSlug ?? account.slug ?? ""
   const pool = poolKey ? index.poolsBySlug.get(poolKey) ?? null : null
   const modelsCount = pool
     ? pool.models.filter((m) => m.enabled).length
     : (poolKey ? index.modelsBySlug.get(poolKey)?.length ?? 0 : 0)
   const peerCount = pool?.channels.length ?? (account.serve_enabled ? 1 : 0)
-  const vendorTitle = connectionProviderEntry(account).name.replace(/\s*(Code|CLI|国内版|国际版)$/i, "")
+  const vendorTitle = connectionProviderEntry(account).name.replace(/\s*(Code|CLI|国内版|国际版|CN|Global)$/i, "") /* i18n-ignore */
   const { busy, toggle } = useServeToggle(account, () => { index.reload(); onChanged() }, () => modelsCount > 0)
 
   const label = !account.serve_enabled
-    ? "参与模型池"
+    ? t("参与模型池")
     : peerCount > 1
-      ? `${vendorTitle} ${peerCount} ${account.kind === "api" ? "Key" : "号"}轮替 →`
-      : `已加入 ${vendorTitle} 模型池 →`
+      ? account.kind === "api"
+        ? t("{vendor} {count} Key 轮替 →", { vendor: vendorTitle, count: peerCount })
+        : t("{vendor} {count} 号轮替 →", { vendor: vendorTitle, count: peerCount })
+      : t("已加入 {vendor} 模型池 →", { vendor: vendorTitle })
 
   return (
     <div
@@ -227,7 +233,7 @@ export function RoutingCardRow({
         size="sm"
         checked={account.serve_enabled}
         disabled={busy || Boolean(readOnly) || !isTauri}
-        label={account.serve_enabled ? "移出模型池" : "加入模型池"}
+        label={account.serve_enabled ? t("移出模型池") : t("加入模型池")}
         onChange={() => void toggle()}
       />
     </div>
@@ -244,6 +250,7 @@ export function RoutingEditSection({
   onChanged: () => void
   onOpenPool?: (poolSlug: string | null) => void
 }) {
+  const { t } = useI18n()
   const toast = useToast()
   const index = useRoutingIndex()
   const [fetchingModels, setFetchingModels] = useState(false)
@@ -264,12 +271,12 @@ export function RoutingEditSection({
     try {
       await api.connectionUnredactedSet(account.id, next)
       toast.success(
-        next ? "已对该本地供应商关闭脱敏" : "已恢复对该供应商脱敏",
-        next ? "发往该本机/局域网地址的请求将保留原文" : "发往该地址的请求将按隐私设置脱敏",
+        next ? t("已对该本地供应商关闭脱敏") : t("已恢复对该供应商脱敏"),
+        next ? t("发往该本机/局域网地址的请求将保留原文") : t("发往该地址的请求将按隐私设置脱敏"),
       )
       onChanged()
     } catch (error) {
-      toast.danger("更新免脱敏设置失败", String(error))
+      toast.danger(t("更新免脱敏设置失败"), String(error))
     } finally {
       setUnredactedBusy(false)
     }
@@ -282,19 +289,21 @@ export function RoutingEditSection({
       const models = await gatewayApi.refreshModels(account.id)
       index.reload()
       onChanged()
-      toast.success(`已拉取 ${models.length} 个上游模型`)
+      toast.success(t("已拉取 {count} 个上游模型", { count: models.length }))
     } catch (error) {
-      toast.danger("拉取上游模型失败", String(error))
+      toast.danger(t("拉取上游模型失败"), String(error))
     } finally {
       setFetchingModels(false)
     }
   }
 
   const summary = !account.serve_enabled
-    ? "开启后自动并入同厂商模型池参与轮替兜底"
+    ? t("开启后自动并入同厂商模型池参与轮替兜底")
     : othersCount > 0
-      ? `已与另外 ${othersCount} ${account.kind === "api" ? "把" : "个"} ${vendorTitle} ${account.kind === "api" ? "Key" : "账号"}自动轮替 · 开启 ${enabledModels}/${totalModels} 个模型`
-      : `已加入 ${vendorTitle} 模型池 · 开启 ${enabledModels}/${totalModels} 个模型`
+      ? account.kind === "api"
+        ? t("已与另外 {others} 把 {vendor} Key 自动轮替 · 开启 {enabled}/{total} 个模型", { others: othersCount, vendor: vendorTitle, enabled: enabledModels, total: totalModels })
+        : t("已与另外 {others} 个 {vendor} 账号自动轮替 · 开启 {enabled}/{total} 个模型", { others: othersCount, vendor: vendorTitle, enabled: enabledModels, total: totalModels })
+      : t("已加入 {vendor} 模型池 · 开启 {enabled}/{total} 个模型", { vendor: vendorTitle, enabled: enabledModels, total: totalModels })
 
   return (
     <>
@@ -303,16 +312,16 @@ export function RoutingEditSection({
         "flex flex-col gap-2 rounded-[16px] border p-3.5",
         account.serve_enabled ? "border-jn-primary-soft bg-jn-primary-wash" : "border-jn-line bg-jn-well",
       )}
-      aria-label="参与模型池"
+      aria-label={t("参与模型池")}
     >
       <div className="flex items-center gap-2">
         <Icon name="layers" size="sm" className={account.serve_enabled ? "text-jn-primary" : "text-jn-text-3"} />
-        <span className="min-w-0 flex-1 text-[13px] font-bold text-jn-text">参与模型池</span>
+        <span className="min-w-0 flex-1 text-[13px] font-bold text-jn-text">{t("参与模型池")}</span>
         <Switch
           size="sm"
           checked={account.serve_enabled}
           disabled={busy || !isTauri}
-          label={account.serve_enabled ? "移出模型池" : "加入模型池"}
+          label={account.serve_enabled ? t("移出模型池") : t("加入模型池")}
           onChange={() => void toggle()}
         />
       </div>
@@ -328,7 +337,7 @@ export function RoutingEditSection({
               disabled={busy || !isTauri}
               onClick={() => void handleFetchModels()}
             >
-              拉取上游模型
+              {t("拉取上游模型")}
             </Button>
           )}
           {onOpenPool && (
@@ -337,7 +346,7 @@ export function RoutingEditSection({
               onClick={() => onOpenPool(poolKey || null)}
               className="shrink-0 font-bold text-jn-primary-ink hover:underline"
             >
-              去模型池管理 →
+              {t("去模型池管理 →")}
             </button>
           )}
         </div>
@@ -349,21 +358,21 @@ export function RoutingEditSection({
           "flex flex-col gap-1.5 rounded-[16px] border p-3.5",
           account.unredacted ? "border-jn-primary-soft bg-jn-primary-wash" : "border-jn-line bg-jn-well",
         )}
-        aria-label="本机或局域网请求不脱敏"
+        aria-label={t("本机或局域网请求不脱敏")}
       >
         <div className="flex items-center gap-2">
           <Icon name="shield" size="sm" className={account.unredacted ? "text-jn-primary" : "text-jn-text-3"} />
-          <span className="min-w-0 flex-1 text-[13px] font-bold text-jn-text">请求不脱敏（本地 / 局域网）</span>
+          <span className="min-w-0 flex-1 text-[13px] font-bold text-jn-text">{t("请求不脱敏（本地 / 局域网）")}</span>
           <Switch
             size="sm"
             checked={Boolean(account.unredacted)}
             disabled={unredactedBusy || !isTauri}
-            label="本地地址请求不脱敏"
+            label={t("本地地址请求不脱敏")}
             onChange={(next) => void toggleUnredacted(next)}
           />
         </div>
         <p className="text-[11.5px] leading-relaxed text-jn-text-2">
-          仅限运行在本机或内网的模型（如 Ollama / LM Studio）；若该地址是会转发到外部厂商的本地代理，请保持关闭。
+          {t("仅限运行在本机或内网的模型（如 Ollama / LM Studio）；若该地址是会转发到外部厂商的本地代理，请保持关闭。")}
         </p>
       </section>
     )}

@@ -1,6 +1,7 @@
 import type { ContextSessionRowDto, GatewaySessionDto } from "./gatewayApi.ts"
 import { compactTokens, sessionKey, sessionTitle, type SessionView } from "./gatewaySessions.ts"
 import { PROVIDERS } from "./providerCatalog.ts"
+import { i18nKey, intlLocale, t } from "../i18n/core.ts"
 
 /**
  * 模型路由 · 概览「活跃会话」表的纯逻辑（Jolu.pen V10-01 / V10-02；状态口径见 V10-13；测试见 `contextSessions.test.mjs`）。
@@ -75,39 +76,39 @@ function usedTokens(row: ContextSessionRowDto): { value: number | null; estimate
 export function contextCell(row: ContextSessionRowDto | null, routed: boolean): ContextCell {
   if (!row) {
     return routed
-      ? { text: "尚未采集", ratio: null, tone: "muted", title: "已记录路由去向，当前请求没有内容快照" }
-      : { text: "暂无请求", ratio: null, tone: "muted", title: "这个会话还没有经过 Jolu 的模型路由" }
+      ? { text: t("尚未采集"), ratio: null, tone: "muted", title: t("已记录路由去向，当前请求没有内容快照") }
+      : { text: t("暂无请求"), ratio: null, tone: "muted", title: t("这个会话还没有经过 Jolu 的模型路由") }
   }
   const used = usedTokens(row)
   if (used.value == null) {
-    if (row.state === "analyzing") return { text: "正在分析", ratio: null, tone: "muted", title: "已收到请求，正在整理上下文组成" }
+    if (row.state === "analyzing") return { text: t("正在分析"), ratio: null, tone: "muted", title: t("已收到请求，正在整理上下文组成") }
     if (row.state === "failed") {
-      return { text: "采集失败", ratio: null, tone: "danger", title: row.last_ready_ts ? `上次成功 ${clock(row.last_ready_ts)}` : "请求已完成，但上下文快照没有保存成功" }
+      return { text: t("采集失败"), ratio: null, tone: "danger", title: row.last_ready_ts ? t("上次成功 {time}", { time: clock(row.last_ready_ts) }) : t("请求已完成，但上下文快照没有保存成功") }
     }
-    if (row.state === "unsupported") return { text: "暂不支持分析", ratio: null, tone: "muted", title: "此来源暂不支持内容分析，可查看路由与上游用量" }
-    return { text: "尚未采集", ratio: null, tone: "muted", title: "已记录路由去向，当前请求没有内容快照" }
+    if (row.state === "unsupported") return { text: t("暂不支持分析"), ratio: null, tone: "muted", title: t("此来源暂不支持内容分析，可查看路由与上游用量") }
+    return { text: t("尚未采集"), ratio: null, tone: "muted", title: t("已记录路由去向，当前请求没有内容快照") }
   }
-  const source = used.estimated ? "本地估算（上游还没回用量）" : "上游实测"
+  const source = used.estimated ? t("本地估算（上游还没回用量）") : t("上游实测")
   const window = row.window_tokens
   if (window == null || window <= 0) {
-    return { text: `${compactTokens(used.value)} / 容量未知`, ratio: null, tone: "normal", title: `输入 ${used.value.toLocaleString("zh-CN")} · ${source}；模型窗口容量尚未确认` }
+    return { text: t("{used} / 容量未知", { used: compactTokens(used.value) }), ratio: null, tone: "normal", title: t("输入 {used} · {source}；模型窗口容量尚未确认", { used: used.value.toLocaleString(intlLocale()), source }) }
   }
   const ratio = used.value / window
   return {
     text: `${compactTokens(used.value)} / ${compactTokens(window)}`,
     ratio,
     tone: ratio >= CONTEXT_RISK ? "danger" : "normal",
-    title: `输入 ${used.value.toLocaleString("zh-CN")} / 窗口 ${window.toLocaleString("zh-CN")} · ${source}`,
+    title: t("输入 {used} / 窗口 {window} · {source}", { used: used.value.toLocaleString(intlLocale()), window: window.toLocaleString(intlLocale()), source }),
   }
 }
 
 /** 「缓存读取 / 占输入」单元格：上游没给写「未提供」（不是 0）；给了 0 就显示 0 */
 export function cacheCell(row: ContextSessionRowDto | null): CacheCell {
-  if (!row || row.cache_read == null) return { text: "未提供", title: "上游没有返回缓存读取数" }
+  if (!row || row.cache_read == null) return { text: t("未提供"), title: t("上游没有返回缓存读取数") }
   const input = row.input_tokens
-  if (input == null || input <= 0) return { text: compactTokens(row.cache_read), title: "缓存读取（输入总量未知，不算占比）" }
+  if (input == null || input <= 0) return { text: compactTokens(row.cache_read), title: t("缓存读取（输入总量未知，不算占比）") }
   const share = (row.cache_read / input) * 100
-  return { text: `${compactTokens(row.cache_read)} · ${share.toFixed(1)}%`, title: "缓存读取已包含在输入中" }
+  return { text: `${compactTokens(row.cache_read)} · ${share.toFixed(1)}%`, title: t("缓存读取已包含在输入中") }
 }
 
 /**
@@ -117,11 +118,11 @@ export function cacheCell(row: ContextSessionRowDto | null): CacheCell {
  * 胶囊本身只放简短状态词，避免撑破表格状态列；补充说明放进 `note` / `title`。
  */
 export function statusCell(running: boolean, threadStatus: string | null = null): StatusCell {
-  if (running) return { text: "正在生成", tone: "on", title: "当前有在途模型路由请求" }
-  if (threadStatus === "running") return { text: "运行中", note: "无在途请求", tone: "on", title: "会话仍在运行，当前无在途路由请求" }
-  if (threadStatus === "done") return { text: "已完成", tone: "muted", title: "会话已完成" }
-  if (threadStatus === "failed") return { text: "失败", tone: "muted", title: "会话以失败结束" }
-  return { text: "最近活跃", tone: "muted", title: "最近经过模型路由的会话" }
+  if (running) return { text: t("正在生成"), tone: "on", title: t("当前有在途模型路由请求") }
+  if (threadStatus === "running") return { text: t("运行中"), note: t("无在途请求"), tone: "on", title: t("会话仍在运行，当前无在途路由请求") }
+  if (threadStatus === "done") return { text: t("已完成"), tone: "muted", title: t("会话已完成") }
+  if (threadStatus === "failed") return { text: t("失败"), tone: "muted", title: t("会话以失败结束") }
+  return { text: t("最近活跃"), tone: "muted", title: t("最近经过模型路由的会话") }
 }
 
 /** 项目名：工作目录的最后一段 */
@@ -196,10 +197,10 @@ export function activeSessionRows(views: SessionView[], contexts: ContextSession
 export type StatusFilter = "all" | "running" | "risk" | "uncollected"
 
 export const STATUS_FILTERS: readonly { id: StatusFilter; label: string }[] = [
-  { id: "all", label: "全部状态" },
-  { id: "running", label: "正在生成" },
-  { id: "risk", label: "接近上限" },
-  { id: "uncollected", label: "尚未采集" },
+  { id: "all", label: i18nKey("全部状态") },
+  { id: "running", label: i18nKey("正在生成") },
+  { id: "risk", label: i18nKey("接近上限") },
+  { id: "uncollected", label: i18nKey("尚未采集") },
 ]
 
 /** 搜索会话标题、项目、Agent、模型（不区分大小写）与状态筛选 */
@@ -232,11 +233,11 @@ export function contextRisks(rows: ActiveSessionRow[], agentName: (agent: string
       key: `context:${row.key}`,
       platform: row.platform,
       sessionId: row.sessionId,
-      title: `${row.agent ? agentName(row.agent) : row.title} 上下文已用 ${((row.context.ratio ?? 0) * 100).toFixed(0)}%`,
-      detail: `最近一次请求 · ${row.context.text}`,
+      title: t("{name} 上下文已用 {pct}%", { name: row.agent ? agentName(row.agent) : row.title, pct: ((row.context.ratio ?? 0) * 100).toFixed(0) }),
+      detail: t("最近一次请求 · {text}", { text: row.context.text }),
     }))
 }
 
 function clock(ts: number): string {
-  return new Date(ts).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false })
+  return new Date(ts).toLocaleTimeString(intlLocale(), { hour: "2-digit", minute: "2-digit", hour12: false })
 }

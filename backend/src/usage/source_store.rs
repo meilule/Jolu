@@ -37,7 +37,7 @@ pub fn write(conn: &Connection, records: &[Record]) -> rusqlite::Result<usize> {
         let old: Option<(i64, Option<i64>, Option<i64>)> = conn.prepare_cached(
             "SELECT id, CASE WHEN total_known=1 THEN total_tokens END,
              CASE WHEN input_known=1 AND output_known=1 THEN
-               CASE input_semantics WHEN 'includes_cache' THEN CASE WHEN cache_read_known=1 THEN max(input_tokens-cache_read_tokens,0)+output_tokens END
+               CASE input_semantics WHEN 'includes_cache' THEN CASE WHEN cache_read_known=1 THEN max(input_tokens-cache_read_tokens-CASE WHEN cache_write_known=1 THEN cache_write_tokens ELSE 0 END,0)+output_tokens END
                  WHEN 'excludes_cache' THEN input_tokens+output_tokens END END
              FROM requests WHERE source=?1 AND dedup_key=?2",
         )?.query_row(
@@ -90,7 +90,7 @@ pub fn write(conn: &Connection, records: &[Record]) -> rusqlite::Result<usize> {
                 .input_tokens
                 .zip(r.cache_read_tokens)
                 .zip(r.output_tokens)
-                .map(|((i, c), o)| (i - c).max(0) + o),
+                .map(|((i, cr), o)| i.saturating_sub(cr).saturating_sub(r.cache_write_tokens.unwrap_or(0)).max(0) + o),
             "excludes_cache" => r.input_tokens.zip(r.output_tokens).map(|(i, o)| i + o),
             _ => None,
         };
@@ -99,6 +99,9 @@ pub fn write(conn: &Connection, records: &[Record]) -> rusqlite::Result<usize> {
         if delta != 0 || delta_fresh != 0 {
             conn.prepare_cached("INSERT INTO usage_events(request_id,platform,session_id,ts,delta_total,delta_fresh) VALUES(?1,?2,?3,?4,?5,?6)")?
                 .execute(params![id,r.platform,r.session_id,r.ts,delta,delta_fresh])?;
+        }
+        if !r.source.starts_with("gateway-") {
+            crate::db::supersede_gateway_for_local(conn, &r.source, &r.dedup_key)?;
         }
     }
     Ok(changed)
@@ -282,5 +285,22 @@ mod tests {
                 .credits,
             Some(0.65)
         );
+    }
+
+    #[test]
+    fn includes_cache_delta_fresh_subtracts_both_cache_read_and_write() {
+        let conn = crate::db::open(std::path::Path::new(":memory:")).unwrap();
+        let mut record = sample("native:workbuddy:main");
+        record.request.input_tokens = Some(1_000);
+        record.request.output_tokens = Some(50);
+        record.request.cache_read_tokens = Some(600);
+        record.request.cache_write_tokens = Some(200);
+        record.request.total_tokens = Some(1_050);
+        write(&conn, &[record]).unwrap();
+        let delta_fresh: i64 = conn
+            .query_row("SELECT delta_fresh FROM usage_events ORDER BY id DESC LIMIT 1", [], |r| r.get(0))
+            .unwrap();
+        // fresh_input = 1000 - 600 - 200 = 200; + output 50 = 250
+        assert_eq!(delta_fresh, 250);
     }
 }

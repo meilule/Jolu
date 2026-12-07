@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react"
+import { useI18n } from "@/i18n"
 import { SelectField, type SelectOption } from "@/components/ui/SelectField"
 import { buildIslandConnectionOptions } from "@/lib/islandConnections"
 import { Icon } from "@/icons"
@@ -25,6 +26,7 @@ export function IslandConnectionSwitcher({
   onSelectFollowActive?: () => Promise<unknown>
   onOpenChange?: (open: boolean) => void
 }) {
+  const { t, locale } = useI18n()
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const disabled = loading || pending || !onSelect
@@ -36,30 +38,30 @@ export function IslandConnectionSwitcher({
       ? [
           {
             value: FOLLOW_ACTIVE_VALUE,
-            label: "智能跟随活跃 Agent / 账号",
-            description: "自动跟随运行中的工具与本机切换的账号",
+            label: t("智能跟随活跃 Agent / 账号"),
+            description: t("自动跟随运行中的工具与本机切换的账号"),
             icon: <Icon name="zap" size="xs" className="text-jn-primary" />,
           },
         ]
       : !selectedId
-        ? [{ value: "", label: "选择连接", disabled: true }]
+        ? [{ value: "", label: t("选择连接"), disabled: true }]
         : []
 
     if (items.length === 0) {
-      return [...head, { value: "__empty__", label: "暂无已配置连接", disabled: true }]
+      return [...head, { value: "__empty__", label: t("暂无已配置连接"), disabled: true }]
     }
 
     return [
       ...head,
       ...items.map((item) => ({
         value: item.id,
-        label: item.statusLabel ? `${item.title}（${item.statusLabel}）` : item.title,
+        label: item.statusLabel ? t("{title}（{status}）", { title: item.title, status: item.statusLabel }) : item.title,
         description: item.kindLabel,
         disabled: !item.connected,
         icon: <PlatformLogo platform={item.logoId} size={14} />,
       })),
     ]
-  }, [connections, onSelectFollowActive, selectedId])
+  }, [connections, onSelectFollowActive, selectedId, locale, t])
 
   return (
     <div
@@ -68,7 +70,7 @@ export function IslandConnectionSwitcher({
       onDoubleClick={(event) => event.stopPropagation()}
     >
       <SelectField
-        label="切换连接"
+        label={t("切换连接")}
         value={currentValue}
         disabled={disabled}
         onOpenChange={onOpenChange}
@@ -81,7 +83,7 @@ export function IslandConnectionSwitcher({
               size="xs"
               className={followActive && onSelectFollowActive ? "text-jn-primary" : undefined}
             />
-            {pending ? "切换中…" : loading ? "读取连接…" : followActive && onSelectFollowActive ? "智能跟随中" : "切换连接"}
+            {pending ? t("切换中…") : loading ? t("读取连接…") : followActive && onSelectFollowActive ? t("智能跟随中") : t("切换连接")}
           </span>
         }
         options={options}
@@ -96,7 +98,7 @@ export function IslandConnectionSwitcher({
               await onSelect?.(id)
             }
           } catch {
-            setError("切换失败，请重试")
+            setError(t("切换失败，请重试"))
           } finally {
             setPending(false)
           }

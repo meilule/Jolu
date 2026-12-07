@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react"
 import { createPortal } from "react-dom"
+import { useI18n } from "@/i18n"
 import { cn } from "@/lib/utils"
 import {
   mcpApi,
@@ -84,6 +85,7 @@ export function McpDetailDrawer({
   onClose: () => void
   onChanged: () => void
 }) {
+  const { t } = useI18n()
   const toast = useToast()
   const isNew = server === null
   const isBuiltin = server?.builtin ?? false
@@ -193,16 +195,18 @@ export function McpDetailDrawer({
     const issues: string[] = []
     for (const p of envPairs) {
       if (p.key.trim() && looksLikePlaintextSecret(p.key, p.value)) {
-        issues.push(`环境变量 ${p.key.trim()} 含明文密钥，请改用 \${${suggestEnvVarName(p.key)}}`)
+        const envRef = `\${${suggestEnvVarName(p.key)}}`
+        issues.push(t("环境变量 {key} 含明文密钥，请改用 {envRef}", { key: p.key.trim(), envRef }))
       }
     }
     for (const p of headerPairs) {
       if (p.key.trim() && looksLikePlaintextSecret(p.key, p.value)) {
-        issues.push(`请求头 ${p.key.trim()} 含明文密钥，请改用 \${${suggestEnvVarName(p.key)}}`)
+        const envRef = `\${${suggestEnvVarName(p.key)}}`
+        issues.push(t("请求头 {key} 含明文密钥，请改用 {envRef}", { key: p.key.trim(), envRef }))
       }
     }
     return issues
-  }, [envPairs, headerPairs])
+  }, [envPairs, headerPairs, t])
 
   const draftInput: McpServerInputDto = useMemo(
     () => ({
@@ -327,12 +331,14 @@ export function McpDetailDrawer({
     applyParsedDraft(first)
     const label = first.name || (first.transport === "stdio" ? first.command : first.url)
     toast.success(
-      res.drafts.length > 1 ? `已识别 ${res.drafts.length} 个配置，已填入「${label}」` : `已自动识别并填入「${label}」`,
+      res.drafts.length > 1
+        ? t("已识别 {count} 个配置，已填入「{label}」", { count: res.drafts.length, label })
+        : t("已自动识别并填入「{label}」", { label }),
       first.plaintextKeys.length > 0
-        ? `检测到 ${first.plaintextKeys.length} 处明文或占位密钥，请转为 \${变量名} 引用`
+        ? t("检测到 {count} 处明文或占位密钥，请转为 {ref} 引用", { count: first.plaintextKeys.length, ref: `\${${t("变量名", undefined, "mcp.ref")}}` })
         : first.transport === "stdio"
-          ? "已拆分启动命令、参数与环境变量"
-          : `已识别为远程 ${first.transport.toUpperCase()} 配置`,
+          ? t("已拆分启动命令、参数与环境变量")
+          : t("已识别为远程 {transport} 配置", { transport: first.transport.toUpperCase() }),
     )
     if (res.drafts.length === 1 && first.plaintextKeys.length === 0) {
       setPasteOpen(false)
@@ -347,14 +353,14 @@ export function McpDetailDrawer({
       const text = await navigator.clipboard.readText()
       if (!text.trim()) {
         setPasteOpen(true)
-        setPasteError("剪贴板为空，请直接在下方粘贴官方 JSON 配置")
+        setPasteError(t("剪贴板为空，请直接在下方粘贴官方 JSON 配置"))
         return
       }
       setPasteText(text)
       if (!runSmartParse(text)) setPasteOpen(true)
     } catch {
       setPasteOpen(true)
-      setPasteError("未能自动读取剪贴板，请直接按 Ctrl+V 粘贴到下方文本框")
+      setPasteError(t("未能自动读取剪贴板，请直接按 Ctrl+V 粘贴到下方文本框"))
     }
   }
 
@@ -366,17 +372,17 @@ export function McpDetailDrawer({
       const written = res.outcomes.filter((o) => o.status === "add" || o.status === "update" || o.status === "removed").length
       const skippedModified = res.outcomes.filter((o) => o.status === "user_modified").length
       toast.success(
-        isNew ? `已添加 ${res.server.name}` : `已保存 ${res.server.name}`,
+        isNew ? t("已添加 {name}", { name: res.server.name }) : t("已保存 {name}", { name: res.server.name }),
         skippedModified > 0
-          ? `已同步 ${written} 处，跳过 ${skippedModified} 处手动修改的配置`
+          ? t("已同步 {written} 处，跳过 {skipped} 处手动修改的配置", { written, skipped: skippedModified })
           : written > 0
-            ? `已备份并同步 ${written} 个配置文件`
-            : "库内配置已更新",
+            ? t("已备份并同步 {count} 个配置文件", { count: written })
+            : t("库内配置已更新"),
       )
       onChanged()
       onClose()
     } catch (err) {
-      toast.danger("保存失败", err instanceof Error ? err.message : String(err))
+      toast.danger(t("保存失败"), err instanceof Error ? err.message : String(err))
     } finally {
       setSaving(false)
     }
@@ -388,12 +394,14 @@ export function McpDetailDrawer({
     try {
       await mcpApi.resolveTarget(server.name, agentId, action)
       toast.success(
-        action === "overwrite" ? `已覆盖同步 ${mcpAgentLabel(agentId)}` : `已交还 ${mcpAgentLabel(agentId)}`,
-        action === "overwrite" ? "写入前已自动备份原配置" : "已停止同步该工具，原配置文件保持不变",
+        action === "overwrite"
+          ? t("已覆盖同步 {agent}", { agent: mcpAgentLabel(agentId) })
+          : t("已交还 {agent}", { agent: mcpAgentLabel(agentId) }),
+        action === "overwrite" ? t("写入前已自动备份原配置") : t("已停止同步该工具，原配置文件保持不变"),
       )
       onChanged()
     } catch (err) {
-      toast.danger("处理失败", err instanceof Error ? err.message : String(err))
+      toast.danger(t("处理失败"), err instanceof Error ? err.message : String(err))
     } finally {
       setResolving(null)
     }
@@ -404,12 +412,12 @@ export function McpDetailDrawer({
     setSaving(true)
     try {
       await mcpApi.remove(server.name)
-      toast.success(`已移除 ${server.name}`, "已撤回 Jolu 写入的条目（手动修改过的配置已保留）")
+      toast.success(t("已移除 {name}", { name: server.name }), t("已撤回 Jolu 写入的条目（手动修改过的配置已保留）"))
       setConfirmDelete(false)
       onChanged()
       onClose()
     } catch (err) {
-      toast.danger("移除失败", err instanceof Error ? err.message : String(err))
+      toast.danger(t("移除失败"), err instanceof Error ? err.message : String(err))
     } finally {
       setSaving(false)
     }
@@ -438,12 +446,12 @@ export function McpDetailDrawer({
   const enabledToolsCount = tools.length > 0
     ? Math.max(0, tools.length - disabledTools.filter((d) => tools.some((t) => t.name === d)).length)
     : 0
-  const scopeTabLabel = tools.length > 0 ? `范围与子工具 (${enabledToolsCount}/${tools.length})` : "范围与子工具"
+  const scopeTabLabel = tools.length > 0 ? t("范围与子工具 ({enabled}/{total})", { enabled: enabledToolsCount, total: tools.length }) : t("范围与子工具")
 
   const drawerContent = (
     <Presence>
       {open && (
-        <div className="fixed inset-0 z-50" role="dialog" aria-modal="true" aria-label={isNew ? "添加 MCP 工具" : `配置 ${server.name}`}>
+        <div className="fixed inset-0 z-50" role="dialog" aria-modal="true" aria-label={isNew ? t("添加 MCP 工具") : t("配置 {name}", { name: server.name })}>
           <m.div
             key="mcp-scrim"
             initial={{ opacity: 0 }}
@@ -471,7 +479,7 @@ export function McpDetailDrawer({
                   <div className="flex min-w-0 flex-col gap-0.5">
                     <div className="flex items-center gap-2">
                       <h2 className="truncate text-[16px] font-bold text-jn-text">
-                        {isNew ? "添加 MCP 工具" : server.name}
+                        {isNew ? t("添加 MCP 工具") : server.name}
                       </h2>
                       <StatusPill tone={scopeMeta.isProject ? "info" : transport === "stdio" ? "neutral" : "info"}>
                         {scopeMeta.isProject ? scopeMeta.label : mcpTransportLabel({ builtin: isBuiltin, transport })}
@@ -479,16 +487,16 @@ export function McpDetailDrawer({
                     </div>
                     <p className="truncate text-[11.5px] text-jn-text-3">
                       {isNew
-                        ? "一处配置，支持全局 / 项目分发与网关汇聚"
+                        ? t("一处配置，支持全局 / 项目分发与网关汇聚")
                         : tab === "diff"
-                          ? `即将同步 ${writeCount} 个配置文件`
-                          : server.note || "MCP 配置条目"}
+                          ? t("即将同步 {count} 个配置文件", { count: writeCount })
+                          : server.note || t("MCP 配置条目")}
                     </p>
                   </div>
                 </div>
                 <div className="flex shrink-0 items-center gap-2.5">
-                  <Switch checked={enabled} onChange={setEnabled} aria-label="启用此 MCP 工具" />
-                  <IconButton kind="ghost" size="sm" icon="close" label="关闭抽屉" onClick={onClose} />
+                  <Switch checked={enabled} onChange={setEnabled} aria-label={t("启用此 MCP 工具")} />
+                  <IconButton kind="ghost" size="sm" icon="close" label={t("关闭抽屉")} onClick={onClose} />
                 </div>
               </div>
 
@@ -498,9 +506,9 @@ export function McpDetailDrawer({
                   value={tab}
                   onChange={setTab}
                   items={[
-                    { key: "config", label: "连接与分发" },
+                    { key: "config", label: t("连接与分发") },
                     { key: "scope", label: scopeTabLabel },
-                    { key: "diff", label: `改动预览 (${writeCount})` },
+                    { key: "diff", label: t("改动预览 ({count})", { count: writeCount }) },
                   ]}
                 />
               </div>
@@ -517,13 +525,13 @@ export function McpDetailDrawer({
                         <div className="flex min-w-0 items-center gap-2">
                           <Icon name="file" size="sm" className="shrink-0 text-jn-primary-ink" />
                           <div className="flex min-w-0 flex-col">
-                            <span className="text-xs font-semibold text-jn-text">粘贴官方 JSON 快速填入</span>
-                            <span className="truncate text-[11px] text-jn-text-3">支持 mcpServers JSON、单条对象或 claude mcp add 命令</span>
+                            <span className="text-xs font-semibold text-jn-text">{t("粘贴官方 JSON 快速填入")}</span>
+                            <span className="truncate text-[11px] text-jn-text-3">{t("支持 mcpServers JSON、单条对象或 claude mcp add 命令")}</span>
                           </div>
                         </div>
                         <div className="flex shrink-0 items-center gap-1.5">
                           <Button kind="soft" size="sm" icon="copy" onClick={() => void handleClipboardRecognize()}>
-                            剪贴板识别
+                            {t("剪贴板识别")}
                           </Button>
                           <Button
                             kind="ghost"
@@ -533,7 +541,7 @@ export function McpDetailDrawer({
                               setPasteError(null)
                             }}
                           >
-                            {pasteOpen ? "收起" : "粘贴框"}
+                            {pasteOpen ? t("收起") : t("粘贴框")}
                           </Button>
                         </div>
                       </div>
@@ -555,8 +563,8 @@ export function McpDetailDrawer({
                                 runSmartParse(pasted)
                               }
                             }}
-                            placeholder={'直接 Ctrl+V 粘贴即可自动识别，例如：\n{"mcpServers":{"context7":{"command":"npx","args":["-y","@upstash/context7-mcp"]}}}'}
-                            aria-label="粘贴 MCP JSON 配置"
+                            placeholder={t('直接 Ctrl+V 粘贴即可自动识别，例如：\n{"mcpServers":{"context7":{"command":"npx","args":["-y","@upstash/context7-mcp"]}}}')}
+                            aria-label={t("粘贴 MCP JSON 配置")}
                             className="w-full resize-none rounded-[12px] border border-jn-line bg-jn-surface p-2.5 font-mono text-[11.5px] leading-relaxed text-jn-text placeholder:text-jn-text-3 focus:border-jn-primary focus:outline-none"
                           />
                           {pasteError && (
@@ -564,7 +572,7 @@ export function McpDetailDrawer({
                           )}
                           {parsedDrafts.length > 1 && (
                             <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="text-[11px] text-jn-text-3">检测到 {parsedDrafts.length} 条，点击切换：</span>
+                              <span className="text-[11px] text-jn-text-3">{t("检测到 {count} 条，点击切换：", { count: parsedDrafts.length })}</span>
                               {parsedDrafts.map((d, idx) => (
                                 <button
                                   key={`${d.name}-${idx}`}
@@ -580,7 +588,7 @@ export function McpDetailDrawer({
                                       : "bg-jn-surface text-jn-text-2 hover:text-jn-text",
                                   )}
                                 >
-                                  {d.name || `条目 ${idx + 1}`}
+                                  {d.name || t("条目 {index}", { index: idx + 1 })}
                                 </button>
                               ))}
                             </div>
@@ -595,13 +603,13 @@ export function McpDetailDrawer({
                                   setParsedDrafts((list) => list.map((item, i) => (i === activeDraftIdx ? fixed : item)))
                                   applyParsedDraft(fixed)
                                   if (parsedDrafts.length === 1) setPasteOpen(false)
-                                  toast.success("已转为环境变量引用", "请在系统环境变量中配置对应真实密钥")
+                                  toast.success(t("已转为环境变量引用"), t("请在系统环境变量中配置对应真实密钥"))
                                 }}
                               >
-                                一键转为 {"${变量}"} 引用
+                                {t("一键转为 {ref} 引用", { ref: `\${${t("变量")}}` })}
                               </Button>
                             ) : (
-                              <span className="text-[11px] text-jn-text-3">粘贴后自动拆分并填入下方表单</span>
+                              <span className="text-[11px] text-jn-text-3">{t("粘贴后自动拆分并填入下方表单")}</span>
                             )}
                             <Button
                               kind="primary"
@@ -609,7 +617,7 @@ export function McpDetailDrawer({
                               disabled={!pasteText.trim()}
                               onClick={() => runSmartParse(pasteText)}
                             >
-                              识别并填入
+                              {t("识别并填入")}
                             </Button>
                           </div>
                         </div>
@@ -620,9 +628,9 @@ export function McpDetailDrawer({
                   {/* 分组 1：连接配置 */}
                   <section className="flex flex-col gap-3 rounded-[18px] bg-jn-well p-4">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[13px] font-semibold text-jn-text">连接配置</span>
+                      <span className="text-[13px] font-semibold text-jn-text">{t("连接配置")}</span>
                       {!isBuiltin && (
-                        <div className="inline-flex items-center gap-0.5 rounded-full bg-jn-surface p-0.5" role="radiogroup" aria-label="连接方式">
+                        <div className="inline-flex items-center gap-0.5 rounded-full bg-jn-surface p-0.5" role="radiogroup" aria-label={t("连接方式", undefined, "mcp.transport")}>
                           {(["stdio", "http", "sse"] as const).map((kind) => {
                             const active = transport === kind
                             return (
@@ -647,7 +655,7 @@ export function McpDetailDrawer({
 
                     {isNew && (
                       <div className="flex flex-col gap-1">
-                        <label htmlFor="mcp-name-input" className="text-[11.5px] font-medium text-jn-text-2">名称（英文标识）</label>
+                        <label htmlFor="mcp-name-input" className="text-[11.5px] font-medium text-jn-text-2">{t("名称（英文标识）")}</label>
                         <Input
                           id="mcp-name-input"
                           size="md"
@@ -661,7 +669,7 @@ export function McpDetailDrawer({
                               runSmartParse(text)
                             }
                           }}
-                          placeholder="例如 context7、playwright（也可直接粘贴官方 JSON）"
+                          placeholder={t("例如 context7、playwright（也可直接粘贴官方 JSON）")}
                           className="bg-jn-surface font-mono text-xs"
                         />
                       </div>
@@ -669,7 +677,7 @@ export function McpDetailDrawer({
 
                     {isBuiltin ? (
                       <div className="flex flex-col gap-1">
-                        <span className="text-[11.5px] font-medium text-jn-text-2">内置启动命令</span>
+                        <span className="text-[11.5px] font-medium text-jn-text-2">{t("内置启动命令")}</span>
                         <div className="truncate rounded-[12px] border border-jn-line bg-jn-surface px-3 py-2 font-mono text-[11.5px] text-jn-text-2">
                           {command} {argsText}
                         </div>
@@ -678,7 +686,7 @@ export function McpDetailDrawer({
                       <>
                         <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                           <div className="flex flex-col gap-1">
-                            <label htmlFor="mcp-cmd-input" className="text-[11.5px] font-medium text-jn-text-2">启动命令</label>
+                            <label htmlFor="mcp-cmd-input" className="text-[11.5px] font-medium text-jn-text-2">{t("启动命令")}</label>
                             <Input
                               id="mcp-cmd-input"
                               size="md"
@@ -689,7 +697,7 @@ export function McpDetailDrawer({
                             />
                           </div>
                           <div className="flex flex-col gap-1">
-                            <label htmlFor="mcp-args-input" className="text-[11.5px] font-medium text-jn-text-2">启动参数</label>
+                            <label htmlFor="mcp-args-input" className="text-[11.5px] font-medium text-jn-text-2">{t("启动参数")}</label>
                             <Input
                               id="mcp-args-input"
                               size="md"
@@ -702,7 +710,7 @@ export function McpDetailDrawer({
                         </div>
 
                         <KvEditor
-                          title="环境变量（仅支持引用）"
+                          title={t("环境变量（仅支持引用）")}
                           keyPlaceholder="POSTGRES_URL"
                           valPlaceholder="${LOCAL_PG_URL}"
                           pairs={envPairs}
@@ -714,7 +722,7 @@ export function McpDetailDrawer({
                     ) : (
                       <>
                         <div className="flex flex-col gap-1">
-                          <label htmlFor="mcp-url-input" className="text-[11.5px] font-medium text-jn-text-2">服务地址</label>
+                          <label htmlFor="mcp-url-input" className="text-[11.5px] font-medium text-jn-text-2">{t("服务地址")}</label>
                           <Input
                             id="mcp-url-input"
                             size="md"
@@ -726,7 +734,7 @@ export function McpDetailDrawer({
                         </div>
 
                         <KvEditor
-                          title="请求头（环境变量引用）"
+                          title={t("请求头（环境变量引用）")}
                           keyPlaceholder="Authorization"
                           valPlaceholder="Bearer ${CONTEXT7_API_KEY}"
                           pairs={headerPairs}
@@ -738,13 +746,13 @@ export function McpDetailDrawer({
                     )}
 
                     <div className="flex flex-col gap-1">
-                      <label htmlFor="mcp-note-input" className="text-[11.5px] font-medium text-jn-text-2">用途说明（可选）</label>
+                      <label htmlFor="mcp-note-input" className="text-[11.5px] font-medium text-jn-text-2">{t("用途说明（可选）")}</label>
                       <Input
                         id="mcp-note-input"
                         size="md"
                         value={note}
                         onChange={(e) => setNote(e.target.value)}
-                        placeholder="简短说明此工具的用途"
+                        placeholder={t("简短说明此工具的用途")}
                         className="bg-jn-surface text-xs"
                       />
                     </div>
@@ -754,7 +762,7 @@ export function McpDetailDrawer({
                         {plaintextErrors.map((msg) => <span key={msg}>{msg}</span>)}
                       </div>
                     ) : (
-                      <p className="text-[11px] text-jn-text-3">凭证仅保存 {"${变量名}"} 引用，禁止写入明文密钥。</p>
+                      <p className="text-[11px] text-jn-text-3">{t("凭证仅保存 {ref} 引用，禁止写入明文密钥。", { ref: `\${${t("变量名", undefined, "mcp.ref")}}` })}</p>
                     )}
                   </section>
 
@@ -763,32 +771,34 @@ export function McpDetailDrawer({
                     <section className="flex flex-col gap-2 rounded-[18px] bg-jn-warning-soft/70 p-3.5">
                       <div className="flex items-center gap-1.5 text-xs font-semibold text-jn-warning">
                         <Icon name="warning" size="sm" />
-                        <span>有 {attentionTargets.length} 处本机配置需你确认</span>
+                        <span>{t("有 {count} 处本机配置需你确认", { count: attentionTargets.length })}</span>
                       </div>
-                      {attentionTargets.map((t) => (
-                        <div key={t.agent} className="flex flex-wrap items-center justify-between gap-2 rounded-[12px] bg-jn-surface px-3 py-2">
+                      {attentionTargets.map((tgt) => (
+                        <div key={tgt.agent} className="flex flex-wrap items-center justify-between gap-2 rounded-[12px] bg-jn-surface px-3 py-2">
                           <div className="flex min-w-0 flex-col">
-                            <span className="text-xs font-semibold text-jn-text">{mcpAgentLabel(t.agent)} · {t.status === "user_modified" ? "有手动改动" : "外部同名条目"}</span>
-                            <span className="truncate font-mono text-[11px] text-jn-text-3">{t.path}</span>
+                            <span className="text-xs font-semibold text-jn-text">
+                              {mcpAgentLabel(tgt.agent)} · {tgt.status === "user_modified" ? t("有手动改动") : t("外部同名条目")}
+                            </span>
+                            <span className="truncate font-mono text-[11px] text-jn-text-3">{tgt.path}</span>
                           </div>
                           <div className="flex items-center gap-1.5">
                             <Button
                               size="sm"
                               kind="ghost"
-                              loading={resolving === `${t.agent}:release`}
+                              loading={resolving === `${tgt.agent}:release`}
                               disabled={resolving !== null}
-                              onClick={() => void handleResolve(t.agent, "release")}
+                              onClick={() => void handleResolve(tgt.agent, "release")}
                             >
-                              交还用户
+                              {t("交还用户")}
                             </Button>
                             <Button
                               size="sm"
                               kind="soft"
-                              loading={resolving === `${t.agent}:overwrite`}
+                              loading={resolving === `${tgt.agent}:overwrite`}
                               disabled={resolving !== null}
-                              onClick={() => void handleResolve(t.agent, "overwrite")}
+                              onClick={() => void handleResolve(tgt.agent, "overwrite")}
                             >
-                              覆盖同步
+                              {t("覆盖同步")}
                             </Button>
                           </div>
                         </div>
@@ -799,9 +809,13 @@ export function McpDetailDrawer({
                   {/* 分组 2：分发到 Agent（两列轻触感卡片） */}
                   <section className="flex flex-col gap-2.5 rounded-[18px] bg-jn-well p-4">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[13px] font-semibold text-jn-text">分发到 Agent</span>
+                      <span className="text-[13px] font-semibold text-jn-text">{t("分发到 Agent")}</span>
                       <span className="text-[11.5px] font-medium text-jn-text-3">
-                        已选 {selectedAgents.size} / {agents.length} · {scopeMeta.isProject ? scopeMeta.label : "全局生效"}
+                        {t("已选 {selected} / {total} · {scope}", {
+                          selected: selectedAgents.size,
+                          total: agents.length,
+                          scope: scopeMeta.isProject ? scopeMeta.label : t("全局生效"),
+                        })}
                       </span>
                     </div>
                     <div className="grid grid-cols-2 gap-2">
@@ -813,12 +827,12 @@ export function McpDetailDrawer({
                         const envBlocked = !projectBlocked && !viaHub && usesEnvRefs && !agent.supports_env_refs
                         const sseBlocked = !projectBlocked && !viaHub && transport === "sse" && !agent.supports_sse
                         const blocked = projectBlocked || envBlocked || sseBlocked
-                        const blockedLabel = projectBlocked ? "不支持项目" : envBlocked ? "不支持变量" : "不支持 SSE"
+                        const blockedLabel = projectBlocked ? t("不支持项目") : envBlocked ? t("不支持变量") : t("不支持 SSE")
                         const blockedReason = projectBlocked
-                          ? (agent.project_note ?? "该 Agent 没有项目级 MCP 配置文件")
+                          ? (agent.project_note ?? t("该 Agent 没有项目级 MCP 配置文件"))
                           : envBlocked
-                            ? "不支持环境变量引用，为防写入明文已禁用"
-                            : "不支持 SSE 传输"
+                            ? t("不支持环境变量引用，为防写入明文已禁用")
+                            : t("不支持 SSE 传输")
                         const liveTarget = targetByAgent.get(agent.id)
                         const hasIssue = !viaHub && (liveTarget?.status === "user_modified" || liveTarget?.status === "foreign_conflict")
                         return (
@@ -849,7 +863,7 @@ export function McpDetailDrawer({
                                 {blockedLabel}
                               </span>
                             ) : hasIssue ? (
-                              <span className="shrink-0 text-[10.5px] font-semibold text-jn-warning">待确认</span>
+                              <span className="shrink-0 text-[10.5px] font-semibold text-jn-warning">{t("待确认")}</span>
                             ) : checked ? (
                               <span className="grid size-[18px] shrink-0 place-items-center rounded-full bg-jn-primary text-jn-on-primary">
                                 <Icon name="check" size="xs" />
@@ -874,15 +888,17 @@ export function McpDetailDrawer({
                       <Icon name="shield" size="sm" className="shrink-0 text-jn-primary-ink" />
                       <span className="truncate text-xs font-medium text-jn-text-2">
                         {diffLoading
-                          ? "正在计算写入改动…"
+                          ? t("正在计算写入改动…")
                           : writeCount > 0
-                            ? `将更新 ${changedAgentNames.slice(0, 2).join("、")}${changedAgentNames.length > 2 ? ` 等 ${writeCount} 个` : ""}（写入前自动备份）`
+                            ? changedAgentNames.length > 2
+                              ? t("将更新 {agents} 等 {count} 个（写入前自动备份）", { agents: changedAgentNames.slice(0, 2).join(t("、")), count: writeCount })
+                              : t("将更新 {agents}（写入前自动备份）", { agents: changedAgentNames.join(t("、")) })
                             : hubEnabled && hubMode === "auto"
-                              ? "汇聚模式热更新生效，无需重写配置文件"
-                              : "当前无配置文件改动"}
+                              ? t("汇聚模式热更新生效，无需重写配置文件")
+                              : t("当前无配置文件改动")}
                       </span>
                     </span>
-                    <span className="shrink-0 text-xs font-semibold text-jn-primary-ink">查看 Diff ›</span>
+                    <span className="shrink-0 text-xs font-semibold text-jn-primary-ink">{t("查看 Diff ›")}</span>
                   </button>
                 </>
               ) : tab === "scope" ? (
@@ -914,7 +930,7 @@ export function McpDetailDrawer({
                 <>
                   <div className="flex items-center gap-2 rounded-[14px] bg-jn-primary-soft px-3.5 py-2.5 text-xs font-semibold text-jn-primary-ink">
                     <Icon name="shield" size="sm" className="shrink-0" />
-                    <span className="min-w-0 truncate">写入前自动备份至 {backupDir}，可随时还原</span>
+                    <span className="min-w-0 truncate">{t("写入前自动备份至 {dir}，可随时还原", { dir: backupDir })}</span>
                   </div>
 
                   {diffError && (
@@ -925,7 +941,7 @@ export function McpDetailDrawer({
 
                   {!diffLoading && diffPlan && diffPlan.changes.length === 0 && (
                     <div className="rounded-[16px] bg-jn-well p-4 text-xs text-jn-text-3">
-                      本次保存不会改写任何本机 Agent 配置文件（仅更新库内信息或所有目标均已一致）。
+                      {t("本次保存不会改写任何本机 Agent 配置文件（仅更新库内信息或所有目标均已一致）。")}
                     </div>
                   )}
 
@@ -938,7 +954,7 @@ export function McpDetailDrawer({
                           <span className="truncate font-mono text-[11px] text-jn-text-3">{item.diff?.path}</span>
                         </div>
                         <StatusPill tone={item.action === "remove" ? "warning" : "success"}>
-                          {item.action === "add" ? "新增" : item.action === "remove" ? "移除" : item.agent === "codex" ? "TOML 同步" : "更新"}
+                          {item.action === "add" ? t("新增") : item.action === "remove" ? t("移除") : item.agent === "codex" ? t("TOML 同步") : t("更新")}
                         </StatusPill>
                       </div>
                       <pre className="flex flex-col gap-0.5 overflow-x-auto rounded-[12px] bg-jn-stage p-2.5 font-mono text-[11px] leading-[1.6]">
@@ -984,19 +1000,19 @@ export function McpDetailDrawer({
                   className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-jn-text-3 transition-colors hover:bg-jn-danger-soft hover:text-jn-danger"
                 >
                   <Icon name="delete" size="sm" />
-                  <span>从库移除</span>
+                  <span>{t("从库移除")}</span>
                 </button>
               ) : (
                 <span className="text-xs text-jn-text-3">
-                  {tab === "diff" ? `实际改写 ${writeCount} 个文件` : isBuiltin ? "内置工具 · 仅可停用" : "仅写入全局配置"}
+                  {tab === "diff" ? t("实际改写 {count} 个文件", { count: writeCount }) : isBuiltin ? t("内置工具 · 仅可停用") : t("仅写入全局配置")}
                 </span>
               )}
 
               <div className="flex items-center gap-2">
                 {tab === "diff" ? (
-                  <Button kind="ghost" size="md" onClick={() => setTab("config")}>返回配置</Button>
+                  <Button kind="ghost" size="md" onClick={() => setTab("config")}>{t("返回配置")}</Button>
                 ) : (
-                  <Button kind="ghost" size="md" onClick={onClose}>取消</Button>
+                  <Button kind="ghost" size="md" onClick={onClose}>{t("取消")}</Button>
                 )}
                 <Button
                   kind="primary"
@@ -1006,7 +1022,7 @@ export function McpDetailDrawer({
                   disabled={!formReady || saving}
                   onClick={() => void handleSave()}
                 >
-                  {tab === "diff" ? "确认并写入" : "保存并同步"}
+                  {tab === "diff" ? t("确认并写入") : t("保存并同步")}
                 </Button>
               </div>
             </footer>
@@ -1022,9 +1038,10 @@ export function McpDetailDrawer({
       <ConfirmDialog
         open={confirmDelete}
         onOpenChange={setConfirmDelete}
-        title={`移除 MCP 工具「${server?.name ?? ""}」？`}
-        description="将从已同步的 Agent 配置中撤回由 Jolu 写入的条目；你在外部手动修改过的配置会被原样保留，写入前会自动备份。"
-        confirmText="确认移除"
+        title={t("移除 MCP 工具「{name}」？", { name: server?.name ?? "" })}
+        description={t("将从已同步的 Agent 配置中撤回由 Jolu 写入的条目；你在外部手动修改过的配置会被原样保留，写入前会自动备份。")}
+        confirmText={t("确认移除")}
+        cancelText={t("取消")}
         kind="danger"
         loading={saving}
         onConfirm={() => void handleDelete()}
@@ -1050,12 +1067,13 @@ function KvEditor({
   onUpdate: (id: number, field: "key" | "value", value: string) => void
   onRemove: (id: number) => void
 }) {
+  const { t } = useI18n()
   return (
     <div className="flex flex-col gap-1.5">
       <div className="flex items-center justify-between">
         <span className="text-[11.5px] font-medium text-jn-text-2">{title}</span>
         <button type="button" onClick={onAdd} className="text-[11.5px] font-semibold text-jn-primary-ink hover:underline">
-          + 添加
+          {t("+ 添加")}
         </button>
       </div>
       {pairs.map((pair) => {
@@ -1086,7 +1104,7 @@ function KvEditor({
               {bad && (
                 <button
                   type="button"
-                  title="一键改为环境变量引用"
+                  title={t("一键改为环境变量引用")}
                   onClick={() => {
                     const varName = suggestEnvVarName(pair.key)
                     const nextVal = pair.key.trim().toLowerCase() === "authorization" ? `Bearer \${${varName}}` : `\${${varName}}`
@@ -1094,11 +1112,11 @@ function KvEditor({
                   }}
                   className="absolute top-1/2 right-2 -translate-y-1/2 rounded bg-jn-warning-soft px-1.5 py-0.5 text-[10px] font-semibold text-jn-warning"
                 >
-                  转引用
+                  {t("转引用")}
                 </button>
               )}
             </div>
-            <IconButton kind="ghost" size="sm" icon="close" label="删除此项" onClick={() => onRemove(pair.id)} />
+            <IconButton kind="ghost" size="sm" icon="close" label={t("删除此项")} onClick={() => onRemove(pair.id)} />
           </div>
         )
       })}

@@ -1,6 +1,7 @@
 import type { QuotaStateDto } from "./api.ts"
 import type { PlatformId } from "../types.ts"
 import { providerDescriptor } from "./providers/registry.ts"
+import { t, translateDynamic } from "../i18n/core.ts"
 
 export interface RemainingRow {
   label: string
@@ -40,34 +41,39 @@ const hasPercent = (value: number | null | undefined): value is number => value 
  * 标题、来源、加载文案、窗口行标签、未知占位与「算不算查询成功」的口径全部来自
  * `lib/providers/registry.ts` 的描述符；这里不再按平台分支。
  */
+function translateWindowLabel(text: string): string {
+  return text.split(" · ").map((part) => translateDynamic(part)).join(" · ")
+}
+
 export function remainingDisplay(platform: PlatformId, kind: "auth" | "api", quota: QuotaStateDto | null): RemainingDisplay {
   const remaining = providerDescriptor(platform)?.labels.remaining
   // 未接入额度描述符的平台：沿用改动前的兜底文案
   if (!remaining) {
-    return { title: "剩余额度", source: "在线账号", rows: [], state: "unsupported", reason: "当前未接入在线剩余额度查询。" }
+    return { title: t("剩余额度"), source: t("在线账号"), rows: [], state: "unsupported", reason: t("当前未接入在线剩余额度查询。") }
   }
   // 确认查不到在线剩余额度（本机只有消耗记录 / 缺凭证 / 权限不够）：API 与 Auth 同一套说法
   if (remaining.kind === "unsupported") {
-    return { title: remaining.title, source: remaining.source, rows: [], state: "unsupported", reason: remaining.reason }
+    return { title: translateDynamic(remaining.title), source: translateDynamic(remaining.source), rows: [], state: "unsupported", reason: translateDynamic(remaining.reason) }
   }
   const { title, source, unknownText, preferRemainingText } = remaining
   // API 连接的额度与订阅额度严格分开，不拿订阅口径顶替
   if (kind === "api") {
-    return { title: remaining.api.title, source: remaining.api.source, rows: [], state: "unsupported", reason: remaining.api.reason }
+    return { title: translateDynamic(remaining.api.title), source: translateDynamic(remaining.api.source), rows: [], state: "unsupported", reason: translateDynamic(remaining.api.reason) }
   }
-  const base = { title, source }
-  if (!quota) return { ...base, rows: [], state: "loading", reason: remaining.loadingReason }
-  if (quota.state !== "ok") return { ...base, rows: [], state: quota.state, reason: quota.reason }
+  const base = { title: translateDynamic(title), source: translateDynamic(source) }
+  if (!quota) return { ...base, rows: [], state: "loading", reason: translateDynamic(remaining.loadingReason) }
+  if (quota.state !== "ok") return { ...base, rows: [], state: quota.state, reason: translateDynamic(quota.reason) }
   const rows = quota.windows.map((window) => {
     // 来源直接给精确剩余量时用它；Grok 只认已用百分比，不吃 remaining_text
     const exact = preferRemainingText ? window.remaining_text : null
     // 后端 `login_state` 兜底时三个数值字段都是 None：窗口在、数值未知，如实显示未知占位符。
     // 真实剩余为 0 时后端给的是 "0"，原样透出，不参与下面的未知分支。
+    const rawLabel = remaining.windowLabels[window.key] ?? ((remaining.labelFromWindowName ? window.window_name?.trim() : "") || remaining.windowLabelFallback)
     return {
       // 描述符没有声明的 key（ZCode 的额度桶等）用后端窗口名，它写明了模型与重置周期；都没有才用通用名
-      label: remaining.windowLabels[window.key] ?? ((remaining.labelFromWindowName ? window.window_name?.trim() : "") || remaining.windowLabelFallback),
+      label: translateWindowLabel(rawLabel),
       value: exact ?? (hasPercent(window.used_percent) ? percentage(window.used_percent) : unknownText),
-      usedText: window.amount_text ?? (hasPercent(window.used_percent) ? `已用 ${window.used_percent}%` : null),
+      usedText: window.amount_text ?? (hasPercent(window.used_percent) ? t("已用 {percent}%", { percent: window.used_percent }) : null),
       resetsAt: window.resets_at,
     }
   })
@@ -75,5 +81,5 @@ export function remainingDisplay(platform: PlatformId, kind: "auth" | "api", quo
   // Grok 看「有没有数」：全部窗口都拿不到已用百分比时才算不支持。
   // 查询失败与需要重新登录已在上面的 `quota.state !== "ok"` 返回，不会走到这里被改写成占位符。
   const ok = remaining.okWhenValueUnknown ? rows.length > 0 : rows.some((row) => row.value !== unknownText)
-  return { ...base, rows, state: ok ? "ok" : "unsupported", reason: ok ? "" : remaining.emptyReason }
+  return { ...base, rows, state: ok ? "ok" : "unsupported", reason: ok ? "" : translateDynamic(remaining.emptyReason) }
 }

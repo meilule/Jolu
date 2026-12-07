@@ -1,3 +1,4 @@
+import { useI18n } from "@/i18n"
 import { cn } from "@/lib/utils"
 import type { IslandData } from "./UsageIsland"
 
@@ -22,13 +23,14 @@ export function SignalRing({ signal, round }: { signal: IslandData["signal"]; ro
 }
 
 export function FollowingBar({ following }: { following: IslandData["following"] }) {
+  const { t } = useI18n()
   if (!following) return null
   return (
     <div className="flex max-w-[280px] items-center gap-2 rounded-lg bg-surface px-2.5 py-1 text-[11px] text-text-secondary shadow-sm">
       <span className="min-w-0 truncate" title={following.label}>{following.label}</span>
       <button type="button" onClick={following.onUnfollow} onPointerDown={(event) => event.stopPropagation()}
         className="shrink-0 font-medium text-text-primary underline-offset-2 outline-none hover:underline focus-visible:outline-2">
-        解除
+        {t("解除")}
       </button>
     </div>
   )

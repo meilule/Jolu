@@ -3,6 +3,8 @@
  * 本地/局域网地址判定、命中来源标签与记录对照格式化。
  */
 
+import { i18nKey, t } from "../../i18n/core.ts"
+
 export type MaskAction = "mask" | "warn" | "block"
 
 export interface PrivacyCustomRule {
@@ -86,46 +88,46 @@ export const MASKING_PLACEHOLDER_SAMPLE = "{{API_KEY_k3v9x2mq}}"
 
 /** 10 项可单独开关的个人数据子项（需开启「脱敏个人信息」后生效）。 */
 export const PERSONAL_CATEGORIES: readonly PersonalCategoryMeta[] = [
-  { id: "ssn", name: "美国社安号（SSN）", hint: "有效号段的 XXX-XX-XXXX", defaultOn: true },
-  { id: "passport", name: "护照号", hint: "passport / 护照 / パスポート 后的 6–9 位", defaultOn: true },
-  { id: "iban", name: "国际银行账号（IBAN）", hint: "通过 Mod-97 与国家长度校验的账号", defaultOn: true },
-  { id: "birthday", name: "生日", hint: "birthday / DOB / 生日 后的历史日期（早于今年）", defaultOn: true },
-  { id: "mac", name: "MAC 地址", hint: "网卡硬件地址（排除全 0 / 全 F）", defaultOn: true },
-  { id: "serial", name: "设备序列号", hint: "S/N / Serial / 序列号 后的编号", defaultOn: true },
-  { id: "home", name: "家目录用户名", hint: "/Users/<name>、C:\\Users\\<name>；Agent 每次请求都会带，默认关", defaultOn: false },
-  { id: "userhost", name: "用户名与主机名", hint: "ssh/scp 的 user@host 与 HostName 行；默认关", defaultOn: false },
-  { id: "ip", name: "公网 IP 地址", hint: "仅公网单播 IP（保留内网/本地/DNS/版本号）；默认关", defaultOn: false },
-  { id: "bucket", name: "云存储桶", hint: "s3://、gs://、oss://、cos:// 等桶名；默认关", defaultOn: false },
+  { id: "ssn", name: i18nKey("美国社安号（SSN）"), hint: i18nKey("有效号段的 XXX-XX-XXXX"), defaultOn: true },
+  { id: "passport", name: i18nKey("护照号"), hint: i18nKey("passport / 护照 / パスポート 后的 6–9 位"), defaultOn: true },
+  { id: "iban", name: i18nKey("国际银行账号（IBAN）"), hint: i18nKey("通过 Mod-97 与国家长度校验的账号"), defaultOn: true },
+  { id: "birthday", name: i18nKey("生日"), hint: i18nKey("birthday / DOB / 生日 后的历史日期（早于今年）"), defaultOn: true },
+  { id: "mac", name: i18nKey("MAC 地址"), hint: i18nKey("网卡硬件地址（排除全 0 / 全 F）"), defaultOn: true },
+  { id: "serial", name: i18nKey("设备序列号"), hint: i18nKey("S/N / Serial / 序列号 后的编号"), defaultOn: true },
+  { id: "home", name: i18nKey("家目录用户名"), hint: i18nKey("/Users/<name>、C:\\Users\\<name>；Agent 每次请求都会带，默认关"), defaultOn: false },
+  { id: "userhost", name: i18nKey("用户名与主机名"), hint: i18nKey("ssh/scp 的 user@host 与 HostName 行；默认关"), defaultOn: false },
+  { id: "ip", name: i18nKey("公网 IP 地址"), hint: i18nKey("仅公网单播 IP（保留内网/本地/DNS/版本号）；默认关"), defaultOn: false },
+  { id: "bucket", name: i18nKey("云存储桶"), hint: i18nKey("s3://、gs://、oss://、cos:// 等桶名；默认关"), defaultOn: false },
 ]
 
 /** 内置可配置处理方式的种类（与后端 config::BUILTIN_KINDS 一一对应）。 */
 export const PRIVACY_MASKING_KINDS: readonly MaskingKind[] = [
-  { kind: "API_KEY", name: "API Key", hint: "sk-、ghp_、AKIA、xai-、中转站 _sk_ 等前缀密钥", group: "secret" },
-  { kind: "PRIVATE_KEY", name: "私钥", hint: "-----BEGIN … PRIVATE KEY----- 块", group: "secret" },
-  { kind: "TOKEN", name: "令牌（JWT / Bearer）", hint: "JWT 三段式、Bearer 令牌与 token= 键值", group: "secret" },
-  { kind: "PASSWORD", name: "密码", hint: "URL 连接串密码、password= 与中文口语密码", group: "secret" },
-  { kind: "SECRET", name: "凭证与密钥字段", hint: ".env / 配置里的 secret / credential / 独立 key", group: "secret" },
-  { kind: "TERM", name: "自定义脱敏词", hint: "手动填写的项目代号、人名或日期变体", group: "word" },
-  { kind: "EMAIL", name: "邮箱", hint: "邮箱地址（自动排除 git@、noreply 与文件名）", group: "personal" },
-  { kind: "PHONE", name: "手机号", hint: "中国大陆手机号", group: "personal" },
-  { kind: "ID_CARD", name: "身份证号", hint: "通过校验位的 18 位身份证号", group: "personal" },
-  { kind: "BANK_CARD", name: "银行卡号", hint: "通过 Luhn 校验的卡号", group: "personal" },
-  { kind: "SSN", name: "美国社安号", hint: "美国 SSN", group: "personal" },
-  { kind: "PASSPORT", name: "护照号", hint: "带标签的护照号", group: "personal" },
-  { kind: "IBAN", name: "IBAN 账号", hint: "国际银行账号", group: "personal" },
-  { kind: "BIRTHDAY", name: "生日", hint: "带标签的历史出生日期", group: "personal" },
-  { kind: "MAC", name: "MAC 地址", hint: "网卡 MAC 地址", group: "personal" },
-  { kind: "SERIAL", name: "序列号", hint: "设备序列号", group: "personal" },
-  { kind: "USERNAME", name: "用户名", hint: "家目录或 ssh 中的用户名", group: "personal" },
-  { kind: "HOSTNAME", name: "主机名", hint: "ssh 或配置里的主机名", group: "personal" },
-  { kind: "IP", name: "公网 IP", hint: "公网单播 IPv4 / IPv6", group: "personal" },
-  { kind: "BUCKET", name: "云存储桶", hint: "S3 / OSS / COS / GS 桶名", group: "personal" },
+  { kind: "API_KEY", name: "API Key", hint: i18nKey("sk-、ghp_、AKIA、xai-、中转站 _sk_ 等前缀密钥"), group: "secret" },
+  { kind: "PRIVATE_KEY", name: i18nKey("私钥"), hint: i18nKey("-----BEGIN … PRIVATE KEY----- 块"), group: "secret" },
+  { kind: "TOKEN", name: i18nKey("令牌（JWT / Bearer）"), hint: i18nKey("JWT 三段式、Bearer 令牌与 token= 键值"), group: "secret" },
+  { kind: "PASSWORD", name: i18nKey("密码"), hint: i18nKey("URL 连接串密码、password= 与中文口语密码"), group: "secret" },
+  { kind: "SECRET", name: i18nKey("凭证与密钥字段"), hint: i18nKey(".env / 配置里的 secret / credential / 独立 key"), group: "secret" },
+  { kind: "TERM", name: i18nKey("自定义脱敏词"), hint: i18nKey("手动填写的项目代号、人名或日期变体"), group: "word" },
+  { kind: "EMAIL", name: i18nKey("邮箱"), hint: i18nKey("邮箱地址（自动排除 git@、noreply 与文件名）"), group: "personal" },
+  { kind: "PHONE", name: i18nKey("手机号"), hint: i18nKey("中国大陆手机号"), group: "personal" },
+  { kind: "ID_CARD", name: i18nKey("身份证号"), hint: i18nKey("通过校验位的 18 位身份证号"), group: "personal" },
+  { kind: "BANK_CARD", name: i18nKey("银行卡号"), hint: i18nKey("通过 Luhn 校验的卡号"), group: "personal" },
+  { kind: "SSN", name: i18nKey("美国社安号"), hint: i18nKey("美国 SSN"), group: "personal" },
+  { kind: "PASSPORT", name: i18nKey("护照号"), hint: i18nKey("带标签的护照号"), group: "personal" },
+  { kind: "IBAN", name: i18nKey("IBAN 账号"), hint: i18nKey("国际银行账号"), group: "personal" },
+  { kind: "BIRTHDAY", name: i18nKey("生日"), hint: i18nKey("带标签的历史出生日期"), group: "personal" },
+  { kind: "MAC", name: i18nKey("MAC 地址"), hint: i18nKey("网卡 MAC 地址"), group: "personal" },
+  { kind: "SERIAL", name: i18nKey("序列号"), hint: i18nKey("设备序列号"), group: "personal" },
+  { kind: "USERNAME", name: i18nKey("用户名"), hint: i18nKey("家目录或 ssh 中的用户名"), group: "personal" },
+  { kind: "HOSTNAME", name: i18nKey("主机名"), hint: i18nKey("ssh 或配置里的主机名"), group: "personal" },
+  { kind: "IP", name: i18nKey("公网 IP"), hint: i18nKey("公网单播 IPv4 / IPv6"), group: "personal" },
+  { kind: "BUCKET", name: i18nKey("云存储桶"), hint: i18nKey("S3 / OSS / COS / GS 桶名"), group: "personal" },
 ]
 
 export const MASK_ACTIONS: readonly { value: MaskAction; label: string }[] = [
-  { value: "mask", label: "遮住" },
-  { value: "warn", label: "只记录" },
-  { value: "block", label: "拦下" },
+  { value: "mask", label: i18nKey("遮住") },
+  { value: "warn", label: i18nKey("只记录") },
+  { value: "block", label: i18nKey("拦下") },
 ]
 
 /** 旧版 Kind 名称归一化 */
@@ -246,13 +248,13 @@ export function sanitizeRuleKind(raw: string): string {
 export function validateCustomRule(rule: PrivacyCustomRule): string | null {
   const prefix = rule.prefix.trim()
   const regex = rule.regex.trim()
-  if (prefix && regex) return "前缀和正则表达式只能二选一"
-  if (!prefix && !regex) return "请填写密钥前缀或正则表达式"
+  if (prefix && regex) return t("前缀和正则表达式只能二选一")
+  if (!prefix && !regex) return t("请填写密钥前缀或正则表达式")
   if (prefix) {
     const len = [...prefix].length
-    if (len < 3 || len > 64) return "前缀长度须在 3–64 个字符之间"
+    if (len < 3 || len > 64) return t("前缀长度须在 3–64 个字符之间")
   }
-  if (regex && regex.length > 300) return "正则表达式不能超过 300 字符"
+  if (regex && regex.length > 300) return t("正则表达式不能超过 300 字符")
   return null
 }
 
@@ -281,36 +283,40 @@ export function isLocalOrLanUrl(raw: string | null | undefined): boolean {
 
 export function kindName(kind: string): string {
   const norm = normalizeKind(kind)
-  return PRIVACY_MASKING_KINDS.find((item) => item.kind === norm)?.name ?? norm
+  const found = PRIVACY_MASKING_KINDS.find((item) => item.kind === norm)
+  return found ? t(found.name) : norm
 }
 
 export function byLabel(by: string | undefined): string {
   switch (by) {
-    case "word": return "自定义词"
-    case "yours": return "自定义规则"
-    case "known": return "历史记忆"
+    case "word": return t("自定义词")
+    case "yours": return t("自定义规则")
+    case "known": return t("历史记忆")
     case "rule":
-    default: return "内置规则"
+    default: return t("内置规则")
   }
 }
 
 export function recordSummary(record: MaskRecordDto): string {
-  if (record.blocked) return "已拦下，没有发出"
+  if (record.blocked) return t("已拦下，没有发出")
   const masked = record.masked
   const warned = record.warned ?? record.hits.filter((h) => h.action === "warn").length
   const parts: string[] = []
-  if (masked > 0 || warned === 0) parts.push(`遮住 ${masked} 处`)
-  if (warned > 0) parts.push(`只记录 ${warned} 处`)
-  if ((record.restored ?? 0) > 0) parts.push(`回填 ${record.restored} 处`)
+  if (masked > 0 || warned === 0) parts.push(t("遮住 {count} 处", { count: masked }))
+  if (warned > 0) parts.push(t("只记录 {count} 处", { count: warned }))
+  if ((record.restored ?? 0) > 0) parts.push(t("回填 {count} 处", { count: record.restored }))
   return parts.join(" · ")
 }
 
 export function hitSides(hit: MaskHitDto): { before: string; after: string } {
-  const value = `${hit.preview}（${hit.length} 字）`
+  const value = t("{preview}（{length} 字）", { preview: hit.preview, length: hit.length })
   const sent = hit.action === "mask" && hit.placeholder
     ? hit.placeholder
     : hit.action === "block"
-      ? "（整条请求未发出）"
+      ? t("（整条请求未发出）")
       : value
-  return { before: `${hit.left}【${value}】${hit.right}`, after: `${hit.left}${sent}${hit.right}` }
+  return {
+    before: t("{left}【{value}】{right}", { left: hit.left, value, right: hit.right }),
+    after: `${hit.left}${sent}${hit.right}`,
+  }
 }

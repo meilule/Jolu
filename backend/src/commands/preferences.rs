@@ -209,6 +209,14 @@ pub(crate) fn set_theme(app: tauri::AppHandle, theme: String) -> Result<settings
 }
 
 #[tauri::command]
+pub(crate) fn set_language(app: tauri::AppHandle, language: String) -> Result<settings::Settings, String> {
+    settings::validate_language(&language)?;
+    let next = app.state::<Cfg>().0.try_update(|settings| settings.language = language)?;
+    crate::events::settings_changed(&app);
+    Ok(next)
+}
+
+#[tauri::command]
 pub(crate) fn set_display_preferences(app: tauri::AppHandle, opacity: u8, scale: u16, shrink_scale: u16, refresh_minutes: u32) -> Result<settings::Settings, String> {
     settings::validate_display_preferences(opacity, scale, shrink_scale, refresh_minutes)?;
     let next = app.state::<Cfg>().0.try_update(|settings| {

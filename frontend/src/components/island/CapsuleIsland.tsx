@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react"
+import { translateDynamic, useI18n } from "@/i18n"
 import { m, SPRING, type useMotionValue } from "@/motion"
 import { EVENTS } from "@/lib/events"
 import { PlatformLogo } from "@/components/brand/PlatformLogo"
@@ -63,8 +64,8 @@ const EXPANDED_W = 380
 
 type CapsuleView = "card" | "capsule" | "edgeTab"
 
-const windowLabel = (q: QuotaWindow) => windowShortLabel(q.key) ?? q.windowName
-const resetText = (q: QuotaWindow) => q.resetCountdown?.replace(/^还剩\s*/, "") ?? null
+const windowLabel = (q: QuotaWindow) => translateDynamic(windowShortLabel(q.key) ?? q.windowName)
+const resetText = (q: QuotaWindow) => q.resetCountdown?.replace(/^还剩\s*/, "").replace(/\s*left$/i, "") ?? null
 
 function ringColor(q: QuotaWindow, platform: PlatformId, warnAt: number): string {
   const p = q.usedPercent
@@ -80,17 +81,26 @@ function LiveTokens({ countKey, tokens, text, source, unknown = false }: {
   source: CarriedDeltaSource | null
   unknown?: boolean
 }) {
+  const { t, intlLocale } = useI18n()
   const animated = useLiveCount(countKey)
   const value = animated ?? tokens
-  const name = source === "session" ? "本轮写入" : "今日累计写入"
+  const name = source === "session" ? t("本轮写入") : t("今日累计写入")
   const compact = value == null ? null : `+${compactQuotaNumber(value)}`
   const title = value == null
     ? unknown
-      ? "本轮正在写入，读数未知（该来源不返回本轮 Token，也没有今日累计可兜底）"
-      : `${name}暂无数据`
+      ? t("本轮正在写入，读数未知（该来源不返回本轮 Token，也没有今日累计可兜底）")
+      : t("{name}暂无数据", { name })
     : source === "session"
-      ? `${name} ${compact}（本轮累计 ${value.toLocaleString("zh-CN")} Token；会话结束后停在这个读数，不再增长）`
-      : `${name} ${compact}（今日已落库 ${value.toLocaleString("zh-CN")} Token，含今天所有会话）`
+      ? t("{name} {compact}（本轮累计 {total} Token；会话结束后停在这个读数，不再增长）", {
+          name,
+          compact: compact!,
+          total: value.toLocaleString(intlLocale),
+        })
+      : t("{name} {compact}（今日已落库 {total} Token，含今天所有会话）", {
+          name,
+          compact: compact!,
+          total: value.toLocaleString(intlLocale),
+        })
   return (
     <span
       className="cap-live cap-num cap-mono"
@@ -112,21 +122,24 @@ function ConcurrentPeerStack({
   peers: NonNullable<IslandData["concurrentPeers"]>
   onCycle?: () => void
 }) {
+  const { t } = useI18n()
   if (peers.length === 0) return null
   const shown = peers.slice(0, 3)
   const summary = peers
     .map((p) => {
       const tok = p.runningTokens ?? p.todayTokens
       const tokStr = tok != null && tok > 0 ? ` +${compactQuotaNumber(tok)}` : ""
-      return `${p.platformName}${p.connectionName ? `（${p.connectionName}）` : ""}${tokStr}`
+      return p.connectionName
+        ? t("{platform}（{connection}）{tokens}", { platform: p.platformName, connection: p.connectionName, tokens: tokStr })
+        : `${p.platformName}${tokStr}`
     })
-    .join("、")
+    .join(t("、"))
   return (
     <button
       type="button"
       className="cap-peer-stack"
-      aria-label={`后台同时运行：${summary}，点击切换灵动岛焦点`}
-      title={`后台运行中：${summary} · 点击切换主视图`}
+      aria-label={t("后台同时运行：{summary}，点击切换灵动岛焦点", { summary })}
+      title={t("后台运行中：{summary} · 点击切换主视图", { summary })}
       onClick={(e) => {
         e.stopPropagation()
         onCycle?.()
@@ -227,6 +240,7 @@ export function CapsuleIsland({
   previewProp?: BotProp
   previewBubble?: boolean
 }) {
+  const { t, locale } = useI18n()
   const warnAt = linkage.quota_warn_percent ?? 80
   const unregisteredLocal = data.unregisteredLocal ?? null
   const localOnlyMode = data.localOnlyMode ?? null
@@ -256,12 +270,24 @@ export function CapsuleIsland({
   const ringsFor = (aria: boolean): BotRing[] => ringWindows.map((ring) => {
     const q = ring.window
     const reset = resetText(q)
+    const prefix = follow ? t("正在调用「{name}」· ", { name: follow.name }) : ""
+    const usagePart = q.usedPercent === null ? t("未知") : t("已用 {percent}%", { percent: Math.round(q.usedPercent) })
+    const resetPart = reset
+      ? (reset === t("等待更新") ? t("，{time}", { time: reset }) : t("，{time} 后重置", { time: reset }))
+      : ""
     return {
       p: q.usedPercent,
       geometry: ring.geometry,
       color: ringColor(q, ringPlatform, warnAt),
       warn: q.usedPercent !== null && q.usedPercent >= warnAt,
-      aria: aria ? `${follow ? `正在调用「${follow.name}」· ` : ""}${windowLabel(q)}额度${q.usedPercent === null ? "未知" : `已用 ${Math.round(q.usedPercent)}%`}${reset ? `，${reset} 后重置` : ""}。按 Enter 固定显示` : undefined,
+      aria: aria
+        ? t("{prefix}{window}额度{usage}{reset}。按 Enter 固定显示", {
+            prefix,
+            window: windowLabel(q),
+            usage: usagePart,
+            reset: resetPart,
+          })
+        : undefined,
     }
   })
   const quotaUsed = useMemo(() => (showQuotas ? Object.fromEntries(quotaRows.map((q) => [q.key, q.usedPercent])) : {}), [showQuotas, quotaRows])
@@ -273,14 +299,14 @@ export function CapsuleIsland({
     const source = named ? quotaRows : windows
     return source.map((w) => ({
       key: w.key,
-      name: windowChipLabel(w.key) ?? w.windowName,
+      name: translateDynamic(windowChipLabel(w.key) ?? w.windowName),
       usedPercent: w.usedPercent,
       amountText: w.usedText,
       remainingText: w.remainingText ?? null,
       reset: resetText(w),
     }))
-  }, [data.quotas, quotaRows])
-  const { chips: quotaChipList, more: quotaChipMore } = useMemo(() => capsuleQuotaChips(chipWindows), [chipWindows])
+  }, [data.quotas, quotaRows, locale])
+  const { chips: quotaChipList, more: quotaChipMore } = useMemo(() => capsuleQuotaChips(chipWindows), [chipWindows, locale])
   const bucketView = useMemo(
     () => islandBucketQuotaView({
       platform: data.platform,
@@ -345,15 +371,20 @@ export function CapsuleIsland({
   const theaterExpr = theaterCue && !theaterCue.quiet && !isAlertExpr(derived.expr) ? theaterCue.expr : null
   const expr = previewExpr ?? theaterExpr ?? derived.expr
   const activeProp: BotProp = previewProp !== "none" ? previewProp : (theaterCue?.prop ?? "none")
-  const reason = previewExpr ? `表情库预览：${BOT_NAMES[previewExpr]}` : theaterCue ? theaterCue.title : derived.reason
+  const reason = previewExpr ? t("表情库预览：{name}", { name: t(BOT_NAMES[previewExpr]) }) : theaterCue ? theaterCue.title : derived.reason
   const isReduced = reduced || reducedMotion()
   const glow = islandAmbientGlow(expr, data.writingLevel)
-  const ticker = writing && showDelta && data.deltaCountKey ? { countKey: data.deltaCountKey, label: "本段 Token", sub: `${running} 个会话写入中` } : null
+  const ticker = writing && showDelta && data.deltaCountKey ? { countKey: data.deltaCountKey, label: t("本段 Token"), sub: t("{count} 个会话写入中", { count: running }) } : null
 
   const focused = pinRing ?? focusRing
   const focusWindow = focused !== null ? ringWindows[focused]?.window : undefined
+  const focusReset = focusWindow ? resetText(focusWindow) : null
   const display: [string, string, string?] | null = focusWindow && focusWindow.usedPercent !== null
-    ? [`${Math.round(focusWindow.usedPercent)}%`, windowLabel(focusWindow), resetText(focusWindow) ? `${resetText(focusWindow)} 后重置` : undefined]
+    ? [
+        `${Math.round(focusWindow.usedPercent)}%`,
+        windowLabel(focusWindow),
+        focusReset ? (focusReset === t("等待更新") ? focusReset : t("{time} 后重置", { time: focusReset })) : undefined,
+      ]
     : null
 
   const activeVisualEdge = visualDockEdge !== undefined ? visualDockEdge : dockEdge
@@ -479,7 +510,7 @@ export function CapsuleIsland({
             type="button"
             className="flex items-center gap-1.5 border-0 bg-transparent p-0 text-inherit cursor-pointer"
             role="status"
-            aria-label={`${approvalAlert.platformName} ${approvalAlert.summary}，点击查看`}
+            aria-label={t("{platform} {summary}，点击查看", { platform: approvalAlert.platformName, summary: approvalAlert.summary })}
             onClick={(e) => {
               e.stopPropagation()
               if (isTauri) {
@@ -492,7 +523,7 @@ export function CapsuleIsland({
             }}
           >
             <span className="cap-wdot" />
-            <span className="cap-o">等确认</span>
+            <span className="cap-o">{t("等确认")}</span>
           </button>
         ),
       }
@@ -503,7 +534,7 @@ export function CapsuleIsland({
         width: 40,
         side,
         children: (
-          <span role="status" aria-label={`${running} 个会话运行中`}>
+          <span role="status" aria-label={t("{count} 个会话运行中", { count: running })}>
             <span className="cap-spinner" />
             <b className="cap-num">{running}</b>
           </span>
@@ -520,14 +551,14 @@ export function CapsuleIsland({
             type="button"
             className="flex items-center gap-1.5 border-0 bg-transparent p-0 text-inherit cursor-pointer"
             role="status"
-            aria-label="自动化任务等待额度恢复，点击查看"
+            aria-label={t("自动化任务等待额度恢复，点击查看")}
             onClick={(e) => {
               e.stopPropagation()
               if (isTauri) void api.openMainSection("automation").catch(() => {})
             }}
           >
             <span className="cap-wdot" />
-            <span>等额度</span>
+            <span>{t("等额度")}</span>
           </button>
         ),
       }
@@ -540,7 +571,7 @@ export function CapsuleIsland({
         children: (
           <span className="flex items-center gap-1.5" role="status">
             <span className="cap-wdot" />
-            <span>{drifted} 个接线需处理</span>
+            <span>{t("{count} 个接线需处理", { count: drifted })}</span>
           </span>
         ),
       }
@@ -551,7 +582,7 @@ export function CapsuleIsland({
         width: 40,
         side,
         children: (
-          <span role="status" aria-label="2 个会话运行中（预览）">
+          <span role="status" aria-label={t("2 个会话运行中（预览）")}>
             <span className="cap-spinner" />
             <b className="cap-num">2</b>
           </span>
@@ -559,7 +590,7 @@ export function CapsuleIsland({
       }
     }
     return { visible: false, width: 40, side, children: null }
-  }, [view, dockEdge, approvalUrgent, approvalAlert, data.platform, data.automationWaiting, linkage.automation_bubble, writing, running, drifted, previewBubble])
+  }, [view, dockEdge, approvalUrgent, approvalAlert, data.platform, data.automationWaiting, linkage.automation_bubble, writing, running, drifted, previewBubble, t])
 
   const activeLogo = data.logoId
   const attributed = data.activeConnection ?? null
@@ -570,7 +601,7 @@ export function CapsuleIsland({
       title={
         attributed
           ? attributed.confidence === "active_config"
-            ? `${data.platformName} · ${attributed.name}（入库时刻本机配置匹配）`
+            ? t("{platform} · {name}（入库时刻本机配置匹配）", { platform: data.platformName, name: attributed.name })
             : `${data.platformName} · ${attributed.name}`
           : undefined
       }
@@ -578,7 +609,7 @@ export function CapsuleIsland({
       <PlatformLogo platform={activeLogo} size={13} />
       {attributed ? attributed.name : data.platformName}
       {attributed?.confidence === "active_config" && (
-        <span className="cap-chip-local" title="按采集入库时刻本机生效凭证匹配，非网关中转确证">本机</span>
+        <span className="cap-chip-local" title={t("按采集入库时刻本机生效凭证匹配，非网关中转确证")}>{t("本机")}</span>
       )}
     </span>
   )
@@ -592,7 +623,7 @@ export function CapsuleIsland({
           </span>
         ))}
         {quotaChipMore > 0 && (
-          <span className="cap-t3" title={`另有 ${quotaChipMore} 个额度窗口，展开卡片查看`}>+{quotaChipMore}</span>
+          <span className="cap-t3" title={t("另有 {count} 个额度窗口，展开卡片查看", { count: quotaChipMore })}>+{quotaChipMore}</span>
         )}
       </>
     )
@@ -630,8 +661,8 @@ export function CapsuleIsland({
         <PlatformLogo platform={activeLogo} size={13} />
         {unregisteredLocal.sourceAgent ?? data.platformName}
       </span>
-      <span className="cap-chip-unreg" title="当前生效凭证尚未收录到 Jolu，双击展开可一键收录或选择暂不收录">
-        未收录 {unregisteredLocal.masked}
+      <span className="cap-chip-unreg" title={t("当前生效凭证尚未收录到 Jolu，双击展开可一键收录或选择暂不收录")}>
+        {t("未收录 {masked}", { masked: unregisteredLocal.masked })}
       </span>
     </>
   ) : showTheaterPill && theaterCue ? (
@@ -651,16 +682,16 @@ export function CapsuleIsland({
   ) : data.unavailable ? (
     <>
       <span className="cap-plat cap-dim"><PlatformLogo platform={activeLogo} size={13} />{data.platformName}</span>
-      <span className="cap-wdot" /><span className="cap-t2">{data.unavailable.title} · 双击查看</span>
+      <span className="cap-wdot" /><span className="cap-t2">{t("{title} · 双击查看", { title: data.unavailable.title })}</span>
     </>
   ) : localOnlyMode ? (
     plat
   ) : data.queryFailed && showQuotas ? (
-    <>{plat}<span className="cap-r text-xs font-semibold">查询失败 · 双击查看</span></>
+    <>{plat}<span className="cap-r text-xs font-semibold">{t("查询失败 · 双击查看")}</span></>
   ) : showQuotas ? (
     <>{plat}{quotaChipList.length > 0 ? quotaChips : null}</>
   ) : data.localMetrics ? (
-    <>{plat}<span className="cap-q"><i>本机今日</i><b className="cap-num">{data.localMetrics.token ?? "—"}</b></span></>
+    <>{plat}<span className="cap-q"><i>{t("本机今日")}</i><b className="cap-num">{data.localMetrics.token ?? "—"}</b></span></>
   ) : (
     <>
       {plat}
@@ -674,8 +705,8 @@ export function CapsuleIsland({
   const statusColor = data.unavailable ? "var(--pn-capsule-orange)" : showQuotas && data.queryFailed ? "var(--pn-capsule-red)"
     : refreshing ? "var(--pn-capsule-cyan)" : data.status?.tone === "danger" ? "var(--pn-capsule-red)"
     : data.status?.tone === "warn" ? "var(--pn-capsule-orange)" : "var(--pn-capsule-green)"
-  const statusText = data.unavailable ? data.unavailable.title : showQuotas && data.queryFailed ? "额度查询失败 · 请刷新重试"
-    : refreshing ? "正在刷新…" : data.status?.label ?? "—"
+  const statusText = data.unavailable ? data.unavailable.title : showQuotas && data.queryFailed ? t("额度查询失败 · 请刷新重试")
+    : refreshing ? t("正在刷新…") : data.status?.label ?? "—"
 
   const sessionTotal = data.sessions?.length ?? 0
   const liftTodayIntoHero = showQuotas && ringWindows.length <= 1 && (Boolean(data.todayTokenText) || sessionTotal > 0)
@@ -683,9 +714,9 @@ export function CapsuleIsland({
   const legend = unregisteredLocal ? (
     <div className="flex flex-col gap-2">
       <p className="cap-note">
-        检测到{unregisteredLocal.sourceAgent ? ` ${unregisteredLocal.sourceAgent} ` : "本机"}当前生效凭证{" "}
+        {t("检测到 {agent} 当前生效凭证", { agent: unregisteredLocal.sourceAgent ?? t("本机") })}{" "}
         <code className="cap-mono text-[var(--pn-capsule-orange)]">{unregisteredLocal.masked}</code>{" "}
-        尚未收录，已隐藏旧账号额度以防误导。
+        {t("尚未收录，已隐藏旧账号额度以防误导。")}
       </p>
       {data.enrollNotice?.tone === "err" && (
         <p className="cap-note text-[var(--pn-capsule-red)]">{data.enrollNotice.text}</p>
@@ -699,17 +730,17 @@ export function CapsuleIsland({
               className="cap-pill font-medium text-[var(--pn-capsule-cyan)] disabled:opacity-50"
               onClick={() => data.onEnrollLocal?.()}
             >
-              {data.enrollingLocal ? "正在收录…" : "一键收录到账号管理"}
+              {data.enrollingLocal ? t("正在收录…") : t("一键收录到账号管理")}
             </button>
           )}
           {data.onDismissUnregistered && (
             <button
               type="button"
               className="cap-pill text-[var(--pn-capsule-t3)] hover:text-[var(--pn-capsule-t1)]"
-              title="忽略当前未收录凭证并隐藏此提示（本机切换新凭证时会自动恢复提醒）"
+              title={t("忽略当前未收录凭证并隐藏此提示（本机切换新凭证时会自动恢复提醒）")}
               onClick={() => data.onDismissUnregistered?.()}
             >
-              暂不收录
+              {t("暂不收录")}
             </button>
           )}
           <button
@@ -717,7 +748,7 @@ export function CapsuleIsland({
             className="cap-pill"
             onClick={() => void api.openMainSection("connections").catch(() => {})}
           >
-            供应商页 →
+            {t("供应商页 →")}
           </button>
         </div>
       )}
@@ -726,8 +757,8 @@ export function CapsuleIsland({
     <div className="flex flex-col gap-1.5">
       <p className="cap-note">
         {localOnlyMode === "external_proxy"
-          ? "检测到当前由外部本机代理托管，已隐藏旧账号额度，仅展示本机实时统计。"
-          : "已忽略当前未收录凭证，仅展示本机实时统计（本机切换新凭证后会自动恢复提醒）。"}
+          ? t("检测到当前由外部本机代理托管，已隐藏旧账号额度，仅展示本机实时统计。")
+          : t("已忽略当前未收录凭证，仅展示本机实时统计（本机切换新凭证后会自动恢复提醒）。")}
       </p>
       <div className="flex flex-wrap items-center gap-1.5">
         {localOnlyMode === "ignored_unregistered" && data.onRestoreIgnoredUnregistered && (
@@ -736,7 +767,7 @@ export function CapsuleIsland({
             className="cap-pill text-[var(--pn-capsule-cyan)]"
             onClick={() => data.onRestoreIgnoredUnregistered?.()}
           >
-            恢复收录提醒
+            {t("恢复收录提醒")}
           </button>
         )}
         {isTauri && (
@@ -745,7 +776,7 @@ export function CapsuleIsland({
             className="cap-pill"
             onClick={() => void api.openMainSection("connections").catch(() => {})}
           >
-            供应商页 →
+            {t("供应商页 →")}
           </button>
         )}
       </div>
@@ -779,7 +810,7 @@ export function CapsuleIsland({
                 <span className="size-2 shrink-0 rounded-full" style={{ background: color }} />
                 <span className="truncate text-[11px] font-semibold text-[var(--pn-capsule-text-2)]">
                   {windowLabel(q)}
-                  {pinRing === index ? " · 已固定" : ""}
+                  {pinRing === index ? t(" · 已固定") : ""}
                 </span>
               </span>
               <span className="cap-num cap-mono shrink-0 text-sm font-bold" style={{ color }}>
@@ -795,7 +826,7 @@ export function CapsuleIsland({
               )}
             </span>
             <span className="text-[10px] text-[var(--pn-capsule-text-3)]">
-              {reset ? `${reset} 后重置` : "未提供重置时间"}
+              {reset ? (reset === t("等待更新") ? reset : t("{time} 后重置", { time: reset })) : t("未提供重置时间")}
             </span>
           </button>
         )
@@ -803,15 +834,15 @@ export function CapsuleIsland({
       {liftTodayIntoHero && (
         <div className="cap-bento-today">
           <div className="flex min-w-0 flex-col gap-0.5">
-            <span className="text-[10px] text-[var(--pn-capsule-text-3)]">本地今日 Token</span>
+            <span className="text-[10px] text-[var(--pn-capsule-text-3)]">{t("本地今日 Token")}</span>
             <span className="cap-num cap-mono text-sm font-bold text-[var(--pn-capsule-text)]" title={data.todayTokenNote ?? undefined}>
               {data.todayTokenText ?? "—"}
             </span>
           </div>
           <div className="flex shrink-0 flex-col items-end gap-0.5">
-            <span className="text-[10px] text-[var(--pn-capsule-text-3)]">活跃会话</span>
+            <span className="text-[10px] text-[var(--pn-capsule-text-3)]">{t("活跃会话")}</span>
             <span className="cap-num cap-mono text-xs font-semibold text-[var(--pn-capsule-text-2)]">
-              {sessionTotal > 0 ? `${sessionTotal} 条` : "空闲"}
+              {sessionTotal > 0 ? t("{count} 条", { count: sessionTotal }) : t("空闲")}
             </span>
           </div>
         </div>
@@ -822,23 +853,23 @@ export function CapsuleIsland({
   ) : data.localMetrics ? (
     <>
       <div className="cap-bento-card">
-        <span className="text-[10.5px] text-[var(--pn-capsule-text-3)]">本机今日 Token</span>
+        <span className="text-[10.5px] text-[var(--pn-capsule-text-3)]">{t("本机今日 Token")}</span>
         <b className="cap-num cap-mono text-base font-bold">{data.localMetrics.token ?? "—"}</b>
       </div>
       <div className="cap-bento-card">
-        <span className="text-[10.5px] text-[var(--pn-capsule-text-3)]">今日上报积分</span>
+        <span className="text-[10.5px] text-[var(--pn-capsule-text-3)]">{t("今日上报积分")}</span>
         <b className="cap-num cap-mono text-base font-bold">{data.localMetrics.credits ?? "—"}</b>
       </div>
     </>
   ) : (
     <>
       <div className="cap-bento-card">
-        <span className="text-[10.5px] text-[var(--pn-capsule-text-3)]">{data.apiToday?.tokenLabel ?? "今日 Token"}</span>
+        <span className="text-[10.5px] text-[var(--pn-capsule-text-3)]">{data.apiToday?.tokenLabel ?? t("今日 Token")}</span>
         <b className="cap-num cap-mono text-base font-bold">{data.apiToday?.token ?? "—"}</b>
       </div>
       <div className="cap-bento-card">
         <span className="text-[10.5px] text-[var(--pn-capsule-text-3)]">
-          {data.apiToday?.costEstimated ? "本机费用（估算）" : "今日费用"}
+          {data.apiToday?.costEstimated ? t("本机费用（估算）") : t("今日费用")}
         </span>
         <b className={cn("cap-num cap-mono text-base font-bold", data.apiToday?.costEstimated && "cap-o")}>
           {data.apiToday?.cost ?? "—"}
@@ -852,8 +883,10 @@ export function CapsuleIsland({
     showQuotas && data.quotaMessage,
     data.localMetrics?.message,
     !showQuotas && !data.localMetrics && data.apiMessage,
-    !showQuotas && !data.localMetrics && data.connectionLabel && `连接：${data.connectionLabel}`,
-    data.balanceText && `网关余额 ${data.balanceText}${data.balanceTimeText ? `（${data.balanceTimeText}）` : ""}`,
+    !showQuotas && !data.localMetrics && data.connectionLabel && t("连接：{name}", { name: data.connectionLabel }),
+    data.balanceText && (data.balanceTimeText
+      ? t("网关余额 {balance}（{time}）", { balance: data.balanceText, time: data.balanceTimeText })
+      : t("网关余额 {balance}", { balance: data.balanceText })),
     data.todayTokenNote,
   ].filter(Boolean) as string[]
   const footnoteItems = [...notes, data.sourceText].filter(Boolean) as string[]
@@ -861,7 +894,7 @@ export function CapsuleIsland({
   const footnoteFull = footnoteItems.join("\n")
 
   const breakdown = sourceBreakdownView(data.sourceBreakdown ?? null, compactTokens)
-  const sectionTitle = sessionTotal > 0 ? (data.sessionSectionTitle ?? `运行中的会话 · ${sessionTotal}`) : "本轮 Token"
+  const sectionTitle = sessionTotal > 0 ? (data.sessionSectionTitle ?? t("运行中的会话 · {count}", { count: sessionTotal })) : t("本轮 Token")
   const pokeable = !dragging && linkage.poke_reaction
 
   return (
@@ -878,7 +911,7 @@ export function CapsuleIsland({
       zoom={zoom}
       glow={glow}
       reduced={isReduced}
-      ariaLabel={`${data.platformName} 灵动岛`}
+      ariaLabel={t("{platform} 灵动岛", { platform: data.platformName })}
       title={reason}
       expr={expr}
       bubble={bubbleSpec}
@@ -897,7 +930,12 @@ export function CapsuleIsland({
         role="button"
         tabIndex={open ? -1 : 0}
         aria-expanded={false}
-        aria-label={`${data.platformName}${attributed ? `（${attributed.name}）` : ""}，${BOT_NAMES[expr]}。${view === "edgeTab" ? "悬停 400ms 探出，双击打开卡片" : "按 Enter 展开"}`}
+        aria-label={t("{platform}{conn}，{expr}。{hint}", {
+          platform: data.platformName,
+          conn: attributed ? t("（{name}）", { name: attributed.name }) : "",
+          expr: t(BOT_NAMES[expr]),
+          hint: view === "edgeTab" ? t("悬停 400ms 探出，双击打开卡片") : t("按 Enter 展开"),
+        })}
         inert={open}
         onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onOpenChange(true) } }}
       >
@@ -910,8 +948,8 @@ export function CapsuleIsland({
               initial={isReduced ? false : { scale: 0.55, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
               transition={SPRING.island}
-              title={orbApproaching ? "松手即可让小 Bot 回归原位" : "独立小 Bot 外出中 · 点击一键召回回巢"}
-              aria-label="召回独立 Bot 圆球"
+              title={orbApproaching ? t("松手即可让小 Bot 回归原位") : t("独立小 Bot 外出中 · 点击一键召回回巢")}
+              aria-label={t("召回独立 Bot 圆球")}
               onPointerDown={(e) => e.stopPropagation()}
               onDoubleClick={(e) => e.stopPropagation()}
               onClick={(e) => {
@@ -1022,7 +1060,7 @@ export function CapsuleIsland({
                   <PlatformLogo platform={activeLogo} size={15} />
                   {data.platformName}
                   <span className={cn("cap-chip", data.localMetrics ? "" : data.kind === "auth" ? "cap-g" : "cap-b")}>
-                    {data.localMetrics ? "本机" : data.kind === "auth" ? "Auth" : "API"}
+                    {data.localMetrics ? t("本机") : data.kind === "auth" ? "Auth" : "API"}
                   </span>
                 </div>
                 <div className="cap-st"><i style={{ background: statusColor }} /><span className="truncate">{statusText}</span></div>
@@ -1043,8 +1081,8 @@ export function CapsuleIsland({
                   {controlPanel && (
                     <button
                       type="button"
-                      aria-label="窗口控制"
-                      title="窗口控制（也可右键胶囊直达）"
+                      aria-label={t("窗口控制")}
+                      title={t("窗口控制（也可右键胶囊直达）")}
                       onPointerDown={(e) => e.stopPropagation()}
                       onDoubleClick={(e) => e.stopPropagation()}
                       onClick={(e) => {
@@ -1121,7 +1159,7 @@ export function CapsuleIsland({
                   }
                 }}
               >
-                查看会话
+                {t("查看会话")}
               </button>
             )}
           </div>
@@ -1154,7 +1192,7 @@ export function CapsuleIsland({
         {data.crossPlatformSessions && data.crossPlatformSessions.length > 0 && (
           <div className="cap-sec cap-col">
             <div className="cap-sh">
-              <span>跨平台活跃 · {data.crossPlatformSessions.length}</span>
+              <span>{t("跨平台活跃 · {count}", { count: data.crossPlatformSessions.length })}</span>
             </div>
             <div className="cap-src">
               {data.crossPlatformSessions.map((item) => (
@@ -1174,11 +1212,11 @@ export function CapsuleIsland({
                   </span>
                   {item.connectionName && (
                     <span className={cn("max-w-[84px] shrink-0 truncate text-[10px]", item.confidence === "active_config" ? "cap-c" : "cap-t3")}>
-                      {item.confidence === "active_config" ? `${item.connectionName}·本机` : item.connectionName}
+                      {item.confidence === "active_config" ? t("{name} · 本机", { name: item.connectionName }) : item.connectionName}
                     </span>
                   )}
                   <b className="cap-num cap-mono text-[11px] cap-g">
-                    {item.deltaTokens != null ? `+${compactQuotaNumber(item.deltaTokens)}` : item.state === "running" ? "运行中" : "活跃"}
+                    {item.deltaTokens != null ? `+${compactQuotaNumber(item.deltaTokens)}` : item.state === "running" ? t("运行中") : t("活跃")}
                   </b>
                 </button>
               ))}
@@ -1189,14 +1227,14 @@ export function CapsuleIsland({
         {breakdown && (
           <div className="cap-sec cap-col">
             <div className="cap-sh">
-              <span>今日按来源</span>
+              <span>{t("今日按来源")}</span>
               {breakdown.coverage && <em className="cap-src-cov">{breakdown.coverage}</em>}
             </div>
             <div className="cap-src">
               {breakdown.rows.map((row) => (
                 <div key={row.id} className="cap-src-row"><span title={row.name}>{row.name}</span><b className="cap-num">{row.value}</b></div>
               ))}
-              {breakdown.more > 0 && <div className="cap-src-row cap-src-more"><span>另有 {breakdown.more} 个来源</span></div>}
+              {breakdown.more > 0 && <div className="cap-src-row cap-src-more"><span>{t("另有 {count} 个来源", { count: breakdown.more })}</span></div>}
             </div>
           </div>
         )}
@@ -1206,7 +1244,7 @@ export function CapsuleIsland({
         {data.todayTokenText && showQuotas && !liftTodayIntoHero && (
           <div className="cap-sec cap-foot">
             <div className="cap-row">
-              <span className="cap-l">本地今日 Token</span>
+              <span className="cap-l">{t("本地今日 Token")}</span>
               <span className="cap-v cap-num" title={data.todayTokenNote ?? undefined}>{data.todayTokenText}</span>
             </div>
           </div>
@@ -1214,15 +1252,15 @@ export function CapsuleIsland({
 
         <div className="cap-sec cap-foot-compact">
           <span className="cap-foot-note" title={footnoteFull || undefined}>
-            {footnoteCompact || "今日用量明细"}
+            {footnoteCompact || t("今日用量明细")}
           </span>
           <span className="cap-lnk shrink-0 gap-3">
             {canViewRecap && onOpenRecap && (
-              <button type="button" onClick={onOpenRecap}>今日回顾</button>
+              <button type="button" onClick={onOpenRecap}>{t("今日回顾")}</button>
             )}
             {isTauri && (
               <button type="button" onClick={() => void api.openMainUsage(data.platform, data.usageConnectionId ?? null).catch(() => {})}>
-                用量明细 →
+                {t("用量明细 →")}
               </button>
             )}
           </span>

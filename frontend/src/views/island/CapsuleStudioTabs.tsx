@@ -1,3 +1,4 @@
+import { useI18n } from "@/i18n"
 import type { AppSettings, IslandLinkageDto, IslandStyle } from "@/lib/api"
 import type { SwitchSpotlightInput } from "@/lib/islandDemoModel"
 import { capsuleBotToggleAllPatch, type CapsulePresetId, type DetectedCapsulePreset } from "@/lib/islandPresets"
@@ -15,7 +16,7 @@ import {
 import { Icon } from "@/icons"
 import { TactileButton } from "@/motion"
 import { Button, Select, StatusPill } from "@/ui"
-import { REFRESH_OPTIONS, WARN_OPTIONS } from "./islandViewControls"
+import { useRefreshOptions, useWarnOptions } from "./islandViewControls"
 
 export function CapsuleAppearanceTab({
   settings,
@@ -44,6 +45,7 @@ export function CapsuleAppearanceTab({
   onDnd: (on: boolean) => void
   onSpotlight: (input: SwitchSpotlightInput) => void
 }) {
+  const { t } = useI18n()
   return (
     <div className="flex flex-col gap-3.5">
       <CapsulePresetCards
@@ -56,18 +58,18 @@ export function CapsuleAppearanceTab({
         {/* 左卡：胶囊比例与透明度 */}
         <SectionCard
           icon="maximize2"
-          title="胶囊比例与透明度"
-          subtitle="调整桌面胶囊的视觉大小与背景融合度"
+          title={t("胶囊比例与透明度")}
+          subtitle={t("调整桌面胶囊的视觉大小与背景融合度")}
           className="justify-between gap-5"
         >
           <div className="flex flex-col gap-2.5">
-            <span className="text-[12.5px] font-semibold text-jn-text-2">胶囊大小</span>
-            <div role="radiogroup" aria-label="胶囊大小" className="grid grid-cols-3 gap-2.5">
+            <span className="text-[12.5px] font-semibold text-jn-text-2">{t("胶囊大小")}</span>
+            <div role="radiogroup" aria-label={t("胶囊大小")} className="grid grid-cols-3 gap-2.5">
               {(
                 [
-                  { value: 85, label: "紧凑", pillW: 42, pillH: 12 },
-                  { value: 100, label: "标准", pillW: 54, pillH: 15 },
-                  { value: 115, label: "大号", pillW: 66, pillH: 18 },
+                  { value: 85, label: t("紧凑"), pillW: 42, pillH: 12 },
+                  { value: 100, label: t("标准"), pillW: 54, pillH: 15 },
+                  { value: 115, label: t("大号"), pillW: 66, pillH: 18 },
                 ] as const
               ).map((opt) => {
                 const on = settings.island_scale === opt.value
@@ -116,7 +118,7 @@ export function CapsuleAppearanceTab({
           <SculptedOpacitySlider
             value={settings.island_opacity}
             disabled={disabled || savingKey("island_opacity")}
-            caption="不透明度（仅作用于胶囊，右键菜单保持清晰）"
+            caption={t("不透明度（仅作用于胶囊，右键菜单保持清晰）")}
             onCommit={(v) => onDisplayPatch({ island_opacity: v })}
           />
         </SectionCard>
@@ -124,22 +126,22 @@ export function CapsuleAppearanceTab({
         {/* 右卡：窗口与贴边行为（2×2 触控磁贴） */}
         <SectionCard
           icon="layoutGrid"
-          title="窗口与贴边行为"
-          subtitle="点击磁贴即刻开关，替代冗长设置列表"
+          title={t("窗口与贴边行为")}
+          subtitle={t("点击磁贴即刻开关，替代冗长设置列表")}
         >
           <div className="grid flex-1 grid-cols-1 gap-3 @[460px]:grid-cols-2">
             <TactileToggleTile
               icon="pin"
-              title="灵动岛置顶"
-              desc="本体与分身始终浮于其他窗口之上"
+              title={t("灵动岛置顶")}
+              desc={t("本体与分身始终浮于其他窗口之上")}
               checked={settings.always_on_top}
               disabled={disabled || savingKey("always_on_top")}
               onChange={onTopmost}
             />
             <TactileToggleTile
               icon="dock"
-              title="贴边停靠"
-              desc="拖至屏幕边缘自动吸附，关闭即解除"
+              title={t("贴边停靠")}
+              desc={t("拖至屏幕边缘自动吸附，关闭即解除")}
               checked={settings.dock_enabled}
               disabled={disabled || savingKey("dock_enabled")}
               onChange={(on) => {
@@ -149,9 +151,9 @@ export function CapsuleAppearanceTab({
             />
             <TactileToggleTile
               icon="panelTop"
-              title="上下贴边保持完整"
-              desc="贴顶或贴底常显完整胶囊，不收成小点"
-              tag="胶囊专属"
+              title={t("上下贴边保持完整")}
+              desc={t("贴顶或贴底常显完整胶囊，不收成小点")}
+              tag={t("胶囊专属")}
               checked={settings.island_horizontal_dock_full !== false}
               disabled={disabled || savingKey("island_horizontal_dock_full") || !settings.dock_enabled}
               onChange={(on) => {
@@ -161,8 +163,8 @@ export function CapsuleAppearanceTab({
             />
             <TactileToggleTile
               icon="dark"
-              title="免打扰模式"
-              desc="暂停增量与水位提醒，后台继续采集"
+              title={t("免打扰模式")}
+              desc={t("暂停增量与水位提醒，后台继续采集")}
               checked={settings.dnd}
               disabled={disabled || savingKey("dnd")}
               onChange={(on) => {
@@ -189,6 +191,7 @@ export function CapsuleFlowTab({
   linkageSaving,
   onLinkagePatch,
   onToggleBotOrb,
+  onOpenOrbStudio,
   onSpotlight,
 }: {
   settings: AppSettings
@@ -202,25 +205,28 @@ export function CapsuleFlowTab({
   linkageSaving: boolean
   onLinkagePatch: (patch: Partial<IslandLinkageDto>) => void
   onToggleBotOrb: () => void
+  onOpenOrbStudio?: () => void
   onSpotlight: (input: SwitchSpotlightInput) => void
 }) {
+  const { t } = useI18n()
+  const warnOptions = useWarnOptions()
   return (
     <div className="flex flex-col gap-3.5">
       <div className="grid grid-cols-1 gap-3.5 @[820px]:grid-cols-2">
         {/* 左卡：实时路由与额度预警 */}
         <SectionCard
           icon="gitBranch"
-          title="实时路由与额度预警"
-          subtitle="胶囊流向动画与超额提醒规则"
+          title={t("实时路由与额度预警")}
+          subtitle={t("胶囊流向动画与超额提醒规则")}
           right={
             <Select
               variant="field"
               width="full"
               className="h-8 w-[114px] text-xs"
-              label="预警阈值"
+              label={t("预警阈值")}
               disabled={disabled || linkageSaving}
               value={String(linkage.quota_warn_percent ?? 80)}
-              options={WARN_OPTIONS}
+              options={warnOptions}
               onChange={(v) => {
                 const pct = Number(v)
                 onLinkagePatch({ quota_warn_percent: pct })
@@ -232,8 +238,8 @@ export function CapsuleFlowTab({
           <div className="flex flex-col gap-2.5">
             <CompactSwitchRow
               icon="navGateway"
-              title="显示请求流向"
-              desc="胶囊画出「工具 → 分组 → 来源」；关闭仅看 Token"
+              title={t("显示请求流向")}
+              desc={t("胶囊画出「工具 → 分组 → 来源」；关闭仅看 Token")}
               checked={Boolean(linkage.show_route_flow)}
               disabled={disabled || linkageSaving}
               onChange={(on) => {
@@ -243,8 +249,8 @@ export function CapsuleFlowTab({
             />
             <CompactSwitchRow
               icon="warning"
-              title="改道与失败提示"
-              desc="上游拒绝、自动改道或失败时变形提示 1.5 秒"
+              title={t("改道与失败提示")}
+              desc={t("上游拒绝、自动改道或失败时变形提示 1.5 秒")}
               checked={Boolean(linkage.route_feedback)}
               disabled={disabled || linkageSaving}
               onChange={(on) => {
@@ -254,8 +260,8 @@ export function CapsuleFlowTab({
             />
             <CompactSwitchRow
               icon="layers"
-              title="多工具同时在写"
-              desc="多 Agent 并发写入时叠放最多 3 个工具图标"
+              title={t("多工具同时在写")}
+              desc={t("多 Agent 并发写入时叠放最多 3 个工具图标")}
               checked={Boolean(linkage.multi_tool_stack)}
               disabled={disabled || linkageSaving}
               onChange={(on) => {
@@ -269,8 +275,8 @@ export function CapsuleFlowTab({
             <TactileToggleTile
               compact
               icon="shuffle"
-              title="预警推荐接替来源"
-              desc="优先推荐同分组余量来源；「改用」仅调整顺序"
+              title={t("预警推荐接替来源")}
+              desc={t("优先推荐同分组余量来源；「改用」仅调整顺序")}
               checked={Boolean(linkage.quota_suggest_fallback)}
               disabled={disabled || linkageSaving}
               onChange={(on) => {
@@ -281,8 +287,8 @@ export function CapsuleFlowTab({
             <TactileToggleTile
               compact
               icon="clock"
-              title="自动化等额度气泡"
-              desc="定时任务等待额度恢复时，在胶囊旁弹分离气泡"
+              title={t("自动化等额度气泡")}
+              desc={t("定时任务等待额度恢复时，在胶囊旁弹分离气泡")}
               checked={Boolean(linkage.automation_bubble)}
               disabled={disabled || linkageSaving}
               onChange={(on) => {
@@ -294,16 +300,16 @@ export function CapsuleFlowTab({
 
           <div className="flex items-center gap-2 rounded-2xl bg-jn-well px-3.5 py-2.5 text-[11.5px] text-jn-text-2">
             <Icon name="info" size="sm" className="shrink-0 text-jn-info" />
-            <span>免打扰或系统「减少动效」开启时，以上变形与预警将自动降级为纯色提示。</span>
+            <span>{t("免打扰或系统「减少动效」开启时，以上变形与预警将自动降级为纯色提示。")}</span>
           </div>
         </SectionCard>
 
         {/* 右卡：Bot 互动与小剧场 */}
         <SectionCard
           icon="spark"
-          title="Bot 互动与小剧场"
-          badge="胶囊专属"
-          subtitle="点击磁贴开关对应趣味彩蛋与互动"
+          title={t("Bot 互动与小剧场")}
+          badge={t("胶囊专属")}
+          subtitle={t("点击磁贴开关对应趣味彩蛋与互动")}
           right={
             <Button
               kind="ghost"
@@ -314,15 +320,15 @@ export function CapsuleFlowTab({
                 onSpotlight({ key: "bot_all", value: !anyBotOn })
               }}
             >
-              {anyBotOn ? "全部静默" : "全部开启"}
+              {anyBotOn ? t("全部静默") : t("全部开启")}
             </Button>
           }
         >
           <div className="grid flex-1 grid-cols-1 gap-2.5 @[420px]:grid-cols-2">
             <TactileToggleTile
               icon="coffee"
-              title="Bot 道具与小剧场"
-              desc="签到、重置、长任务完成或深夜加班时登场一次"
+              title={t("Bot 道具与小剧场")}
+              desc={t("签到、重置、长任务完成或深夜加班时登场一次")}
               checked={Boolean(linkage.props_theater)}
               disabled={disabled || linkageSaving}
               onChange={(on) => {
@@ -332,8 +338,8 @@ export function CapsuleFlowTab({
             />
             <TactileToggleTile
               icon="celebrate"
-              title="里程碑彩带"
-              desc="今日 Token 首次越过 1M、10M 时各撒一次轻彩带"
+              title={t("里程碑彩带")}
+              desc={t("今日 Token 首次越过 1M、10M 时各撒一次轻彩带")}
               checked={Boolean(linkage.milestone_confetti)}
               disabled={disabled || linkageSaving}
               onChange={(on) => {
@@ -343,8 +349,8 @@ export function CapsuleFlowTab({
             />
             <TactileToggleTile
               icon="smile"
-              title="戳一戳反应"
-              desc="单击眨眼回应、连戳 3 次挤眼；告警期间不响应"
+              title={t("戳一戳反应")}
+              desc={t("单击眨眼回应、连戳 3 次挤眼；告警期间不响应")}
               checked={Boolean(linkage.poke_reaction)}
               disabled={disabled || linkageSaving}
               onChange={(on) => {
@@ -354,8 +360,8 @@ export function CapsuleFlowTab({
             />
             <TactileToggleTile
               icon="trophy"
-              title="今日回顾与成就"
-              desc="傍晚 18:00 后空闲 30 分钟弹出回顾卡与成就"
+              title={t("今日回顾与成就")}
+              desc={t("傍晚 18:00 后空闲 30 分钟弹出回顾卡与成就")}
               checked={Boolean(linkage.daily_recap)}
               disabled={disabled || linkageSaving}
               onChange={(on) => {
@@ -372,14 +378,19 @@ export function CapsuleFlowTab({
       {/* 独立 Bot 圆球（I-24 / I-25 / I-26）核心开关 */}
       <SectionCard
         icon="bot"
-        title="独立 Bot 圆球"
-        badge="胶囊专属"
-        subtitle="按住主胶囊上的 Bot 拖出成独立桌面圆球，长按可呼出 360° 三盘轮盘"
+        title={t("独立 Bot 圆球")}
+        badge={t("胶囊专属")}
+        subtitle={t("按住主胶囊上的 Bot 拖出成独立桌面圆球，长按可呼出 360° 三盘轮盘")}
         right={
           <div className="flex items-center gap-2">
             <StatusPill tone={orbActive ? "success" : "neutral"}>
-              {orbActive ? "外出中" : "待命中"}
+              {orbActive ? t("外出中") : t("待命中")}
             </StatusPill>
+            {onOpenOrbStudio && (
+              <Button kind="ghost" size="sm" icon="sliders" onClick={onOpenOrbStudio}>
+                {t("深入自定义")}
+              </Button>
+            )}
             <Button
               kind={orbActive ? "soft" : "primary"}
               size="sm"
@@ -391,7 +402,7 @@ export function CapsuleFlowTab({
               }
               onClick={onToggleBotOrb}
             >
-              {orbActive ? "召回独立圆球" : "立即放出圆球"}
+              {orbActive ? t("召回独立圆球") : t("立即放出圆球")}
             </Button>
           </div>
         }
@@ -400,8 +411,8 @@ export function CapsuleFlowTab({
           <TactileToggleTile
             compact
             icon="bot"
-            title="允许拖出独立圆球"
-            desc="按住主胶囊 Bot 拖出为桌面悬浮球；关闭时自动召回"
+            title={t("允许拖出独立圆球")}
+            desc={t("按住主胶囊 Bot 拖出为桌面悬浮球；关闭时自动召回")}
             checked={orbEnabled}
             disabled={disabled || linkageSaving}
             onChange={(on) => {
@@ -412,8 +423,8 @@ export function CapsuleFlowTab({
           <TactileToggleTile
             compact
             icon="bell"
-            title="圆球互动音效"
-            desc="拔出啵声、磁吸回巢、摸头与番茄钟提示音；免打扰自动静音"
+            title={t("圆球互动音效")}
+            desc={t("拔出啵声、磁吸回巢、摸头与番茄钟提示音；免打扰自动静音")}
             checked={Boolean(linkage.bot_orb_sound)}
             disabled={disabled || linkageSaving || !orbEnabled}
             onChange={(on) => {
@@ -424,8 +435,8 @@ export function CapsuleFlowTab({
           <TactileToggleTile
             compact
             icon="hand"
-            title="桌宠触摸彩蛋"
-            desc="轻揉摸头杀、快速摇晕与连戳 3 次翻滚；关闭仍保留拖拽与轮盘"
+            title={t("桌宠触摸彩蛋")}
+            desc={t("轻揉摸头杀、快速摇晕与连戳 3 次翻滚；关闭仍保留拖拽与轮盘")}
             checked={Boolean(linkage.bot_orb_touch_play)}
             disabled={disabled || linkageSaving || !orbEnabled}
             onChange={(on) => {
@@ -436,8 +447,8 @@ export function CapsuleFlowTab({
           <TactileToggleTile
             compact
             icon="eyeOff"
-            title="靠边半隐与全屏防打扰"
-            desc="贴近屏幕边缘或检测到全屏游戏、视频时自动侧身避让"
+            title={t("靠边半隐与全屏防打扰")}
+            desc={t("贴近屏幕边缘或检测到全屏游戏、视频时自动侧身避让")}
             checked={Boolean(linkage.bot_orb_auto_hide)}
             disabled={disabled || linkageSaving || !orbEnabled}
             onChange={(on) => {
@@ -474,13 +485,15 @@ export function CapsuleLinkageTab({
   onLinkagePatch: (patch: Partial<IslandLinkageDto>) => void
   onDisplayPatch: (patch: Partial<Pick<AppSettings, "island_opacity" | "island_scale" | "refresh_minutes">>) => void
 }) {
+  const { t } = useI18n()
+  const refreshOptions = useRefreshOptions()
   return (
     <div className="grid grid-cols-1 gap-3.5 @[900px]:grid-cols-[minmax(0,0.95fr)_minmax(0,1.05fr)] @[900px]:items-start">
       {/* 左卡：智能跟随与刷新 */}
       <SectionCard
         icon="navProviders"
-        title="智能跟随与联动"
-        subtitle="本体自动识别活跃工具与账号，低频判定默认收起"
+        title={t("智能跟随与联动")}
+        subtitle={t("本体自动识别活跃工具与账号，低频判定默认收起")}
       >
         <SmartFollowBody
           linkage={linkage}
@@ -491,19 +504,19 @@ export function CapsuleLinkageTab({
           footer={
             <div className="flex flex-wrap items-center gap-2 border-t border-jn-line pt-3">
               <Icon name="refresh" size="sm" className="text-jn-text-2" />
-              <span className="text-xs font-semibold text-jn-text-2">自动刷新间隔</span>
+              <span className="text-xs font-semibold text-jn-text-2">{t("自动刷新间隔")}</span>
               <Select
                 variant="field"
                 width="full"
                 className="h-8 w-[94px]"
-                label="自动刷新间隔"
+                label={t("自动刷新间隔")}
                 disabled={disabled || savingKey("refresh_minutes")}
                 value={String(settings.refresh_minutes)}
-                options={REFRESH_OPTIONS}
+                options={refreshOptions}
                 onChange={(v) => onDisplayPatch({ refresh_minutes: Number(v) })}
               />
               <span className="flex-1" />
-              <IslandActionButton action="refresh" icon="refresh" label="立即刷新" done="已开始刷新" />
+              <IslandActionButton action="refresh" icon="refresh" label={t("立即刷新")} done={t("已开始刷新")} />
             </div>
           }
         />

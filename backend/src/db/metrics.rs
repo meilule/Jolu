@@ -301,7 +301,7 @@ pub struct UsageBreakdown {
 /// 减法夹到 0：来源偶发的 cached > input 不应产生负数。
 #[cfg(test)]
 const FRESH_INPUT_SQL: &str =
-    "CASE input_semantics WHEN 'includes_cache' THEN max(input_tokens - cache_read_tokens, 0) WHEN 'excludes_cache' THEN input_tokens ELSE NULL END";
+    "CASE input_semantics WHEN 'includes_cache' THEN max(input_tokens - cache_read_tokens - CASE WHEN cache_write_known = 1 THEN cache_write_tokens ELSE 0 END, 0) WHEN 'excludes_cache' THEN input_tokens ELSE NULL END";
 
 /// 同理，新增输入的「是否已知」在 Codex 上依赖两个字段：缺任何一个都算未知。
 #[cfg(test)]
@@ -330,7 +330,7 @@ pub(crate) const FRESH_TOKENS_SQL: &str = "CASE
     WHEN platform = 'codex' THEN MAX(input_tokens - cache_read_tokens - cache_write_tokens, 0) + output_tokens
     WHEN platform IN ('claude', 'custom') THEN input_tokens + output_tokens
     WHEN input_semantics = 'includes_cache' AND input_known = 1 AND output_known = 1 AND cache_read_known = 1
-        THEN MAX(input_tokens - cache_read_tokens, 0) + output_tokens
+        THEN MAX(input_tokens - cache_read_tokens - CASE WHEN cache_write_known = 1 THEN cache_write_tokens ELSE 0 END, 0) + output_tokens
     WHEN input_semantics = 'excludes_cache' AND input_known = 1 AND output_known = 1
         THEN input_tokens + output_tokens
     ELSE total_tokens

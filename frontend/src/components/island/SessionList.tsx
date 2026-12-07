@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react"
+import { useI18n } from "@/i18n"
 import { sessionElapsed } from "@/lib/sessionElapsed"
 import { compactTokens } from "@/lib/api"
 import { useLiveCount } from "@/lib/liveCounts"
@@ -25,11 +26,12 @@ const DOT: Record<SessionActivity["state"], string> = {
 }
 
 function StateTag({ state, showUnknown }: { state: SessionActivity["state"]; showUnknown?: boolean }) {
-  if (state === "done") return <Chip tone="neutral">已完成</Chip>
-  if (state === "failed") return <Chip tone="danger">失败</Chip>
+  const { t } = useI18n()
+  if (state === "done") return <Chip tone="neutral">{t("已完成")}</Chip>
+  if (state === "failed") return <Chip tone="danger">{t("失败")}</Chip>
   // 「状态未知」只用于来源中断；本地会话记录本就没有运行状态，
   // 此时整个列表已标为「最近活跃」，不必每行再挂标签
-  if (state === "unknown" && showUnknown) return <Chip tone="warn">状态未知</Chip>
+  if (state === "unknown" && showUnknown) return <Chip tone="warn">{t("状态未知")}</Chip>
   return null
 }
 
@@ -49,6 +51,7 @@ export function SessionList({
   /** 行内显示会话归到的连接名（4.2 胶囊）；经典样式不传，保持现状 */
   showSource?: boolean
 }) {
+  const { t } = useI18n()
   const [now, setNow] = useState(Date.now)
   const listRef = useRef<HTMLDivElement>(null)
   const [listHeight, setListHeight] = useState(74)
@@ -115,7 +118,7 @@ export function SessionList({
 
   return (
     <div className="flex w-full flex-col gap-[7px]">
-      <div ref={listRef} role="region" aria-label="会话列表，可滚动查看全部会话"
+      <div ref={listRef} role="region" aria-label={t("会话列表，可滚动查看全部会话")}
         className="relative flex w-full flex-col gap-[7px] overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         style={{ maxHeight: listHeight }}
         onScroll={(event) => { const list = event.currentTarget; setAtEnd(list.scrollTop + list.clientHeight >= list.scrollHeight - 1) }}
@@ -126,9 +129,13 @@ export function SessionList({
       ))}
       </div>
       {remaining > 0 && (
-        <p className="text-[11px] text-text-tertiary">{atEnd ? `已到列表底部 · 共 ${sessions.length} 个会话` : `向下滚动查看其余 ${remaining} 个会话 ↓`}</p>
+        <p className="text-[11px] text-text-tertiary">
+          {atEnd ? t("已到列表底部 · 共 {count} 个会话", { count: sessions.length }) : t("向下滚动查看其余 {count} 个会话 ↓", { count: remaining })}
+        </p>
       )}
-      {(totalCount ?? sessions.length) > sessions.length && <p className="text-[11px] text-text-tertiary">另有 {totalCount! - sessions.length} 个会话尚未加载</p>}
+      {(totalCount ?? sessions.length) > sessions.length && (
+        <p className="text-[11px] text-text-tertiary">{t("另有 {count} 个会话尚未加载", { count: totalCount! - sessions.length })}</p>
+      )}
     </div>
   )
 }
@@ -141,17 +148,23 @@ function SessionRow({ session: s, elapsed, showUnknownTag, onOpen, showSource }:
   onOpen?: (session: SessionActivity) => void
   showSource?: boolean
 }) {
+  const { t } = useI18n()
   const live = useLiveCount(s.countKey)
-  const deltaText = s.countKey ? (live == null ? "—" : `+${compactTokens(live)} Token`) : s.deltaText
+  const deltaText = s.countKey ? (live == null ? "—" : t("+{tokens} Token", { tokens: compactTokens(live) })) : s.deltaText
   return (
     <div
       data-session-id={s.id}
       tabIndex={0}
       role={onOpen ? "button" : undefined}
-      title={onOpen ? "在主窗口打开这个会话" : undefined}
+      title={onOpen ? t("在主窗口打开这个会话") : undefined}
       onClick={onOpen ? () => onOpen(s) : undefined}
       onKeyDown={onOpen ? (event) => { if (event.key === "Enter") { event.preventDefault(); onOpen(s) } } : undefined}
-      aria-label={`${s.title}，本轮已执行 ${elapsed}，${deltaText === "—" ? "Token 暂无数据" : deltaText}${onOpen ? "。按 Enter 在主窗口打开" : ""}`}
+      aria-label={t("{title}，本轮已执行 {elapsed}，{delta}{openHint}", {
+        title: s.title,
+        elapsed,
+        delta: deltaText === "—" ? t("Token 暂无数据") : deltaText,
+        openHint: onOpen ? t("。按 Enter 在主窗口打开") : "",
+      })}
       className={cn(
         "flex w-full shrink-0 items-center gap-2 rounded-[6px] px-1 py-0.5 transition-colors focus:outline-none focus:ring-1 focus:ring-inset focus:ring-accent-blue",
         onOpen && "cursor-pointer hover:bg-black/[0.04] dark:hover:bg-white/[0.06]",
@@ -174,22 +187,22 @@ function SessionRow({ session: s, elapsed, showUnknownTag, onOpen, showSource }:
           )}
           title={
             s.source.confidence === "exact"
-              ? `网关/代理确证调用：${s.source.name}`
+              ? t("网关/代理确证调用：{name}", { name: s.source.name })
               : s.source.confidence === "active_config"
-                ? `入库时刻本机配置匹配：${s.source.name}`
-                : `按端点/模型唯一推断：${s.source.name}`
+                ? t("入库时刻本机配置匹配：{name}", { name: s.source.name })
+                : t("按端点/模型唯一推断：{name}", { name: s.source.name })
           }
         >
-          {s.source.confidence === "active_config" ? `${s.source.name} · 本机` : s.source.name}
+          {s.source.confidence === "active_config" ? t("{name} · 本机", { name: s.source.name }) : s.source.name}
         </span>
       )}
       <StateTag state={s.state} showUnknown={showUnknownTag} />
-      <span className="tnum shrink-0 font-mono text-[10px] text-text-secondary" title="本轮任务已执行时间">
+      <span className="tnum shrink-0 font-mono text-[10px] text-text-secondary" title={t("本轮任务已执行时间")}>
         {elapsed}
       </span>
       <span className={cn("tnum shrink-0 font-mono text-[10px]", deltaText === "—" ? "text-text-tertiary" : "text-success-text")}
-        title={s.startedAtMs ? "该会话本轮累计 Token" : "该会话实时采集的新增 Token"}>
-        {deltaText === "—" ? "— Token" : deltaText}
+        title={s.startedAtMs ? t("该会话本轮累计 Token") : t("该会话实时采集的新增 Token")}>
+        {deltaText === "—" ? t("— Token") : deltaText}
       </span>
     </div>
   )

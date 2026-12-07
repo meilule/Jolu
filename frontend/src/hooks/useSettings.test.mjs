@@ -13,8 +13,9 @@ function settingsStore(load) {
   const code = stripTypeScriptTypes(source, { mode: "strip" })
   let pushed
   // 修订号把关用真实实现（不替身），事件名只需要设置这一个
-  const make = new Function("api", "isTauri", "listenEvent", "EVENTS", "acceptsRevision", "nextApplied", `${code}\nreturn { reload: reloadShared, start: ensureSubscribed, snapshot: () => shared };`)
-  const store = make({ getSettings: load }, true, async (_event, receive) => { pushed = receive; return () => {} }, { SETTINGS_CHANGED: "settings-changed" }, acceptsRevision, nextApplied)
+  const make = new Function("api", "isTauri", "listenEvent", "EVENTS", "acceptsRevision", "nextApplied", "t", `${code}\nreturn { reload: reloadShared, start: ensureSubscribed, snapshot: () => shared };`)
+  const t = (text, params) => params ? text.replace(/\{(\w+)\}/g, (_, k) => String(params[k] ?? "")) : text
+  const store = make({ getSettings: load }, true, async (_event, receive) => { pushed = receive; return () => {} }, { SETTINGS_CHANGED: "settings-changed" }, acceptsRevision, nextApplied, t)
   return { ...store, push: (value) => pushed(value) }
 }
 

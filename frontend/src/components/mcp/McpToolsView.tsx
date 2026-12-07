@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react"
+import { useI18n } from "@/i18n"
 import { cn } from "@/lib/utils"
 import { isTauri, listenEvent } from "@/lib/api"
 import { EVENTS } from "@/lib/events"
@@ -39,6 +40,7 @@ function rowIcon(server: McpServerViewDto): { name: IconName; tone: string } {
  * 1 行筛选 + 克制的网关汇聚控制条 + 3 张汇总卡 + 1 张清爽列表。
  */
 export function McpToolsView({ active }: { active: boolean }) {
+  const { t } = useI18n()
   const toast = useToast()
   const [data, setData] = useState<McpOverviewDto | null>(null)
   const [loading, setLoading] = useState(true)
@@ -106,16 +108,16 @@ export function McpToolsView({ active }: { active: boolean }) {
 
   const scopeOptions = useMemo(
     () => [
-      { value: "all", label: "全部作用域" },
-      { value: "global", label: "仅全局" },
-      ...projects.map((p) => ({ value: p.path, label: `项目 · ${p.name}` })),
+      { value: "all", label: t("全部作用域") },
+      { value: "global", label: t("仅全局") },
+      ...projects.map((p) => ({ value: p.path, label: t("项目 · {name}", { name: p.name }) })),
     ],
-    [projects],
+    [projects, t],
   )
 
   const agentOptions = useMemo(
-    () => [{ value: "all", label: "全部 Agent" }, ...agents.map((a) => ({ value: a.id, label: a.label }))],
-    [agents],
+    () => [{ value: "all", label: t("全部 Agent") }, ...agents.map((a) => ({ value: a.id, label: a.label }))],
+    [agents, t],
   )
 
   const openEdit = (server: McpServerViewDto, tab: DrawerTab = "config") => {
@@ -140,11 +142,11 @@ export function McpToolsView({ active }: { active: boolean }) {
           : prev,
       )
       toast.success(
-        nextEnabled ? `已启用 ${server.name}` : `已停用 ${server.name}`,
-        nextEnabled ? "已恢复同步到已勾选的 Agent（写入前已自动备份）" : "已从对应 Agent 移除条目，勾选目标已保留",
+        nextEnabled ? t("已启用 {name}", { name: server.name }) : t("已停用 {name}", { name: server.name }),
+        nextEnabled ? t("已恢复同步到已勾选的 Agent（写入前已自动备份）") : t("已从对应 Agent 移除条目，勾选目标已保留"),
       )
     } catch (err) {
-      toast.danger(nextEnabled ? "启用失败" : "停用失败", err instanceof Error ? err.message : String(err))
+      toast.danger(nextEnabled ? t("启用失败") : t("停用失败"), err instanceof Error ? err.message : String(err))
     } finally {
       setBusyToggle((prev) => {
         const next = new Set(prev)
@@ -159,14 +161,14 @@ export function McpToolsView({ active }: { active: boolean }) {
     try {
       const res = await mcpApi.hubSet(nextEnabled)
       toast.success(
-        nextEnabled ? "已开启网关汇聚（MCP Router）" : "已关闭网关汇聚并恢复直连",
+        nextEnabled ? t("已开启网关汇聚（MCP Router）") : t("已关闭网关汇聚并恢复直连"),
         nextEnabled
-          ? `已接入 ${res.hub.connected_agents} 个 Agent（改写前已自动备份）`
-          : "已移除汇聚入口并恢复各 MCP 直连配置（改写前已自动备份）",
+          ? t("已接入 {count} 个 Agent（改写前已自动备份）", { count: res.hub.connected_agents })
+          : t("已移除汇聚入口并恢复各 MCP 直连配置（改写前已自动备份）"),
       )
       load(true)
     } catch (err) {
-      toast.danger(nextEnabled ? "开启汇聚失败" : "关闭汇聚失败", err instanceof Error ? err.message : String(err))
+      toast.danger(nextEnabled ? t("开启汇聚失败") : t("关闭汇聚失败"), err instanceof Error ? err.message : String(err))
     } finally {
       setHubBusy(false)
     }
@@ -176,10 +178,10 @@ export function McpToolsView({ active }: { active: boolean }) {
     setStartingGw(true)
     try {
       await mcpApi.startGateway()
-      toast.success("已启动模型路由网关", "网关汇聚 MCP 入口现已恢复可用")
+      toast.success(t("已启动模型路由网关"), t("网关汇聚 MCP 入口现已恢复可用"))
       load(true)
     } catch (err) {
-      toast.danger("启动网关失败", err instanceof Error ? err.message : String(err))
+      toast.danger(t("启动网关失败"), err instanceof Error ? err.message : String(err))
     } finally {
       setStartingGw(false)
     }
@@ -192,10 +194,10 @@ export function McpToolsView({ active }: { active: boolean }) {
     <div className="flex w-full flex-col gap-3">
       <PageActions active={active}>
         <Button kind="ghost" size="sm" icon="download" onClick={() => setImportOpen(true)}>
-          从本机导入
+          {t("从本机导入")}
         </Button>
         <Button kind="primary" size="sm" icon="add" onClick={openCreate}>
-          添加 MCP
+          {t("添加 MCP")}
         </Button>
       </PageActions>
 
@@ -203,23 +205,23 @@ export function McpToolsView({ active }: { active: boolean }) {
       <div className="flex flex-wrap items-center gap-2">
         <MenuFilter
           trailingChevron
-          label="作用域筛选"
+          label={t("作用域筛选")}
           value={filters.scope}
           options={scopeOptions}
           onChange={(v) => setFilters((f) => ({ ...f, scope: v }))}
         />
         <MenuFilter
           trailingChevron
-          label="Agent 筛选"
+          label={t("Agent 筛选")}
           value={filters.agent}
           options={agentOptions}
           onChange={(v) => setFilters((f) => ({ ...f, agent: v }))}
         />
         <MenuFilter
           trailingChevron
-          label="连接方式筛选"
+          label={t("连接方式筛选")}
           value={filters.transport}
-          options={[...MCP_TRANSPORT_FILTER_OPTIONS]}
+          options={MCP_TRANSPORT_FILTER_OPTIONS.map((o) => ({ ...o, label: t(o.label) }))}
           onChange={(v) => setFilters((f) => ({ ...f, transport: v as McpFilters["transport"] }))}
         />
         <div className="relative min-w-[190px] max-w-[280px] flex-1">
@@ -228,14 +230,14 @@ export function McpToolsView({ active }: { active: boolean }) {
             icon="search"
             value={filters.search}
             onChange={(e) => setFilters((f) => ({ ...f, search: e.target.value }))}
-            placeholder="搜索名称、用途或子工具"
-            aria-label="搜索 MCP 工具"
+            placeholder={t("搜索名称、用途或子工具")}
+            aria-label={t("搜索 MCP 工具")}
             className="bg-jn-surface shadow-jn-surface"
           />
           {filters.search && (
             <button
               type="button"
-              aria-label="清除搜索"
+              aria-label={t("清除搜索")}
               onClick={() => setFilters((f) => ({ ...f, search: "" }))}
               className="absolute top-1/2 right-2.5 grid size-5 -translate-y-1/2 place-items-center rounded-full text-jn-text-3 hover:bg-jn-well hover:text-jn-text"
             >
@@ -245,13 +247,13 @@ export function McpToolsView({ active }: { active: boolean }) {
         </div>
         <span className="flex-1" />
         <Button kind="ghost" size="sm" icon="openFolder" onClick={() => setProjectDialogOpen(true)}>
-          项目目录
+          {t("项目目录")}
         </Button>
         <IconButton
           kind="surface"
           size="md"
           icon="refresh"
-          label="重新扫描配置状态"
+          label={t("重新扫描配置状态")}
           disabled={refreshing}
           onClick={() => load(false)}
         />
@@ -282,21 +284,21 @@ export function McpToolsView({ active }: { active: boolean }) {
             </span>
             <div className="flex min-w-0 flex-col gap-0.5">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-[13.5px] font-bold text-jn-text">网关汇聚（MCP Router）</span>
+                <span className="text-[13.5px] font-bold text-jn-text">{t("网关汇聚（MCP Router）")}</span>
                 <StatusPill tone={!hubEnabled ? "muted" : hubOffline ? "warning" : "success"}>
                   {!hubEnabled
-                    ? "未开启 · 默认直连"
+                    ? t("未开启 · 默认直连")
                     : hubOffline
-                      ? "网关未运行 · 汇聚暂不可用"
-                      : `运行中 · ${hub.running_processes} 个共享进程`}
+                      ? t("网关未运行 · 汇聚暂不可用")
+                      : t("运行中 · {count} 个共享进程", { count: hub.running_processes })}
                 </StatusPill>
               </div>
               <p className="truncate text-[11.5px] text-jn-text-3">
                 {hubOffline
-                  ? "模型路由网关已停止，已接入汇聚的 MCP 暂不可调用；可一键启动网关或切回直连"
+                  ? t("模型路由网关已停止，已接入汇聚的 MCP 暂不可调用；可一键启动网关或切回直连")
                   : hubEnabled
-                    ? `${agents.length} 个 Agent 共用 1 个本地汇聚入口，改配置与屏蔽子工具秒生效；依赖目录的条目可保持直连`
-                    : "开启后多 Agent 共用同一后台进程，改配置、启停与单工具屏蔽秒生效，无需反复重写文件"}
+                    ? t("{count} 个 Agent 共用 1 个本地汇聚入口，改配置与屏蔽子工具秒生效；依赖目录的条目可保持直连", { count: agents.length })
+                    : t("开启后多 Agent 共用同一后台进程，改配置、启停与单工具屏蔽秒生效，无需反复重写文件")}
               </p>
             </div>
           </div>
@@ -304,16 +306,16 @@ export function McpToolsView({ active }: { active: boolean }) {
           <div className="flex shrink-0 items-center gap-2.5">
             {hubOffline && (
               <Button kind="primary" size="sm" icon="play" loading={startingGw} onClick={() => void handleStartGateway()}>
-                启动网关
+                {t("启动网关")}
               </Button>
             )}
             <Button kind="ghost" size="sm" icon="sliders" onClick={() => setHubModalOpen(true)}>
-              接入状态 ({hubEnabled ? hub.connected_agents : agents.length})
+              {t("接入状态 ({count})", { count: hubEnabled ? hub.connected_agents : agents.length })}
             </Button>
             <Switch
               checked={hubEnabled}
               disabled={hubBusy}
-              aria-label="开启网关汇聚"
+              aria-label={t("开启网关汇聚")}
               onChange={(next) => void handleToggleHub(next)}
             />
           </div>
@@ -326,20 +328,20 @@ export function McpToolsView({ active }: { active: boolean }) {
           icon="blocks"
           tone="neutral"
           value={data ? stats.total : null}
-          label="已收录"
-          note={data ? `全局 ${stats.globalCount} · 项目 ${stats.projectCount}` : "正在读取库内条目"}
+          label={t("已收录")}
+          note={data ? t("全局 {global} · 项目 {project}", { global: stats.globalCount, project: stats.projectCount }) : t("正在读取库内条目")}
         />
         <McpStatCard
           icon={hubEnabled ? "navGateway" : "success"}
           tone="primary"
           value={data ? stats.enabledCount : null}
-          label="已启用"
+          label={t("已启用")}
           note={
             data
               ? hubEnabled
-                ? `${stats.hubCount} 个汇聚共享 · ${stats.directCount} 个保持直连`
-                : `已分发至 ${stats.syncedAgentsCount} 个 Agent`
-              : "同步状态加载中"
+                ? t("{hub} 个汇聚共享 · {direct} 个保持直连", { hub: stats.hubCount, direct: stats.directCount })
+                : t("已分发至 {count} 个 Agent", { count: stats.syncedAgentsCount })
+              : t("同步状态加载中")
           }
         />
         {stats.attentionCount > 0 ? (
@@ -347,58 +349,58 @@ export function McpToolsView({ active }: { active: boolean }) {
             icon="warning"
             tone="warning"
             value={data ? stats.attentionCount : null}
-            label="待留意"
-            note={data ? stats.attentionNote : "正在核对配置哈希"}
+            label={t("待留意")}
+            note={data ? stats.attentionNote : t("正在核对配置哈希")}
           />
         ) : (
           <McpStatCard
             icon="sliders"
             tone="info"
             value={data ? stats.availableToolsCount : null}
-            label="可用子工具"
-            note={data ? (stats.blockedToolsCount > 0 ? `已屏蔽 ${stats.blockedToolsCount} 个高风险/冗余工具` : "在抽屉内可逐项拉取与屏蔽") : "读取中"}
+            label={t("可用子工具")}
+            note={data ? (stats.blockedToolsCount > 0 ? t("已屏蔽 {count} 个高风险/冗余工具", { count: stats.blockedToolsCount }) : t("在抽屉内可逐项拉取与屏蔽")) : t("读取中")}
           />
         )}
       </div>
 
       {error && (
         <div role="alert" className="flex items-center justify-between gap-3 rounded-[14px] bg-jn-danger-soft px-4 py-2.5 text-xs text-jn-danger">
-          <span className="min-w-0 truncate">读取 MCP 配置失败：{error}</span>
-          <Button size="sm" kind="danger" onClick={() => load(false)}>重试</Button>
+          <span className="min-w-0 truncate">{t("读取 MCP 配置失败：{error}", { error })}</span>
+          <Button size="sm" kind="danger" onClick={() => load(false)}>{t("重试")}</Button>
         </div>
       )}
 
       {/* 列表卡 */}
       {!data && loading ? (
-        <LoadingSurface layout="table" label="正在读取 MCP 工具库" />
+        <LoadingSurface layout="table" label={t("正在读取 MCP 工具库")} />
       ) : (
         <section className="flex flex-col gap-2 rounded-jn-card border border-jn-line bg-jn-surface px-[18px] pt-3.5 pb-4 shadow-jn-surface">
           <div className="hidden h-[30px] items-center gap-3 px-3 text-xs font-medium text-jn-text-3 md:flex">
-            <span className="min-w-0 flex-1">MCP 工具</span>
-            <span className="w-[96px] shrink-0">生效范围</span>
-            <span className="w-[100px] shrink-0">{hubEnabled ? "接入方式" : "连接方式"}</span>
-            <span className="w-[138px] shrink-0">{hubEnabled ? "子工具" : "同步目标"}</span>
-            <span className="w-[112px] shrink-0">状态</span>
-            <span className="w-[56px] shrink-0">启用</span>
+            <span className="min-w-0 flex-1">{t("MCP 工具", undefined, "mcp.col")}</span>
+            <span className="w-[96px] shrink-0">{t("生效范围")}</span>
+            <span className="w-[100px] shrink-0">{hubEnabled ? t("接入方式") : t("连接方式", undefined, "mcp.transport")}</span>
+            <span className="w-[138px] shrink-0">{hubEnabled ? t("子工具") : t("同步目标")}</span>
+            <span className="w-[112px] shrink-0">{t("状态")}</span>
+            <span className="w-[56px] shrink-0">{t("启用")}</span>
             <span className="w-[88px] shrink-0" />
           </div>
 
           {visible.length === 0 ? (
             <div className="flex flex-col items-start gap-2.5 rounded-[16px] bg-jn-well px-5 py-6">
               <span className="text-[13px] font-semibold text-jn-text">
-                {filtered ? "没有匹配的 MCP 工具" : "尚未收录 MCP 工具"}
+                {filtered ? t("没有匹配的 MCP 工具") : t("尚未收录 MCP 工具")}
               </span>
               <span className="text-xs text-jn-text-3">
-                {filtered ? "试试清空筛选条件，或更换关键词。" : "可从本机已有 Agent 导入，或直接添加一个新的 MCP 工具。"}
+                {filtered ? t("试试清空筛选条件，或更换关键词。") : t("可从本机已有 Agent 导入，或直接添加一个新的 MCP 工具。")}
               </span>
               {filtered ? (
                 <Button kind="ghost" size="sm" icon="retry" onClick={() => setFilters(EMPTY_MCP_FILTERS)}>
-                  清空筛选
+                  {t("清空筛选")}
                 </Button>
               ) : (
                 <div className="flex gap-2">
-                  <Button kind="ghost" size="sm" icon="download" onClick={() => setImportOpen(true)}>从本机导入</Button>
-                  <Button kind="primary" size="sm" icon="add" onClick={openCreate}>添加 MCP</Button>
+                  <Button kind="ghost" size="sm" icon="download" onClick={() => setImportOpen(true)}>{t("从本机导入")}</Button>
+                  <Button kind="primary" size="sm" icon="add" onClick={openCreate}>{t("添加 MCP")}</Button>
                 </div>
               )}
             </div>
@@ -461,7 +463,7 @@ export function McpToolsView({ active }: { active: boolean }) {
                             className={cn("size-1.5 shrink-0 rounded-full", server.effective_mode === "hub" ? "bg-jn-primary" : "bg-jn-text-3")}
                           />
                           <span className={cn("truncate text-xs", server.effective_mode === "hub" ? "font-semibold text-jn-primary-ink" : "font-medium text-jn-text-2")}>
-                            {server.effective_mode === "hub" ? "网关汇聚" : "保持直连"}
+                            {server.effective_mode === "hub" ? t("网关汇聚") : t("保持直连")}
                           </span>
                         </>
                       ) : (
@@ -503,7 +505,7 @@ export function McpToolsView({ active }: { active: boolean }) {
                       <Switch
                         checked={server.enabled}
                         disabled={busy}
-                        aria-label={`启用 ${server.name}`}
+                        aria-label={t("启用 {name}", { name: server.name })}
                         onChange={(checked) => void handleToggleEnabled(server, checked)}
                       />
                     </div>
@@ -511,10 +513,10 @@ export function McpToolsView({ active }: { active: boolean }) {
                     {/* 操作 */}
                     <div className="flex w-[88px] shrink-0 items-center justify-end gap-1.5" onClick={(e) => e.stopPropagation()}>
                       <Button
-                        kind={status.actionLabel === "配置" ? "ghost" : "soft"}
+                        kind={status.actionKind === "config" ? "ghost" : "soft"}
                         size="sm"
-                        className={status.actionLabel === "配置" && alt ? "bg-jn-surface hover:bg-jn-surface/80" : undefined}
-                        onClick={() => openEdit(server, status.actionLabel === "工具" ? "scope" : "config")}
+                        className={status.actionKind === "config" && alt ? "bg-jn-surface hover:bg-jn-surface/80" : undefined}
+                        onClick={() => openEdit(server, status.actionKind === "tools" ? "scope" : "config")}
                       >
                         {status.actionLabel}
                       </Button>
@@ -531,13 +533,13 @@ export function McpToolsView({ active }: { active: boolean }) {
               <Icon name="shield" size="xs" className="shrink-0" />
               <span>
                 {hubEnabled && hub
-                  ? `汇聚地址：${hub.hub_url_template} · 局域网远端仅允许调用远程 HTTP MCP`
-                  : "支持全局与项目级配置 · 凭证仅使用环境变量引用 · 写入前自动备份"}
+                  ? t("汇聚地址：{url} · 局域网远端仅允许调用远程 HTTP MCP", { url: hub.hub_url_template })
+                  : t("支持全局与项目级配置 · 凭证仅使用环境变量引用 · 写入前自动备份")}
               </span>
             </span>
             <span>
-              {hubEnabled ? "关闭汇聚可随时退回直连" : `支持 Claude Code、Codex 等 ${agents.length} 个工具`}
-              {!isTauri && " · 示例数据"}
+              {hubEnabled ? t("关闭汇聚可随时退回直连") : t("支持 Claude Code、Codex 等 {count} 个工具", { count: agents.length })}
+              {!isTauri && ` · ${t("示例数据")}`}
             </span>
           </footer>
         </section>

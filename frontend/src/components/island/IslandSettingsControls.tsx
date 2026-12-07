@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react"
+import { useI18n } from "@/i18n"
 import { isTauri, type IslandLinkageDto } from "@/lib/api"
 import type { BotExpr } from "@/lib/botExpression"
 import { CAPSULE_PRESETS, type CapsulePresetId, type DetectedCapsulePreset } from "@/lib/islandPresets"
@@ -33,6 +34,7 @@ export function TactileToggleTile({
   compact?: boolean
   onChange: (next: boolean) => void
 }) {
+  const { t } = useI18n()
   return (
     <TactileButton
       variant="tile"
@@ -71,7 +73,7 @@ export function TactileToggleTile({
             checked ? "bg-jn-primary text-jn-on-primary" : "bg-jn-track text-jn-text-2",
           )}
         >
-          {checked ? "已开启" : "已关闭"}
+          {checked ? t("已开启") : t("已关闭")}
         </span>
       </div>
 
@@ -87,7 +89,7 @@ export function TactileToggleTile({
 export function SculptedOpacitySlider({
   value,
   disabled,
-  caption = "不透明度（仅作用于灵动岛，右键菜单保持清晰）",
+  caption,
   onCommit,
 }: {
   value: number
@@ -95,6 +97,7 @@ export function SculptedOpacitySlider({
   caption?: string
   onCommit: (next: number) => void
 }) {
+  const { t } = useI18n()
   const clamped = Math.max(60, Math.min(100, Math.round(value)))
   const [draft, setDraft] = useState(clamped)
   useEffect(() => {
@@ -108,7 +111,9 @@ export function SculptedOpacitySlider({
   return (
     <div className={cn("flex flex-col gap-2.5", disabled && "pointer-events-none opacity-45")}>
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[12.5px] font-semibold text-jn-text-2">{caption}</span>
+        <span className="text-[12.5px] font-semibold text-jn-text-2">
+          {caption ?? t("不透明度（仅作用于灵动岛，右键菜单保持清晰）")}
+        </span>
         <span className="tnum font-mono text-[15px] font-bold text-jn-primary-ink">{draft}%</span>
       </div>
 
@@ -127,7 +132,7 @@ export function SculptedOpacitySlider({
           max={100}
           step={2}
           disabled={disabled}
-          aria-label="不透明度"
+          aria-label={t("不透明度")}
           value={draft}
           onChange={(e) => setDraft(Number(e.target.value))}
           onPointerUp={() => commit(draft)}
@@ -138,9 +143,9 @@ export function SculptedOpacitySlider({
       </div>
 
       <div className="flex items-center justify-between text-[11px] text-jn-text-3">
-        <span>60% 通透</span>
-        <span>80% 柔和</span>
-        <span>100% 实色</span>
+        <span>{t("60% 通透")}</span>
+        <span>{t("80% 柔和")}</span>
+        <span>{t("100% 实色")}</span>
       </div>
     </div>
   )
@@ -156,8 +161,9 @@ export function CapsulePresetCards({
   disabled: boolean
   onSelect: (id: CapsulePresetId) => void
 }) {
+  const { t } = useI18n()
   return (
-    <div role="radiogroup" aria-label="胶囊快捷风格预设" className="grid grid-cols-1 gap-3.5 @[700px]:grid-cols-3">
+    <div role="radiogroup" aria-label={t("胶囊快捷风格预设")} className="grid grid-cols-1 gap-3.5 @[700px]:grid-cols-3">
       {CAPSULE_PRESETS.map((preset) => {
         const active = activeId === preset.id
         return (
@@ -210,7 +216,7 @@ export function CapsulePresetCards({
 
             <div className="flex items-center gap-2">
               <span className={cn("text-[14.5px] font-bold", active ? "text-jn-primary-ink" : "text-jn-text")}>
-                {preset.title}
+                {t(preset.title)}
               </span>
               <span
                 className={cn(
@@ -218,12 +224,12 @@ export function CapsulePresetCards({
                   active ? "bg-jn-primary-soft text-jn-primary-ink" : "bg-jn-well text-jn-text-3",
                 )}
               >
-                {preset.badge}
+                {t(preset.badge)}
               </span>
             </div>
 
             <p className={cn("whitespace-normal break-words text-xs leading-relaxed", active ? "text-jn-primary-ink" : "text-jn-text-3")}>
-              {preset.desc}
+              {t(preset.desc)}
             </p>
           </TactileButton>
         )
@@ -234,19 +240,20 @@ export function CapsulePresetCards({
 
 /** I-03 右卡底栏：Bot 四态表情速览条 */
 export function BotExpressionStrip() {
+  const { t } = useI18n()
   const states: { label: string; expr: BotExpr; ring: BotRing }[] = [
-    { label: "待机", expr: "idle", ring: { p: 32, geometry: "arc", color: "var(--pn-capsule-blue)" } },
-    { label: "写入", expr: "work", ring: { p: 46, geometry: "arc", color: "var(--pn-capsule-green)" } },
-    { label: "预警", expr: "worry", ring: { p: 84, geometry: "arc", color: "var(--pn-capsule-orange)", warn: true } },
-    { label: "被戳", expr: "drag", ring: { p: 60, geometry: "arc", color: "var(--pn-capsule-green)" } },
+    { label: t("待机"), expr: "idle", ring: { p: 32, geometry: "arc", color: "var(--pn-capsule-blue)" } },
+    { label: t("写入"), expr: "work", ring: { p: 46, geometry: "arc", color: "var(--pn-capsule-green)" } },
+    { label: t("预警"), expr: "worry", ring: { p: 84, geometry: "arc", color: "var(--pn-capsule-orange)", warn: true } },
+    { label: t("被戳"), expr: "drag", ring: { p: 60, geometry: "arc", color: "var(--pn-capsule-green)" } },
   ]
 
   return (
     <div className="flex flex-wrap items-center gap-2.5 rounded-2xl bg-jn-well px-3.5 py-2.5">
-      <span className="shrink-0 text-[11.5px] font-semibold text-jn-text-3">表情图鉴</span>
+      <span className="shrink-0 text-[11.5px] font-semibold text-jn-text-3">{t("表情图鉴")}</span>
       <div className="grid flex-1 grid-cols-4 gap-2">
         {states.map((st) => (
-          <span key={st.label} className="flex items-center justify-center gap-1.5">
+          <span key={st.expr} className="flex items-center justify-center gap-1.5">
             <span
               style={CAPSULE_CHIP_STYLE}
               className="grid size-7 shrink-0 place-items-center rounded-full border border-white/10"
@@ -311,13 +318,14 @@ export function SmartFollowBody({
   onPatch: (patch: Partial<IslandLinkageDto>) => void
   footer?: ReactNode
 }) {
+  const { t } = useI18n()
   const [advancedOpen, setAdvancedOpen] = useState(false)
 
   return (
     <div className="flex flex-1 flex-col gap-2.5">
       <CompactSwitchRow
-        title="智能跟随活跃 Agent 与账号"
-        desc="本体自动跟随正在写入的工具与本机外部切换的账号；遇未收录 Key 自动隐藏旧额度防误导"
+        title={t("智能跟随活跃 Agent 与账号")}
+        desc={t("本体自动跟随正在写入的工具与本机外部切换的账号；遇未收录 Key 自动隐藏旧额度防误导")}
         checked={Boolean(linkage.follow_active)}
         disabled={disabled}
         onChange={(on) => onPatch({ follow_active: on })}
@@ -326,26 +334,26 @@ export function SmartFollowBody({
       {ignoredCount > 0 && (
         <div className="flex items-center gap-3 rounded-2xl border border-jn-line bg-jn-surface px-3.5 py-2.5">
           <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-            <span className="text-xs font-semibold text-jn-text">已忽略 {ignoredCount} 个未收录凭证</span>
-            <span className="text-[11px] text-jn-text-3">灵动岛不再弹出收录提示；更换新凭证后会自动重新提醒</span>
+            <span className="text-xs font-semibold text-jn-text">{t("已忽略 {count} 个未收录凭证", { count: ignoredCount })}</span>
+            <span className="text-[11px] text-jn-text-3">{t("灵动岛不再弹出收录提示；更换新凭证后会自动重新提醒")}</span>
           </div>
           <Button kind="ghost" size="sm" onClick={onClearIgnored}>
-            恢复提醒
+            {t("恢复提醒")}
           </Button>
         </div>
       )}
 
       <CompactSwitchRow
-        title="后台等待确认提醒（Claude Hooks / Codex Notify）"
-        desc="默认关闭；开启后在后台终端等待权限确认时置顶提醒，关闭或卸载时零残留还原"
+        title={t("后台等待确认提醒（Claude Hooks / Codex Notify）")}
+        desc={t("默认关闭；开启后在后台终端等待权限确认时置顶提醒，关闭或卸载时零残留还原")}
         checked={Boolean(linkage.agent_hooks)}
         disabled={disabled || !isTauri}
         onChange={(on) => onPatch({ agent_hooks: on })}
       />
 
       <CompactSwitchRow
-        title="跟随主窗口"
-        desc="主窗口在查看某个连接的用量、账号或会话时，本体岛临时同步显示它；分身不跟随"
+        title={t("跟随主窗口")}
+        desc={t("主窗口在查看某个连接的用量、账号或会话时，本体岛临时同步显示它；分身不跟随")}
         checked={Boolean(linkage.follow_main)}
         disabled={disabled}
         onChange={(on) => onPatch({ follow_main: on })}
@@ -361,10 +369,10 @@ export function SmartFollowBody({
         >
           <Icon name="sliders" size="sm" className="text-jn-text-3" />
           <span className="min-w-0 flex-1 truncate text-xs font-medium text-jn-text-2">
-            高级与多岛判定（自动选主 · 流量去向 · 严格模式）
+            {t("高级与多岛判定（自动选主 · 流量去向 · 严格模式）")}
           </span>
           <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-jn-well px-2.5 py-0.5 text-[11px] font-semibold text-jn-text-2">
-            {advancedOpen ? "收起" : "展开 3 项"}
+            {advancedOpen ? t("收起") : t("展开 3 项")}
             <Icon name={advancedOpen ? "collapse" : "expand"} size="xs" />
           </span>
         </button>
@@ -372,22 +380,22 @@ export function SmartFollowBody({
         <Collapse open={advancedOpen}>
           <div className="flex flex-col gap-2 border-t border-jn-line p-3">
             <CompactSwitchRow
-              title="按最近活跃自动选主"
-              desc="分身比本体明显更活跃（领先 1 分钟以上且 2 分钟内有请求）时自动与本体互换"
+              title={t("按最近活跃自动选主")}
+              desc={t("分身比本体明显更活跃（领先 1 分钟以上且 2 分钟内有请求）时自动与本体互换")}
               checked={Boolean(linkage.auto_focus)}
               disabled={disabled}
               onChange={(on) => onPatch({ auto_focus: on })}
             />
             <CompactSwitchRow
-              title="同分组的岛显示流量去向"
-              desc="一个岛预警时，另一个同分组岛显示它接住了多少请求"
+              title={t("同分组的岛显示流量去向")}
+              desc={t("一个岛预警时，另一个同分组岛显示它接住了多少请求")}
               checked={Boolean(linkage.peer_flow)}
               disabled={disabled}
               onChange={(on) => onPatch({ peer_flow: on })}
             />
             <CompactSwitchRow
-              title="严格模式"
-              desc="「正在写」只认运行中的会话或网关在途；只有最近写入记录时显示「不知道」"
+              title={t("严格模式")}
+              desc={t("「正在写」只认运行中的会话或网关在途；只有最近写入记录时显示「不知道」")}
               checked={Boolean(linkage.strict_writing)}
               disabled={disabled}
               onChange={(on) => onPatch({ strict_writing: on })}

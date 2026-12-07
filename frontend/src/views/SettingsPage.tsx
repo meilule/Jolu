@@ -1,6 +1,7 @@
 import { ContentTransition, LoadingSurface } from "@/components/ui/LoadingSurface"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { cn } from "@/lib/utils"
+import { useI18n } from "@/i18n"
 import { SAVE_STATE_LABEL, SETTINGS_TABS, saveState, tabForSection, type SettingsTab } from "@/lib/settingsPage"
 import { useSettings } from "@/hooks/useSettings"
 import { Icon, type IconName } from "@/icons"
@@ -43,6 +44,7 @@ export function SettingsPage({ section, navigationRequest, onOpenSkills }: {
   navigationRequest: number
   onOpenSkills: () => void
 }) {
+  const { t } = useI18n()
   const cfg = useSettings()
   const [tab, setTab] = useState<SettingsTab>(() => tabForSection(section))
   const navGlide = useGlidePill({ selector: "button", background: "var(--jn-well)", skipActive: true })
@@ -74,16 +76,16 @@ export function SettingsPage({ section, navigationRequest, onOpenSkills }: {
 
       {cfg.error && (
         <Banner tone="danger" action={
-          <Button kind="ghost" size="sm" disabled={cfg.loading || cfg.saving} onClick={() => void cfg.reload()}>重新读取</Button>
+          <Button kind="ghost" size="sm" disabled={cfg.loading || cfg.saving} onClick={() => void cfg.reload()}>{t("重新读取")}</Button>
         }>
-          {cfg.error}。已保留原值。
+          {t("{error}。已保留原值。", { error: cfg.error })}
         </Banner>
       )}
 
       <div className="flex min-h-[560px] items-start gap-4">
         <nav
           ref={navGlide}
-          aria-label="设置分类"
+          aria-label={t("设置分类")}
           className="sticky top-0 flex w-[200px] shrink-0 flex-col gap-0.5 rounded-[20px] border border-jn-line bg-jn-surface p-1.5 shadow-jn-surface"
         >
           {SETTINGS_TABS.map((entry) => {
@@ -101,15 +103,15 @@ export function SettingsPage({ section, navigationRequest, onOpenSkills }: {
               >
                 {active && <SlideIndicator layoutId="jn-settings-nav-active" radius={13} className="-z-10 bg-jn-primary-wash" />}
                 <Icon name={ICONS[entry.id]} size="md" className={active ? "text-jn-primary" : "text-jn-text-2"} />
-                {entry.label}
+                {t(entry.label)}
               </button>
             )
           })}
         </nav>
 
-        <section aria-label={current.label} className="flex min-w-0 flex-1 flex-col gap-3.5">
+        <section aria-label={t(current.label)} className="flex min-w-0 flex-1 flex-col gap-3.5">
           <ContentTransition identity={`${tab}-${cfg.ready}`} className="flex flex-col gap-3.5">
-            {cfg.loading && !cfg.ready ? <LoadingSurface layout="settings" label="正在读取设置" /> : <>
+            {cfg.loading && !cfg.ready ? <LoadingSurface layout="settings" label={t("正在读取设置")} /> : <>
               {tab === "general" && <GeneralSection cfg={cfg} />}
               {tab === "appearance" && <AppearanceSection cfg={cfg} />}
               {tab === "network" && (
@@ -142,12 +144,13 @@ export function SettingsPage({ section, navigationRequest, onOpenSkills }: {
 
 /** 保存状态（R1-12 画板未画，沿用旧行为：保存中 / 未保存 / 失败时显示）。 */
 function SaveStatus({ state }: { state: ReturnType<typeof saveState> }) {
+  const { t } = useI18n()
   if (state === "saved") return null
   const icon: IconName = state === "saving" ? "loading" : state === "dirty" ? "info" : "danger"
   return (
     <span role="status" className={cn("flex items-center gap-1.5 text-[12px]", state === "failed" ? "text-jn-danger" : "text-jn-text-3")}>
       <Icon name={icon} size="sm" className={state === "saving" ? "animate-spin" : undefined} />
-      {SAVE_STATE_LABEL[state]}
+      {t(SAVE_STATE_LABEL[state], undefined, "settingsStatus")}
     </span>
   )
 }

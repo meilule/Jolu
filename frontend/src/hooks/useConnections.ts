@@ -1,8 +1,9 @@
 import { queryCache } from "@/lib/queryCache"
 import { EVENTS } from "@/lib/events"
 import { useLatestGate } from "@/hooks/useLatestGate"
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { api, isTauri, listenEvent, type Candidate, type ConnectionDto } from "@/lib/api"
+import { useI18n, type t as translateFn } from "@/i18n"
 import type { Connection, ConnectionKind, PlatformId } from "@/types"
 
 /**
@@ -23,7 +24,7 @@ export type FetchOutcome =
   | { kind: "mismatch"; message: string }
   | { kind: "error"; message: string }
 
-function toConnection(d: ConnectionDto): Connection {
+function toConnection(d: ConnectionDto, t: typeof translateFn): Connection {
   return {
     id: d.id,
     edition: d.edition ?? null,
@@ -36,7 +37,7 @@ function toConnection(d: ConnectionDto): Connection {
     label: d.kind === "api" ? "API Key" : d.label,
     masked: d.masked,
     status: d.status,
-    lastSyncText: d.last_sync_text ?? "从未同步",
+    lastSyncText: d.last_sync_text ?? t("从未同步"),
     baseUrl: d.base_url,
     model: d.model,
     effort: d.effort,
@@ -60,7 +61,9 @@ function toConnection(d: ConnectionDto): Connection {
 }
 
 export function useConnections() {
-  const [connections, setConnections] = useState<Connection[]>(() => queryCache.get<Connection[]>("connections") ?? [])
+  const { t } = useI18n()
+  const [rawDtos, setRawDtos] = useState<ConnectionDto[]>(() => queryCache.get<ConnectionDto[]>("connection-dtos") ?? [])
+  const connections = useMemo(() => rawDtos.map((d) => toConnection(d, t)), [rawDtos, t])
   const [candidates, setCandidates] = useState<Candidate[]>([])
   const [loading, setLoading] = useState(isTauri)
   const [candidateLoading, setCandidateLoading] = useState(false)
@@ -68,7 +71,7 @@ export function useConnections() {
   const [error, setError] = useState<string | null>(null)
   // 挂载、连接变化事件、操作后都会调 reload：只认最新一次的结果（见 lib/latestGate.ts）
   const loadGate = useLatestGate()
-  const initialized = useRef(queryCache.get<Connection[]>("connections") !== null)
+  const initialized = useRef(queryCache.get<ConnectionDto[]>("connection-dtos") !== null)
   /** 每行「获取」的独立状态，按连接 id 索引 */
   const [fetchState, setFetchState] = useState<Record<string, FetchState>>({})
   /** 最近一次「获取」扫描过的位置，界面据此说明读取范围 */
@@ -81,10 +84,9 @@ export function useConnections() {
     try {
       const list = await api.listConnections()
       if (!isLatest()) return
-      const mapped = list.map(toConnection)
-      queryCache.set("connections", mapped)
+      queryCache.set("connection-dtos", list)
       initialized.current = true
-      setConnections(mapped)
+      setRawDtos(list)
       setLive(true)
       setError(null)
     } catch (reason) {
@@ -138,7 +140,7 @@ export function useConnections() {
           return r.changed ? { kind: "updated" } : { kind: "same" }
         }
         // 后端把「本机配置指向别的服务」和「压根没找到」都塞在 message 里，按关键词分流
-        return r.message.includes("不同")
+        return r.message.includes(/* i18n-ignore */ "不同")
           ? { kind: "mismatch", message: r.message }
           : { kind: "notfound", message: r.message }
       } catch (reason) {

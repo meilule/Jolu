@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import { i18nKey, translateDynamic, useI18n } from "@/i18n"
 import { isTauri, type StatsOverviewDto } from "@/lib/api"
 import type { ContextSessionRowDto, DayOverviewDto, GatewayStatusDto, RouteLogDto } from "@/lib/gatewayApi"
 import type { SessionView } from "@/lib/gatewaySessions"
@@ -10,7 +11,7 @@ import {
   type OverviewRange,
 } from "@/lib/gatewayOverview"
 import { activeSessionRows, filterRows, STATUS_FILTERS, statusCell, type ActiveSessionRow, type StatusFilter } from "@/lib/contextSessions"
-import { formatResetAt, quotaTitle } from "@/lib/accountDisplay"
+import { formatResetAt } from "@/lib/accountDisplay"
 import { changeText, formatPercent, formatTokens } from "@/lib/usageStats"
 import { PLATFORMS } from "@/lib/platforms"
 import { useQuota } from "@/hooks/useQuota"
@@ -95,6 +96,7 @@ export function OverviewPanel(props: {
   onOpenLog: (resultFilter?: string) => void
   onOpenContext: (platform: string, sessionId: string) => void
 }) {
+  const { t, locale, intlLocale } = useI18n()
   const { day, todayStats, activeMiddlewares, connections, defaultConnection, range, onRange, sessions, contexts, logRows, logTotal, nowMs, updatedAt, attention, busy, status } = props
   const privacyActive = isPrivacyActive(effectivePrivacyConfig(useSettings().settings))
   const [search, setSearch] = useState("")
@@ -102,7 +104,7 @@ export function OverviewPanel(props: {
   const partial = day?.partial ?? false
   const identityIncomplete = day?.identity_incomplete ?? false
   const uncertain = partial || identityIncomplete
-  const limitNote = identityIncomplete ? "（身份不完整）" : partial ? "（记录不完整）" : ""
+  const limitNote = identityIncomplete ? t("（身份不完整）") : partial ? t("（记录不完整）") : ""
   const change = day && !uncertain && day.yesterday > 0 ? day.today - day.yesterday : null
   const rate = successRate(day?.today, day?.errors)
   const runningSessions = sessions.filter((view) => view.running)
@@ -112,9 +114,9 @@ export function OverviewPanel(props: {
   const p50 = headerLatency(logRows, 0.5)
   const p95 = headerLatency(logRows, 0.95)
   const durations = finalAttempts(logRows).map((row) => row.duration_ms).filter((value): value is number => typeof value === "number" && value >= 0)
-  const updated = updatedAt ? new Date(updatedAt).toLocaleTimeString("zh-CN", { hour12: false }) : null
+  const updated = updatedAt ? new Date(updatedAt).toLocaleTimeString(intlLocale, { hour12: false }) : null
   const rangeText = overviewRange(range)
-  const rows = useMemo(() => activeSessionRows(sessions, contexts ?? []), [sessions, contexts])
+  const rows = useMemo(() => activeSessionRows(sessions, contexts ?? []), [sessions, contexts, locale])
   const shown = filterRows(rows, search, filter, agentLabel)
 
   // 今日 Token（真实本机统计，缺数据时保持未知态不伪造）
@@ -130,14 +132,16 @@ export function OverviewPanel(props: {
     [todayStats],
   )
   const tokenFormatted = tokenTotal !== null ? splitCompact(formatTokens(tokenTotal)) : null
-  const tokenTitle = range === "today" ? "今日 Token" : range === "yesterday" ? "昨日 Token" : `${rangeText.label} Token`
+  const tokenTitle = range === "today" ? t("今日 Token") : range === "yesterday" ? t("昨日 Token") : t("{label} Token", { label: t(rangeText.label) })
 
   const reqNote = day
     ? [
-        change === null ? `较${rangeText.compare} ${day.yesterday}${limitNote}` : `较${rangeText.compare} ${change >= 0 ? "+" : ""}${change}${limitNote}`,
-        rate.value !== null ? `成功率 ${(rate.value * 100).toFixed(1)}%` : null,
+        change === null
+          ? t("较{compare} {value}{note}", { compare: t(rangeText.compare), value: day.yesterday, note: limitNote })
+          : t("较{compare} {value}{note}", { compare: t(rangeText.compare), value: `${change >= 0 ? "+" : ""}${change}`, note: limitNote }),
+        rate.value !== null ? t("成功率 {percent}%", { percent: (rate.value * 100).toFixed(1) }) : null,
       ].filter(Boolean).join(" · ")
-    : "读取中"
+    : t("读取中")
 
   const primaryGroup = props.routingGroups[0] ?? null
 
@@ -147,16 +151,16 @@ export function OverviewPanel(props: {
       <div className="flex h-8 items-center gap-2">
         <span className="flex items-center gap-1.5 text-[11px] text-jn-text-3">
           <span aria-hidden className={cn("size-1.5 rounded-full", props.running ? "bg-jn-primary" : "bg-jn-text-3")} />
-          每 5 秒更新
+          {t("每 5 秒更新")}
         </span>
-        {updated && <span className="text-[11px] tabular-nums text-jn-text-3">{updated} 更新</span>}
+        {updated && <span className="text-[11px] tabular-nums text-jn-text-3">{t("{time} 更新", { time: updated })}</span>}
         <span className="min-w-0 flex-1" />
         <div className="w-[116px]">
-          <Select variant="filter" width="full" label="统计范围" value={range}
+          <Select variant="filter" width="full" label={t("统计范围")} value={range}
             onChange={(value) => onRange(value as OverviewRange["id"])}
-            options={OVERVIEW_RANGES.map((option) => ({ value: option.id, label: option.label }))} />
+            options={OVERVIEW_RANGES.map((option) => ({ value: option.id, label: t(option.label) }))} />
         </div>
-        <IconButton icon="refresh" label="立即刷新" kind="surface" size="sm" disabled={busy} onClick={props.onRefresh} />
+        <IconButton icon="refresh" label={t("立即刷新")} kind="surface" size="sm" disabled={busy} onClick={props.onRefresh} />
       </div>
 
       {/* 第一行：本机路由（506 比例） / 今日请求 / 今日 Token */}
@@ -167,14 +171,17 @@ export function OverviewPanel(props: {
           onInlinePortCommit={props.onInlinePortCommit}
           onOpenPortDialog={props.onOpenPortDialog} />
         <TrendCard
-          title={rangeText.period}
+          title={t(rangeText.period)}
           icon="activity"
           numericValue={day ? day.today : null}
-          formatNumber={(n) => Math.round(n).toLocaleString("zh-CN")}
-          unit="次"
+          formatNumber={(n) => Math.round(n).toLocaleString(intlLocale)}
+          unit={t("次", undefined, "reqs")}
           note={reqNote}
-          peak={`峰值 ${peak} / 时`}
-          series={trend.map((b) => ({ value: b.ok + b.failed, label: `成功 ${b.ok}${b.failed ? ` · 失败 ${b.failed}` : ""}` }))}
+          peak={t("峰值 {count} / 时", { count: peak })}
+          series={trend.map((b) => ({
+            value: b.ok + b.failed,
+            label: b.failed ? t("成功 {ok} · 失败 {failed}", { ok: b.ok, failed: b.failed }) : t("成功 {ok}", { ok: b.ok }),
+          }))}
         />
         <TrendCard
           title={tokenTitle}
@@ -183,14 +190,14 @@ export function OverviewPanel(props: {
           unit={tokenFormatted?.unit ?? ""}
           note={
             tokenTotal === null
-              ? "等待本机用量统计"
+              ? t("等待本机用量统计")
               : tokenPartial
-                ? `已知部分小计 · ${todayStats?.token_coverage.known_requests ?? 0}/${todayStats?.requests ?? 0} 次`
+                ? t("已知部分小计 · {known}/{total} 次", { known: todayStats?.token_coverage.known_requests ?? 0, total: todayStats?.requests ?? 0 })
                 : tokenDelta
-                  ? `较${rangeText.compare} ${tokenDelta}`
-                  : "本机用量统计口径"
+                  ? t("较{compare} {delta}", { compare: t(rangeText.compare), delta: tokenDelta })
+                  : t("本机用量统计口径")
           }
-          peak={tokenCacheRate !== null ? `缓存命中 ${formatPercent(tokenCacheRate)}` : "缓存命中 —"}
+          peak={tokenCacheRate !== null ? t("缓存命中 {rate}", { rate: formatPercent(tokenCacheRate) }) : t("缓存命中 —")}
           series={tokenSeries}
           unknown={tokenTotal === null}
         />
@@ -207,22 +214,22 @@ export function OverviewPanel(props: {
         <section className="flex h-[68px] items-center gap-3 rounded-jn-card border border-jn-line bg-jn-surface pr-4 pl-[18px] shadow-jn-surface">
           <Icon name="globe" size="md" className="shrink-0 text-jn-text-2" />
           <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-            <span className="truncate text-[14px] font-semibold text-jn-text">局域网共享</span>
+            <span className="truncate text-[14px] font-semibold text-jn-text">{t("局域网共享")}</span>
             <span className={cn("truncate text-[12px]", props.sharedLan ? "text-jn-primary-ink" : "text-jn-text-3")}>
-              {props.sharedLan ? "已开启 · 同网段设备可用 Key 访问" : "已关闭"}
+              {props.sharedLan ? t("已开启 · 同网段设备可用 Key 访问") : t("已关闭")}
             </span>
           </span>
-          <Switch checked={props.sharedLan} disabled={busy} label="局域网共享" onChange={props.onSharedLan} />
+          <Switch checked={props.sharedLan} disabled={busy} label={t("局域网共享")} onChange={props.onSharedLan} />
         </section>
         <TactileButton variant="tile" type="button" onClick={props.onOpenMiddleware}
           className="jn-interactive flex h-[68px] items-center gap-3 rounded-jn-card border border-jn-line bg-jn-surface pr-4 pl-[18px] text-left shadow-jn-surface">
           <Icon name="sliders" size="md" className="shrink-0 text-jn-text-2" />
           <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-            <span className="truncate text-[14px] font-semibold text-jn-text">中间件链</span>
+            <span className="truncate text-[14px] font-semibold text-jn-text">{t("中间件链")}</span>
             <span className={cn("truncate text-[12px]", (activeMiddlewares && activeMiddlewares > 0) || privacyActive ? "text-jn-primary-ink" : "text-jn-text-3")}>
               {[
-                activeMiddlewares === null ? "查看规则" : activeMiddlewares > 0 ? `${activeMiddlewares} 条规则` : "0 条规则",
-                privacyActive ? "隐私脱敏已开" : "隐私脱敏未开",
+                activeMiddlewares === null ? t("查看规则") : t("{count} 条规则", { count: activeMiddlewares }),
+                privacyActive ? t("隐私脱敏已开") : t("隐私脱敏未开"),
               ].join(" · ")}
             </span>
           </span>
@@ -249,8 +256,8 @@ export function OverviewPanel(props: {
       </div>
 
       <footer className="flex items-center justify-between gap-4 text-[11px] text-jn-text-3">
-        <span>上下文取最近一次请求，非会话累计用量；趋势与响应头分位来自路由流水（只保留最近约 1,000 行）</span>
-        <span className="shrink-0">{props.sources} 个入池账号 · {props.models} 个模型 · {props.groups} 个模型组合</span>
+        <span>{t("上下文取最近一次请求，非会话累计用量；趋势与响应头分位来自路由流水（只保留最近约 1,000 行）")}</span>
+        <span className="shrink-0">{t("{sources} 个入池账号 · {models} 个模型 · {groups} 个模型组合", { sources: props.sources, models: props.models, groups: props.groups })}</span>
       </footer>
     </div>
   )
@@ -280,6 +287,7 @@ function RouterCard({ status, running, wired, sharedLan, day, busy, handling, gr
   onInlinePortCommit: (raw: string) => void | Promise<void>
   onOpenPortDialog: () => void
 }) {
+  const { t } = useI18n()
   const toast = useToast()
   const [editingPort, setEditingPort] = useState(false)
   const [portDraft, setPortDraft] = useState("")
@@ -316,10 +324,10 @@ function RouterCard({ status, running, wired, sharedLan, day, busy, handling, gr
           copyTimerRef.current = null
           setCopied(false)
         }, 1800)
-        toast.success("已复制", localUrl)
+        toast.success(t("已复制"), localUrl)
       })
       .catch(() => {
-        toast.danger("复制失败", "请手动复制地址")
+        toast.danger(t("复制失败"), t("请手动复制地址"))
       })
   }
 
@@ -356,8 +364,8 @@ function RouterCard({ status, running, wired, sharedLan, day, busy, handling, gr
       <div className="relative z-10 flex min-w-0 flex-1 flex-col justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
           <Icon name="navGateway" size="md" className="text-jn-text-2" />
-          <span className="text-[14px] font-semibold text-jn-text">本机路由</span>
-          <StatusPill tone={running ? "active" : "neutral"}>{running ? "正在中转" : "已停止"}</StatusPill>
+          <span className="text-[14px] font-semibold text-jn-text">{t("本机路由")}</span>
+          <StatusPill tone={running ? "active" : "neutral"}>{running ? t("正在中转") : t("已停止")}</StatusPill>
         </div>
         <div className="flex flex-col gap-2.5">
           <div className="flex items-end gap-2">
@@ -369,7 +377,7 @@ function RouterCard({ status, running, wired, sharedLan, day, busy, handling, gr
                   ref={inputRef}
                   type="text"
                   inputMode="numeric"
-                  aria-label="本机路由监听端口"
+                  aria-label={t("本机路由监听端口")}
                   value={portDraft}
                   onChange={(event) => setPortDraft(sanitizePortInput(event.target.value))}
                   onBlur={finishPortEdit}
@@ -389,8 +397,8 @@ function RouterCard({ status, running, wired, sharedLan, day, busy, handling, gr
                 <button
                   type="button"
                   disabled={busy || status?.port == null}
-                  title={wired > 0 ? "点击修改监听端口（需先停止中转并还原已接入工具）" : "点击修改监听端口"}
-                  aria-label={`监听端口 ${status?.port ?? "未知"}，点击修改`}
+                  title={wired > 0 ? t("点击修改监听端口（需先停止中转并还原已接入工具）") : t("点击修改监听端口")}
+                  aria-label={t("监听端口 {port}，点击修改", { port: status?.port ?? t("未知") })}
                   onClick={beginPortEdit}
                   className="tnum -mx-0.5 cursor-pointer rounded-[6px] px-1 pb-0.5 text-[17px] leading-none font-semibold text-jn-text-3 transition-colors hover:bg-jn-well hover:text-jn-text hover:underline hover:decoration-dashed hover:decoration-jn-text-3/60 hover:underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-jn-focus disabled:cursor-default disabled:hover:bg-transparent disabled:hover:no-underline @[440px]:text-[20px]"
                 >
@@ -399,10 +407,10 @@ function RouterCard({ status, running, wired, sharedLan, day, busy, handling, gr
               )}
             </div>
             {!editingPort && localUrl && (
-              <Tooltip content={copied ? "已复制" : `复制 ${localUrl}`}>
+              <Tooltip content={copied ? t("已复制") : t("复制 {url}", { url: localUrl })}>
                 <IconButton
                   icon={copied ? "check" : "copy"}
-                  label={copied ? `已复制 ${localUrl}` : `复制本机路由地址 ${localUrl}`}
+                  label={copied ? t("已复制 {url}", { url: localUrl }) : t("复制本机路由地址 {url}", { url: localUrl })}
                   title={undefined}
                   kind="surface"
                   size="sm"
@@ -414,15 +422,15 @@ function RouterCard({ status, running, wired, sharedLan, day, busy, handling, gr
             )}
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
-            <Tag>{wired} 个工具已接入</Tag>
-            <Tag>{sharedLan ? "局域网共享" : "仅本机访问"}</Tag>
-            <Tag>{groups} 个模型组合</Tag>
+            <Tag>{t("{count} 个工具已接入", { count: wired })}</Tag>
+            <Tag>{sharedLan ? t("局域网共享") : t("仅本机访问")}</Tag>
+            <Tag>{t("{count} 个模型组合", { count: groups })}</Tag>
           </div>
         </div>
         <div className="flex flex-wrap items-end gap-x-6 gap-y-2">
-          <MiniStat label="运行时长" value={<DataValue state="unknown" note="未记录" />} />
-          <MiniStat label="正在处理" value={<span className="tnum font-mono text-[14px] font-semibold text-jn-text">{handling} 个请求</span>} />
-          <MiniStat label="今日改道" value={day ? <span className="tnum font-mono text-[14px] font-semibold text-jn-text">{day.reroutes} 次</span> : <DataValue state="unknown" />} />
+          <MiniStat label={t("运行时长")} value={<DataValue state="unknown" note={t("未记录")} />} />
+          <MiniStat label={t("正在处理")} value={<span className="tnum font-mono text-[14px] font-semibold text-jn-text">{t("{count} 个请求", { count: handling })}</span>} />
+          <MiniStat label={t("今日改道")} value={day ? <span className="tnum font-mono text-[14px] font-semibold text-jn-text">{t("{count} 次", { count: day.reroutes })}</span> : <DataValue state="unknown" />} />
         </div>
       </div>
 
@@ -430,7 +438,7 @@ function RouterCard({ status, running, wired, sharedLan, day, busy, handling, gr
         <TactileButton
           variant="petal"
           type="button"
-          aria-label={running ? "停止中转" : "开启中转"}
+          aria-label={running ? t("停止中转") : t("开启中转")}
           disabled={busy}
           onClick={onToggleRunning}
           className="group relative flex size-[120px] items-center justify-center rounded-full outline-none disabled:pointer-events-none disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-jn-focus"
@@ -455,7 +463,7 @@ function RouterCard({ status, running, wired, sharedLan, day, busy, handling, gr
             <Icon name="power" className="size-8" />
           </span>
         </TactileButton>
-        <span className="text-[12px] font-medium text-jn-text-2">{running ? "停止中转" : "开启中转"}</span>
+        <span className="text-[12px] font-medium text-jn-text-2">{running ? t("停止中转") : t("开启中转")}</span>
       </div>
     </section>
   )
@@ -472,9 +480,9 @@ function MiniStat({ label, value }: { label: string; value: ReactNode }) {
 
 /** R1-01 第 2 行左：默认策略快选条（直连主路由分组 `group/<slug>`，无分组时引导创建）。 */
 const QUICK_STRATEGIES: readonly { key: "usage" | "order" | "intent"; label: string; matches: readonly string[] }[] = [
-  { key: "usage", label: "额度优先", matches: ["usage", "smart", "pacing"] },
-  { key: "order", label: "按顺序", matches: ["order", "round_robin"] },
-  { key: "intent", label: "按意图", matches: ["intent"] },
+  { key: "usage", label: i18nKey("额度优先"), matches: ["usage", "smart", "pacing"] },
+  { key: "order", label: i18nKey("按顺序"), matches: ["order", "round_robin"] },
+  { key: "intent", label: i18nKey("按意图"), matches: ["intent"] },
 ]
 
 function StrategyQuickCard({ group, busy, onSelect, onOpenGroups }: {
@@ -483,18 +491,19 @@ function StrategyQuickCard({ group, busy, onSelect, onOpenGroups }: {
   onSelect: (strategy: "usage" | "order" | "intent") => void
   onOpenGroups: () => void
 }) {
+  const { t } = useI18n()
   return (
     <section
       className="flex h-[68px] items-center gap-2 rounded-jn-card border border-jn-line bg-jn-surface pr-2.5 pl-[18px] shadow-jn-surface"
-      title={group ? `当前作用于主分组 group/${group.slug}` : "创建路由分组后可快捷切换策略"}
+      title={group ? t("当前作用于主分组 group/{slug}", { slug: group.slug }) : t("创建路由分组后可快捷切换策略")}
     >
       <Icon name="sliders" size="md" className="shrink-0 text-jn-text-2" />
       <div className="flex shrink-0 flex-col gap-px pr-1.5">
-        <span className="text-[14px] font-semibold whitespace-nowrap text-jn-text">默认策略</span>
+        <span className="text-[14px] font-semibold whitespace-nowrap text-jn-text">{t("默认策略")}</span>
         {group && <span className="max-w-[96px] truncate font-mono text-[10.5px] text-jn-text-3">group/{group.slug}</span>}
       </div>
       {group ? (
-        <div role="radiogroup" aria-label={`group/${group.slug} 路由策略`} className="flex min-w-0 flex-1 items-center gap-1.5">
+        <div role="radiogroup" aria-label={t("group/{slug} 路由策略", { slug: group.slug })} className="flex min-w-0 flex-1 items-center gap-1.5">
           {QUICK_STRATEGIES.map((item) => {
             const active = item.matches.includes(group.strategy)
             return (
@@ -513,7 +522,7 @@ function StrategyQuickCard({ group, busy, onSelect, onOpenGroups }: {
                     : "bg-jn-well text-jn-text-2 hover:bg-jn-track/70 hover:text-jn-text",
                 )}
               >
-                {item.label}
+                {t(item.label)}
               </TactileButton>
             )
           })}
@@ -525,7 +534,7 @@ function StrategyQuickCard({ group, busy, onSelect, onOpenGroups }: {
           onClick={() => onOpenGroups()}
           className="jn-interactive ml-auto flex h-9 items-center gap-1.5 rounded-full bg-jn-well px-3.5 text-xs font-medium text-jn-text-2 hover:bg-jn-track hover:text-jn-text"
         >
-          <span>去新建模型组合</span>
+          <span>{t("去新建模型组合")}</span>
           <Icon name="next" size="xs" />
         </TactileButton>
       )}
@@ -546,6 +555,7 @@ function TrendCard({ title, icon, numericValue, formatNumber, displayValue, unit
   series: { value: number; label: string }[]
   unknown?: boolean
 }) {
+  const { t, intlLocale } = useI18n()
   const [hoverIdx, setHoverIdx] = useState<number | null>(null)
   const totals = series.map((b) => b.value)
   const max = Math.max(1, ...totals)
@@ -594,7 +604,7 @@ function TrendCard({ title, icon, numericValue, formatNumber, displayValue, unit
           {unknown
             ? "—"
             : numericValue != null
-              ? <AnimatedNumber value={numericValue} format={formatNumber ?? ((n) => Math.round(n).toLocaleString("zh-CN"))} />
+              ? <AnimatedNumber value={numericValue} format={formatNumber ?? ((n) => Math.round(n).toLocaleString(intlLocale))} />
               : (displayValue ?? "—")}
         </span>
         {unit && <span className="pb-1 text-[15px] font-semibold text-jn-text-2">{unit}</span>}
@@ -602,7 +612,7 @@ function TrendCard({ title, icon, numericValue, formatNumber, displayValue, unit
       <span className="truncate text-[12px] text-jn-text-3">{note}</span>
       <div className="-mx-5 mt-auto flex h-[74px] items-end">
         {unknown || series.length < 2 ? (
-          <span className="mx-5 mb-3 flex h-[60px] w-full items-center justify-center rounded-[12px] border border-dashed border-jn-line text-[11px] text-jn-text-3">暂无数据</span>
+          <span className="mx-5 mb-3 flex h-[60px] w-full items-center justify-center rounded-[12px] border border-dashed border-jn-line text-[11px] text-jn-text-3">{t("暂无数据")}</span>
         ) : (
           <svg
             viewBox={`0 0 ${W} ${H}`}
@@ -658,6 +668,7 @@ function QuotaCard({ connections, defaultConnection, onOpen }: {
   defaultConnection: string | null
   onOpen: (connectionId: string | null) => void
 }) {
+  const { t } = useI18n()
   const target = useMemo(() => {
     const auths = connections.filter((c) => c.kind === "auth" && c.status !== "paused")
     if (defaultConnection) {
@@ -675,8 +686,15 @@ function QuotaCard({ connections, defaultConnection, onOpen }: {
     ? Math.max(0, Math.min(100, Math.round(win.used_percent)))
     : null
   const platformName = target ? (PLATFORMS.find((p) => p.id === target.platformId)?.name ?? target.platformId) : null
-  const windowLabel = win ? quotaTitle(win.key, win.window_name) : null
-  const resetText = win ? formatResetAt(win.resets_at) : null
+  const windowLabel = win ? (win.key === "5h" ? t("5 小时额度") : win.key === "7d" ? t("周额度") : translateDynamic(win.window_name)) : null
+  const rawReset = win ? formatResetAt(win.resets_at) : null
+  const todayReset = rawReset?.match(/^今天\s+(\d{2}:\d{2})\s+重置$/)
+  const dateReset = rawReset?.match(/^(\d{2}\/\d{2})\s+(\d{2}:\d{2})\s+重置$/)
+  const resetText = todayReset
+    ? t("今天 {time} 重置", { time: todayReset[1] })
+    : dateReset
+      ? t("{date} {time} 重置", { date: dateReset[1], time: dateReset[2] })
+      : rawReset
 
   return (
     <TactileButton
@@ -687,7 +705,7 @@ function QuotaCard({ connections, defaultConnection, onOpen }: {
     >
       <span className="flex w-full items-center gap-1.5">
         <Icon name="gauge" size="sm" className="text-jn-text-2" />
-        <span className="text-[14px] font-semibold text-jn-text">来源额度</span>
+        <span className="text-[14px] font-semibold text-jn-text">{t("来源额度")}</span>
         <span className="min-w-0 flex-1" />
         <Icon name="next" size="sm" className="text-jn-text-3" />
       </span>
@@ -705,19 +723,19 @@ function QuotaCard({ connections, defaultConnection, onOpen }: {
             <span className="tnum font-mono text-[22px] leading-none font-bold text-jn-text-3">—</span>
           )}
           <span className="truncate text-[12px] font-semibold text-jn-text">
-            {target ? `${platformName} · ${target.baseName}` : "暂无订阅来源"}
+            {target ? `${platformName} · ${target.baseName}` : t("暂无订阅来源")}
           </span>
           <span className="text-[11px] leading-[1.4] text-jn-text-3">
             {usedPercent !== null ? (
               <>
-                {windowLabel ?? "主窗口"}
+                {windowLabel ?? t("主窗口")}
                 <br />
-                {resetText ?? "重置时间未知"}
+                {resetText ?? t("重置时间未知")}
               </>
             ) : target ? (
-              quota.loading ? "正在读取额度…" : "暂未取得额度读数"
+              quota.loading ? t("正在读取额度…") : t("暂未取得额度读数")
             ) : (
-              "供应商页可连接订阅账号"
+              t("供应商页可连接订阅账号")
             )}
           </span>
         </span>
@@ -728,6 +746,7 @@ function QuotaCard({ connections, defaultConnection, onOpen }: {
 
 /** 需要关注（R1-01 第 3 行中）：上下文接近窗口、工具漂移、来源限流。 */
 function AttentionCard({ attention }: { attention: AttentionItem[] }) {
+  const { t } = useI18n()
   const tone = (kind: AttentionItem["kind"]): { box: string; icon: "danger" | "warning" | "info" } =>
     kind === "context" ? { box: "bg-jn-danger-soft text-jn-danger", icon: "danger" }
       : kind === "rate" ? { box: "bg-jn-warning-soft text-jn-warning", icon: "warning" }
@@ -736,11 +755,11 @@ function AttentionCard({ attention }: { attention: AttentionItem[] }) {
     <section className="flex min-h-[186px] flex-col gap-2.5 rounded-jn-card border border-jn-line bg-jn-surface p-[18px] shadow-jn-surface">
       <div className="flex items-center gap-1.5">
         <Icon name="danger" size="sm" className="text-jn-text-2" />
-        <span className="text-[14px] font-semibold text-jn-text">需要关注</span>
+        <span className="text-[14px] font-semibold text-jn-text">{t("需要关注")}</span>
         <span className="min-w-0 flex-1" />
         <span className="flex h-5 items-center rounded-full bg-jn-well px-2 text-[11px] font-bold text-jn-text-2">{attention.length}</span>
       </div>
-      {attention.length === 0 && <p className="py-2 text-[12px] text-jn-text-3">一切正常：没有接近上限的上下文、没有漂移的接入、没有集中限流。</p>}
+      {attention.length === 0 && <p className="py-2 text-[12px] text-jn-text-3">{t("一切正常：没有接近上限的上下文、没有漂移的接入、没有集中限流。")}</p>}
       {attention.slice(0, 3).map((item) => {
         const spec = tone(item.kind)
         return (
@@ -762,6 +781,7 @@ function AttentionCard({ attention }: { attention: AttentionItem[] }) {
 
 /** 响应头耗时（R1-01 第 3 行右）：P50 + 12 柱分布直方图（峰值主色、P95 实位警示橙）+ P95 / 最慢。 */
 function LatencyCard({ p50, p95, samples }: { p50: number | null; p95: number | null; samples: number[] }) {
+  const { t } = useI18n()
   const edges = [100, 200, 350, 500, 800, 1200, 2000, 3000, 5000, 8000, 12000]
   const binOf = (v: number) => {
     const at = edges.findIndex((edge) => v < edge)
@@ -774,21 +794,21 @@ function LatencyCard({ p50, p95, samples }: { p50: number | null; p95: number | 
   const busiest = bins.indexOf(Math.max(...bins))
   const p95Bin = p95 !== null ? binOf(p95) : -1
   const p50Text = p50 === null ? "—" : formatLatency(p50)
-  const p50Unit = p50 === null ? "无样本" : p50Text.endsWith("ms") ? "ms · P50" : "s · P50"
+  const p50Unit = p50 === null ? t("无样本") : p50Text.endsWith("ms") ? "ms · P50" : "s · P50"
   const p50Value = p50Text.replace(/ms$/, "").replace(/s$/, "")
 
   return (
     <section className="flex min-h-[186px] flex-col gap-2.5 rounded-jn-card border border-jn-line bg-jn-surface p-[18px] shadow-jn-surface">
       <div className="flex items-center gap-1.5">
         <Icon name="activity" size="sm" className="text-jn-text-2" />
-        <span className="text-[14px] font-semibold text-jn-text">响应头耗时</span>
+        <span className="text-[14px] font-semibold text-jn-text">{t("响应头耗时")}</span>
       </div>
       <div className="flex items-end gap-1">
         <span className="tnum text-[30px] leading-none font-bold tracking-[-0.02em] text-jn-text">{p50Value}</span>
         <span className="pb-0.5 text-[13px] font-medium text-jn-text-2">{p50Unit}</span>
       </div>
       <div className="flex min-h-[58px] flex-1 items-end gap-1">
-        {samples.length === 0 && <span className="w-full pb-2 text-center text-[11px] text-jn-text-3">流水里还没有耗时样本</span>}
+        {samples.length === 0 && <span className="w-full pb-2 text-center text-[11px] text-jn-text-3">{t("流水里还没有耗时样本")}</span>}
         {samples.length > 0 && bins.map((count, index) => (
           <span key={index} className="min-w-0 flex-1" style={{ height: `${Math.max(8, Math.round((count / max) * 100))}%` }}>
             <span
@@ -807,7 +827,7 @@ function LatencyCard({ p50, p95, samples }: { p50: number | null; p95: number | 
       <div className="flex items-center text-[11px] font-medium text-jn-text-3">
         <span>{p95 === null ? "P95 —" : `P95 ${formatLatency(p95)}`}</span>
         <span className="min-w-0 flex-1" />
-        <span>{slowest === null ? "最慢 —" : `最慢 ${formatLatency(slowest)}`}</span>
+        <span>{slowest === null ? t("最慢 —") : t("最慢 {duration}", { duration: formatLatency(slowest) })}</span>
       </div>
     </section>
   )
@@ -832,6 +852,7 @@ function SessionsCard({ rows, shown, running, logRows, logTotal, connections, se
   onOpenLog: (resultFilter?: string) => void
   onOpenContext: (platform: string, sessionId: string) => void
 }) {
+  const { t, locale } = useI18n()
   const [subTab, setSubTab] = useState<ActivitySubTab>("sessions")
   const byId = useMemo(() => new Map(connections.map((c) => [c.id, c])), [connections])
   const bySlug = useMemo(() => new Map(connections.filter((c) => c.slug).map((c) => [c.slug as string, c])), [connections])
@@ -852,7 +873,7 @@ function SessionsCard({ rows, shown, running, logRows, logTotal, connections, se
       ].join("\n").toLowerCase()
       return hay.includes(needle)
     })
-  }, [subTab, failedLogs, logRows, search, byId, bySlug])
+  }, [subTab, failedLogs, logRows, search, byId, bySlug, locale])
 
   const pillClass = (active: boolean) => cn(
     "jn-interactive flex h-8 items-center gap-1.5 rounded-full px-3.5 text-[13px]",
@@ -864,17 +885,17 @@ function SessionsCard({ rows, shown, running, logRows, logTotal, connections, se
   return (
     <section className="@container flex min-w-0 flex-col gap-2.5 rounded-jn-card border border-jn-line bg-jn-surface px-3.5 pt-3.5 pb-2.5 shadow-jn-surface">
       <div className="flex flex-wrap items-center gap-1.5">
-        <div role="tablist" aria-label="路由活动视图" className="flex flex-wrap items-center gap-1.5">
+        <div role="tablist" aria-label={t("路由活动视图")} className="flex flex-wrap items-center gap-1.5">
           <TactileButton
             variant="button"
             type="button"
             role="tab"
             aria-selected={subTab === "sessions"}
-            title={running > 0 ? `${running} 个会话正在生成` : "经过模型路由的全部 Agent 会话"}
+            title={running > 0 ? t("{count} 个会话正在生成", { count: running }) : t("经过模型路由的全部 Agent 会话")}
             onClick={() => setSubTab("sessions")}
             className={pillClass(subTab === "sessions")}
           >
-            <span className={cn("tabular-nums font-bold", subTab !== "sessions" && "text-jn-text")}>{rows.length}</span> 活跃会话
+            <span className={cn("tabular-nums font-bold", subTab !== "sessions" && "text-jn-text")}>{rows.length}</span> {t("活跃会话")}
           </TactileButton>
           <TactileButton
             variant="button"
@@ -884,7 +905,7 @@ function SessionsCard({ rows, shown, running, logRows, logTotal, connections, se
             onClick={() => setSubTab("logs")}
             className={pillClass(subTab === "logs")}
           >
-            <span className={cn("tabular-nums font-bold", subTab !== "logs" && "text-jn-text")}>{logTotal}</span> 路由流水
+            <span className={cn("tabular-nums font-bold", subTab !== "logs" && "text-jn-text")}>{logTotal}</span> {t("路由流水")}
           </TactileButton>
           <TactileButton
             variant="button"
@@ -894,7 +915,7 @@ function SessionsCard({ rows, shown, running, logRows, logTotal, connections, se
             onClick={() => setSubTab("failed")}
             className={pillClass(subTab === "failed")}
           >
-            <span className={cn("tabular-nums font-bold", subTab !== "failed" && (failedLogs.length > 0 ? "text-jn-danger" : "text-jn-text"))}>{failedLogs.length}</span> 失败请求
+            <span className={cn("tabular-nums font-bold", subTab !== "failed" && (failedLogs.length > 0 ? "text-jn-danger" : "text-jn-text"))}>{failedLogs.length}</span> {t("失败请求")}
           </TactileButton>
         </div>
         <span className="min-w-0 flex-1" />
@@ -903,15 +924,15 @@ function SessionsCard({ rows, shown, running, logRows, logTotal, connections, se
           icon="search"
           value={search}
           onChange={(event) => onSearch(event.target.value)}
-          placeholder={subTab === "sessions" ? "搜索会话、Agent 或项目" : "搜索模型、来源或 Agent"}
-          aria-label={subTab === "sessions" ? "搜索会话" : "搜索路由流水"}
+          placeholder={subTab === "sessions" ? t("搜索会话、Agent 或项目") : t("搜索模型、来源或 Agent")}
+          aria-label={subTab === "sessions" ? t("搜索会话") : t("搜索路由流水")}
           className="h-8 w-[176px] shrink-0"
         />
         {subTab === "sessions" ? (
           <div className="w-[106px] shrink-0">
-            <Select variant="filter" width="full" label="按状态筛选" value={filter}
+            <Select variant="filter" width="full" label={t("按状态筛选")} value={filter}
               onChange={(value) => onFilter(value as StatusFilter)}
-              options={STATUS_FILTERS.map((option) => ({ value: option.id, label: option.label }))} />
+              options={STATUS_FILTERS.map((option) => ({ value: option.id, label: t(option.label) }))} />
           </div>
         ) : (
           <TactileButton
@@ -920,7 +941,7 @@ function SessionsCard({ rows, shown, running, logRows, logTotal, connections, se
             onClick={() => onOpenLog(subTab === "failed" ? "failed" : "all")}
             className="jn-interactive flex h-8 shrink-0 items-center gap-1 rounded-full bg-jn-well px-3 text-[12px] font-medium text-jn-text-2 hover:bg-jn-track hover:text-jn-text"
           >
-            完整流水
+            {t("完整流水")}
             <Icon name="next" size="xs" />
           </TactileButton>
         )}
@@ -929,17 +950,17 @@ function SessionsCard({ rows, shown, running, logRows, logTotal, connections, se
       {subTab === "sessions" ? (
         <>
           <div className={cn("grid h-[30px] items-center gap-3 px-2.5 text-[12px] font-medium text-jn-text-3", OVERVIEW_SESSION_GRID)}>
-            <span>Agent / 会话</span>
-            <span className="@max-[680px]:hidden">实际模型</span>
-            <span>上下文</span>
-            <span className="@max-[680px]:hidden">缓存读取</span>
-            <span>状态</span>
+            <span>{t("Agent / 会话")}</span>
+            <span className="@max-[680px]:hidden">{t("实际模型")}</span>
+            <span>{t("上下文")}</span>
+            <span className="@max-[680px]:hidden">{t("缓存读取")}</span>
+            <span>{t("状态")}</span>
             <span />
           </div>
 
           {shown.length === 0 && (
             <p className="rounded-[14px] bg-jn-well px-2.5 py-7 text-center text-[12px] text-jn-text-3">
-              {rows.length === 0 ? "还没有经过模型路由的会话。" : "没有符合条件的会话。"}
+              {rows.length === 0 ? t("还没有经过模型路由的会话。") : t("没有符合条件的会话。")}
             </p>
           )}
           <div className="flex flex-col gap-1">
@@ -948,27 +969,29 @@ function SessionsCard({ rows, shown, running, logRows, logTotal, connections, se
             ))}
           </div>
           <p className="px-2.5 pt-0.5 text-[11px] text-jn-text-3">
-            缓存读取已包含在输入中；未采集与 0 分开显示。{shown.length > 8 ? `　共 ${shown.length} 个会话，显示最近 8 个。` : ""}
+            {shown.length > 8
+              ? t("缓存读取已包含在输入中；未采集与 0 分开显示。　共 {count} 个会话，显示最近 8 个。", { count: shown.length })
+              : t("缓存读取已包含在输入中；未采集与 0 分开显示。")}
           </p>
         </>
       ) : (
         <>
           <div className={cn("grid h-[30px] items-center gap-3 px-2.5 text-[12px] font-medium text-jn-text-3", OVERVIEW_LOG_GRID)}>
-            <span>Agent / 时间</span>
-            <span className="@max-[680px]:hidden">请求模型</span>
-            <span>路由到</span>
-            <span className="@max-[680px]:hidden">耗时</span>
-            <span>结果</span>
+            <span>{t("Agent / 时间")}</span>
+            <span className="@max-[680px]:hidden">{t("请求模型")}</span>
+            <span>{t("路由到")}</span>
+            <span className="@max-[680px]:hidden">{t("耗时")}</span>
+            <span>{t("结果")}</span>
             <span />
           </div>
 
           {shownLogs.length === 0 && (
             <p className="rounded-[14px] bg-jn-well px-2.5 py-7 text-center text-[12px] text-jn-text-3">
               {search.trim()
-                ? "没有符合条件的路由流水。"
+                ? t("没有符合条件的路由流水。")
                 : subTab === "failed"
-                  ? "当前保留范围内没有失败请求。"
-                  : "还没有经过模型路由的请求记录。"}
+                  ? t("当前保留范围内没有失败请求。")
+                  : t("还没有经过模型路由的请求记录。")}
             </p>
           )}
           <div className="flex flex-col gap-1">
@@ -985,11 +1008,15 @@ function SessionsCard({ rows, shown, running, logRows, logTotal, connections, se
           <p className="flex items-center justify-between gap-2 px-2.5 pt-0.5 text-[11px] text-jn-text-3">
             <span>
               {subTab === "failed"
-                ? `最近流水中共 ${failedLogs.length} 条非成功记录${shownLogs.length > 8 ? "，显示最近 8 条" : ""}。`
-                : `保留范围内共 ${logTotal} 条流水${shownLogs.length > 8 ? "，显示最近 8 条" : ""}。`}
+                ? (shownLogs.length > 8
+                  ? t("最近流水中共 {count} 条非成功记录，显示最近 8 条。", { count: failedLogs.length })
+                  : t("最近流水中共 {count} 条非成功记录。", { count: failedLogs.length }))
+                : (shownLogs.length > 8
+                  ? t("保留范围内共 {count} 条流水，显示最近 8 条。", { count: logTotal })
+                  : t("保留范围内共 {count} 条流水。", { count: logTotal }))}
             </span>
             <button type="button" onClick={() => onOpenLog(subTab === "failed" ? "failed" : "all")} className="shrink-0 font-medium text-jn-primary-ink hover:underline">
-              查看全部 →
+              {t("查看全部 →")}
             </button>
           </p>
         </>
@@ -1004,11 +1031,12 @@ function OverviewLogLine({ row, nowMs, connection, onOpen }: {
   connection: Connection | undefined
   onOpen: () => void
 }) {
-  const agentName = row.agent ? agentLabel(row.agent) : "未识别客户端"
+  const { t, intlLocale } = useI18n()
+  const agentName = row.agent ? agentLabel(row.agent) : t("未识别客户端")
   const model = row.upstream_model ?? (row.source ? modelPart(row.requested_model, row.source) : null)
   const targetName = connection?.baseName ?? row.source ?? "—"
   const tone: StatusTone = row.result === "ok" ? "success" : row.result === "rejected" ? "neutral" : "danger"
-  const resultText = row.result === "ok" ? "成功" : row.result === "rejected" ? "拒绝" : row.result === "cancelled" ? "已取消" : "失败"
+  const resultText = row.result === "ok" ? t("成功") : row.result === "rejected" ? t("拒绝") : row.result === "cancelled" ? t("已取消") : t("失败")
   const statusSub = [row.status_code != null ? `HTTP ${row.status_code}` : null, relativeTime(row.ts, nowMs)].filter(Boolean).join(" · ")
   return (
     <TactileButton
@@ -1026,13 +1054,13 @@ function OverviewLogLine({ row, nowMs, connection, onOpen }: {
         </span>
         <span className="flex min-w-0 flex-col gap-px">
           <span className="truncate text-[13px] font-semibold text-jn-text" title={agentName}>{agentName}</span>
-          <span className="truncate text-[11px] tabular-nums text-jn-text-3">{new Date(row.ts).toLocaleTimeString("zh-CN", { hour12: false })}</span>
+          <span className="truncate text-[11px] tabular-nums text-jn-text-3">{new Date(row.ts).toLocaleTimeString(intlLocale, { hour12: false })}</span>
         </span>
       </span>
 
       <span className="min-w-0 flex-col gap-px @max-[680px]:hidden">
         <span className="block truncate font-mono text-[11.5px] font-medium text-jn-text" title={row.requested_model}>{row.requested_model}</span>
-        <span className="block truncate text-[11px] text-jn-text-3">{row.decision ?? (row.resolved_from === "bare" ? "裸名解析" : "直连路由")}</span>
+        <span className="block truncate text-[11px] text-jn-text-3">{row.decision ? translateDynamic(row.decision) : (row.resolved_from === "bare" ? t("裸名解析") : t("直连路由"))}</span>
       </span>
 
       <span className="min-w-0 flex-col gap-px">
@@ -1056,25 +1084,26 @@ function OverviewLogLine({ row, nowMs, connection, onOpen }: {
 
 /** 模型组合（R1-01 第 4 行右 300px）：名称、策略 + 当前首成员（或已暂停灰态）、成员数。 */
 function GroupsCard({ groups, onOpen }: { groups: RoutingGroupDto[]; onOpen: (slug?: string) => void }) {
+  const { t } = useI18n()
   const now = Date.now()
   return (
     <section className="flex flex-col gap-2.5 rounded-jn-card border border-jn-line bg-jn-surface px-4 pt-[18px] pb-4 shadow-jn-surface">
       <div className="flex items-center gap-1.5">
         <Icon name="layers" size="sm" className="text-jn-text-2" />
-        <span className="text-[14px] font-semibold text-jn-text">模型组合</span>
+        <span className="text-[14px] font-semibold text-jn-text">{t("模型组合")}</span>
         <span className="flex h-5 items-center rounded-full bg-jn-well px-2 text-[11px] font-bold text-jn-text-2">{groups.length}</span>
         <span className="min-w-0 flex-1" />
-        <IconButton icon="next" label="打开模型池查看组合" kind="ghost" size="sm" onClick={() => onOpen()} />
+        <IconButton icon="next" label={t("打开模型池查看组合")} kind="ghost" size="sm" onClick={() => onOpen()} />
       </div>
-      {groups.length === 0 && <p className="py-2 text-[12px] text-jn-text-3">还没有模型组合。</p>}
+      {groups.length === 0 && <p className="py-2 text-[12px] text-jn-text-3">{t("还没有模型组合。")}</p>}
       {groups.map((group) => {
         const activeMember = group.members.find((m) => !isMemberPaused(m, now))
         const allPaused = group.members.length > 0 && !activeMember
         const activeHint = allPaused
-          ? "已暂停"
+          ? t("已暂停")
           : activeMember
-            ? `正在用 ${activeMember.slug}`
-            : "暂无成员"
+            ? t("正在用 {slug}", { slug: activeMember.slug })
+            : t("暂无成员")
         return (
           <TactileButton
             key={group.slug}
@@ -1097,7 +1126,7 @@ function GroupsCard({ groups, onOpen }: { groups: RoutingGroupDto[]; onOpen: (sl
                 {strategyText(group.strategy)} · {activeHint}
               </span>
             </span>
-            <span className="shrink-0 text-[11px] font-medium text-jn-text-3">{group.members.length} 个</span>
+            <span className="shrink-0 text-[11px] font-medium text-jn-text-3">{t("{count} 个", { count: group.members.length }, "groups")}</span>
           </TactileButton>
         )
       })}
@@ -1107,8 +1136,9 @@ function GroupsCard({ groups, onOpen }: { groups: RoutingGroupDto[]; onOpen: (sl
 
 /** 活跃会话一行（R1-01 奇数行浅底圆角 14px，图标白底反差，带平滑上下文进度条）。 */
 function SessionLine({ row, nowMs, contextsFailed, onOpen }: { row: ActiveSessionRow; nowMs: number; contextsFailed: boolean; onOpen: () => void }) {
+  const { t } = useI18n()
   const status = statusCell(row.running, row.threadStatus)
-  const context = contextsFailed && row.snapshotId === null ? { text: "读取失败", ratio: null, tone: "danger" as const, title: "上下文快照读取失败，稍后自动重试" } : row.context
+  const context = contextsFailed && row.snapshotId === null ? { text: t("读取失败"), ratio: null, tone: "danger" as const, title: t("上下文快照读取失败，稍后自动重试") } : row.context
   const agentName = row.agent ? agentLabel(row.agent) : null
   const tone: StatusTone = row.running || row.threadStatus === "running"
     ? "active"

@@ -3,6 +3,7 @@ import { EVENTS } from "@/lib/events"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { api, isTauri, listenEvent, openUrl, type MainIntentDto } from "@/lib/api"
 import { cn } from "@/lib/utils"
+import { i18nKey, useI18n } from "@/i18n"
 import { PRIMARY_PAGES, SETTINGS_PAGE, pageForIntent, pageLabel, readSidebarCollapsed, resolveOpenPage, writeSidebarCollapsed, type MainPage } from "@/lib/mainNavigation"
 import { settingsApi } from "@/lib/settingsApi"
 import { applyAppearance, normalizeDensity } from "@/lib/appearance"
@@ -30,16 +31,16 @@ import type { UsageRequest } from "./UsageView"
 import type { GatewayTarget } from "./GatewayView"
 import type { PlatformId } from "@/types"
 
-const IslandView = createLazyPage(() => import("./IslandView").then((m) => ({ default: m.IslandView })), "灵动岛", "island")
-const ProvidersView = createLazyPage(() => import("./ProvidersView").then((m) => ({ default: m.ProvidersView })), "供应商", "providers", true)
-const CheckinView = createLazyPage(() => import("./CheckinView").then((m) => ({ default: m.CheckinView })), "一键签到", "cards")
-const SessionsView = createLazyPage(() => import("./SessionsView").then((m) => ({ default: m.SessionsView })), "会话线程", "sessions")
-const AutomationView = createLazyPage(() => import("./AutomationView").then((m) => ({ default: m.AutomationView })), "自动化", "tasks")
-const ExtensionsView = createLazyPage(() => import("./ExtensionsView").then((m) => ({ default: m.ExtensionsView })), "扩展与工具", "table")
-const UsageView = createLazyPage(() => import("./UsageView").then((m) => ({ default: m.UsageView })), "用量统计", "stats")
-const GatewayView = createLazyPage(() => import("./GatewayView").then((m) => ({ default: m.GatewayView })), "模型路由", "settings", true)
-const AgentsView = createLazyPage(() => import("./AgentsView").then((m) => ({ default: m.AgentsView })), "Agent", "settings", true)
-const SettingsPage = createLazyPage(() => import("./SettingsPage").then((m) => ({ default: m.SettingsPage })), "设置", "settings")
+const IslandView = createLazyPage(() => import("./IslandView").then((m) => ({ default: m.IslandView })), i18nKey("灵动岛"), "island")
+const ProvidersView = createLazyPage(() => import("./ProvidersView").then((m) => ({ default: m.ProvidersView })), i18nKey("供应商"), "providers", true)
+const CheckinView = createLazyPage(() => import("./CheckinView").then((m) => ({ default: m.CheckinView })), i18nKey("一键签到"), "cards")
+const SessionsView = createLazyPage(() => import("./SessionsView").then((m) => ({ default: m.SessionsView })), i18nKey("会话线程"), "sessions")
+const AutomationView = createLazyPage(() => import("./AutomationView").then((m) => ({ default: m.AutomationView })), i18nKey("自动化"), "tasks")
+const ExtensionsView = createLazyPage(() => import("./ExtensionsView").then((m) => ({ default: m.ExtensionsView })), i18nKey("扩展与工具"), "table")
+const UsageView = createLazyPage(() => import("./UsageView").then((m) => ({ default: m.UsageView })), i18nKey("用量统计"), "stats")
+const GatewayView = createLazyPage(() => import("./GatewayView").then((m) => ({ default: m.GatewayView })), i18nKey("模型路由"), "settings", true)
+const AgentsView = createLazyPage(() => import("./AgentsView").then((m) => ({ default: m.AgentsView })), i18nKey("Agent"), "settings", true)
+const SettingsPage = createLazyPage(() => import("./SettingsPage").then((m) => ({ default: m.SettingsPage })), i18nKey("设置"), "settings")
 
 /**
  * 主面板窗口（Jolu.pen 模块 A 画板 01–04）：30px 系统标题栏 + 左侧导航 + 内容区。
@@ -53,6 +54,7 @@ export function MainPanelWindow({
   initialPage?: MainPage
   embedded?: boolean
 }) {
+  const { t } = useI18n()
   const [page, setPage] = useState<MainPage>(initialPage)
   // 首次进入才加载；之后保持挂载，使批量签到在切页时仍可继续并保留结果。
   const checkinVisited = useRef(initialPage === "checkin")
@@ -288,12 +290,12 @@ export function MainPanelWindow({
             collapsed={collapsed}
             logo={<span className={collapsed ? "text-jn-text" : "flex items-center gap-2.5 text-jn-text"}>{collapsed ? <AppIcon size={30} /> : <><AppIcon size={30} /><Wordmark /></>}</span>}
             toggle={
-              <Tooltip content={collapsed ? "展开侧栏" : "收起侧栏"} side="right">
+              <Tooltip content={collapsed ? t("展开侧栏") : t("收起侧栏")} side="right">
                 <TactileButton
                   variant="icon"
                   type="button"
                   onClick={toggleSidebar}
-                  aria-label={collapsed ? "展开侧栏" : "收起侧栏"}
+                  aria-label={collapsed ? t("展开侧栏") : t("收起侧栏")}
                   aria-expanded={!collapsed}
                   className="jn-interactive flex size-8 shrink-0 items-center justify-center rounded-[10px] text-jn-text-3 hover:bg-jn-surface/70 hover:text-jn-text"
                 >
@@ -305,7 +307,7 @@ export function MainPanelWindow({
               <>
                 <SidebarIslandCard collapsed={collapsed} onOpenIsland={() => navigate("island")} />
                 <NavItem
-                  label={SETTINGS_PAGE.label}
+                  label={t(SETTINGS_PAGE.label)}
                   icon={NAV_ICONS.settings}
                   active={page === SETTINGS_PAGE.id}
                   collapsed={collapsed}
@@ -317,7 +319,7 @@ export function MainPanelWindow({
             {PRIMARY_PAGES.map((entry) => (
               <NavItem
                 key={entry.id}
-                label={entry.label}
+                label={t(entry.label)}
                 icon={NAV_ICONS[entry.id]}
                 active={page === entry.id}
                 collapsed={collapsed}
@@ -435,10 +437,10 @@ export function MainPanelWindow({
           </span>
         }
         width="sm"
-        actions={<Button kind="ghost" size="sm" onClick={() => setAbout(null)}>关闭</Button>}
+        actions={<Button kind="ghost" size="sm" onClick={() => setAbout(null)}>{t("关闭")}</Button>}
       >
         <p className="text-xs leading-relaxed text-jn-text-2">
-          在本机运行的 AI 编程工具管理器。统计来自本地会话记录与服务商接口，凭证只保存在本机。
+          {t("在本机运行的 AI 编程工具管理器。统计来自本地会话记录与服务商接口，凭证只保存在本机。")}
         </p>
         <TactileButton
           variant="row"

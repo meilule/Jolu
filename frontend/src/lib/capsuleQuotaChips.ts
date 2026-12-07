@@ -1,3 +1,5 @@
+import { t } from "../i18n/core.ts"
+
 /**
  * 胶囊灵动岛收缩态的额度芯片（Jolu.pen 模块 A3，收缩态 `.cap-main`）。
  *
@@ -105,7 +107,7 @@ export function usedOfTotal(amountText: string | null | undefined): string | nul
 }
 
 /** 只有剩余量能取到时压成 `余3.0M`（不定量表述，替代「剩余 3000000 token」整句）。 */
-function remainingOnly(remainingText: string | null | undefined): string | null {
+function remainingOnly(remainingText: string | null | undefined): { value: string; amount: string } | null {
   if (!remainingText) return null
   const match = remainingText.match(/(\d[\d,]*(?:\.\d+)?)\s*([KkMmBb])?/)
   if (!match) return null
@@ -113,7 +115,8 @@ function remainingOnly(remainingText: string | null | undefined): string | null 
   const value = Number(raw)
   if (!Number.isFinite(value)) return null
   const unit = match[2]?.toUpperCase()
-  return `余${unit ? `${match[1]}${unit}` : compactQuotaNumber(value)}`
+  const amount = unit ? `${match[1]}${unit}` : compactQuotaNumber(value)
+  return { value: t("余{amount}", { amount }), amount }
 }
 
 /**
@@ -162,13 +165,13 @@ function chipValue(window: CapsuleChipWindow): { value: string; detail: string }
   const percent = window.usedPercent
   if (percent != null && Number.isFinite(percent)) {
     const shown = Math.round(Math.min(100, Math.max(0, percent)))
-    return { value: `${shown}%`, detail: `已用 ${shown}%` }
+    return { value: `${shown}%`, detail: t("已用 {percent}%", { percent: shown }) }
   }
   const pair = usedOfTotal(window.amountText)
-  if (pair) return { value: pair, detail: `已用 ${pair}` }
+  if (pair) return { value: pair, detail: t("已用 {pair}", { pair }) }
   const absolute = remainingOnly(window.remainingText)
-  if (absolute) return { value: absolute, detail: `来源只给剩余量：${absolute.slice(1)}` }
-  return { value: "-", detail: "来源未提供可用数量" }
+  if (absolute) return { value: absolute.value, detail: t("来源只给剩余量：{amount}", { amount: absolute.amount }) }
+  return { value: "-", detail: t("来源未提供可用数量") }
 }
 
 /**
@@ -199,7 +202,7 @@ export function capsuleQuotaChips(
       window.name.trim() || name,
       detail,
       window.remainingText?.trim() || null,
-      window.reset ? `${window.reset} 后重置` : null,
+      window.reset ? t("{time} 后重置", { time: window.reset }) : null,
     ]
       .filter(Boolean)
       .join(" · ")

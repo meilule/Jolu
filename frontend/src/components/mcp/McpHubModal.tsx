@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react"
+import { i18nKey, useI18n } from "@/i18n"
 import { cn } from "@/lib/utils"
 import { mcpApi, type McpHubAgentStatusDto, type McpHubStateDto } from "@/lib/mcpApi"
 import { mcpAgentDotClass, mcpDiscoveryHint } from "@/lib/mcpManager"
@@ -8,29 +9,30 @@ import { Button, Dialog, StatusPill } from "@/ui"
 
 function agentStateMeta(item: McpHubAgentStatusDto, checked: boolean, hubEnabled: boolean): {
   label: string
+  ctx?: string
   toneClass: string
 } {
   if (!hubEnabled) {
     return checked
-      ? { label: "开启后接入", toneClass: "text-jn-primary-ink" }
-      : { label: "保持直连", toneClass: "text-jn-text-3" }
+      ? { label: i18nKey("开启后接入"), toneClass: "text-jn-primary-ink" }
+      : { label: i18nKey("保持直连"), toneClass: "text-jn-text-3" }
   }
-  if (!checked) return { label: "保持直连", toneClass: "text-jn-text-3" }
+  if (!checked) return { label: i18nKey("保持直连"), toneClass: "text-jn-text-3" }
   switch (item.state) {
     case "connected":
-      return { label: "已接入汇聚", toneClass: "text-jn-primary-ink" }
+      return { label: i18nKey("已接入汇聚"), toneClass: "text-jn-primary-ink" }
     case "needs_approval":
-      return { label: "需工具内批准", toneClass: "text-jn-warning" }
+      return { label: i18nKey("需工具内批准"), toneClass: "text-jn-warning" }
     case "gateway_offline":
-      return { label: "网关未运行", toneClass: "text-jn-warning" }
+      return { label: i18nKey("网关未运行"), toneClass: "text-jn-warning" }
     case "foreign_conflict":
-      return { label: "同名冲突 · 直连", toneClass: "text-jn-warning" }
+      return { label: i18nKey("同名冲突 · 直连"), toneClass: "text-jn-warning" }
     case "pending":
-      return { label: "待写入入口", toneClass: "text-jn-info" }
+      return { label: i18nKey("待写入入口"), toneClass: "text-jn-info" }
     case "error":
-      return { label: "配置异常", toneClass: "text-jn-danger" }
+      return { label: i18nKey("配置异常", "mcp.hub"), ctx: "mcp.hub", toneClass: "text-jn-danger" }
     default:
-      return { label: "已接入汇聚", toneClass: "text-jn-primary-ink" }
+      return { label: i18nKey("已接入汇聚"), toneClass: "text-jn-primary-ink" }
   }
 }
 
@@ -53,6 +55,7 @@ export function McpHubModal({
   onClose: () => void
   onChanged: () => void
 }) {
+  const { t } = useI18n()
   const toast = useToast()
   const [selectedAgents, setSelectedAgents] = useState<Set<string>>(new Set())
   const [dirty, setDirty] = useState(false)
@@ -84,16 +87,16 @@ export function McpHubModal({
       const list = [...selectedAgents]
       const res = await mcpApi.hubSet(enableHub, list)
       toast.success(
-        enableHub ? "网关汇聚配置已应用" : "已关闭汇聚并切回直连",
+        enableHub ? t("网关汇聚配置已应用") : t("已关闭汇聚并切回直连"),
         enableHub
-          ? `已接入 ${res.hub.connected_agents} 个 Agent（改写前已自动备份）`
-          : "已移除汇聚入口并恢复各 MCP 直连配置（改写前已自动备份）",
+          ? t("已接入 {count} 个 Agent（改写前已自动备份）", { count: res.hub.connected_agents })
+          : t("已移除汇聚入口并恢复各 MCP 直连配置（改写前已自动备份）"),
       )
       setDirty(false)
       onChanged()
       if (!enableHub) onClose()
     } catch (err) {
-      toast.danger("应用汇聚配置失败", err instanceof Error ? err.message : String(err))
+      toast.danger(t("应用汇聚配置失败"), err instanceof Error ? err.message : String(err))
     } finally {
       setBusy(false)
     }
@@ -103,10 +106,10 @@ export function McpHubModal({
     setStartingGw(true)
     try {
       await mcpApi.startGateway()
-      toast.success("已启动模型路由网关", `汇聚入口 http://127.0.0.1:${hub.gateway_port}/mcp/jolu/hub/<agent> 已就绪`)
+      toast.success(t("已启动模型路由网关"), t("汇聚入口 http://127.0.0.1:{port}/mcp/jolu/hub/<agent> 已就绪", { port: hub.gateway_port }))
       onChanged()
     } catch (err) {
-      toast.danger("启动网关失败", err instanceof Error ? err.message : String(err))
+      toast.danger(t("启动网关失败"), err instanceof Error ? err.message : String(err))
     } finally {
       setStartingGw(false)
     }
@@ -116,10 +119,10 @@ export function McpHubModal({
     setBusyServer(`restart:${name}`)
     try {
       await mcpApi.restartProcess(name)
-      toast.success(`已重启 ${name}`, "下次调用时将按最新配置拉起共享进程")
+      toast.success(t("已重启 {name}", { name }), t("下次调用时将按最新配置拉起共享进程"))
       onChanged()
     } catch (err) {
-      toast.danger("重启失败", err instanceof Error ? err.message : String(err))
+      toast.danger(t("重启失败"), err instanceof Error ? err.message : String(err))
     } finally {
       setBusyServer(null)
     }
@@ -129,10 +132,10 @@ export function McpHubModal({
     setBusyServer(`probe:${name}`)
     try {
       const res = await mcpApi.probeTools(name)
-      toast.success(`已检测到 ${res.tools.length} 个子工具`, `${name} 工具清单已刷新`)
+      toast.success(t("已检测到 {count} 个子工具", { count: res.tools.length }), t("{name} 工具清单已刷新", { name }))
       onChanged()
     } catch (err) {
-      toast.danger("拉取工具失败", err instanceof Error ? err.message : String(err))
+      toast.danger(t("拉取工具失败"), err instanceof Error ? err.message : String(err))
     } finally {
       setBusyServer(null)
     }
@@ -148,35 +151,35 @@ export function McpHubModal({
       width="lg"
       title={
         <span className="flex items-center gap-2">
-          <span>网关汇聚接入与进程状态</span>
+          <span>{t("网关汇聚接入与进程状态")}</span>
           <StatusPill tone={!hub.enabled ? "muted" : offlineDegraded ? "warning" : "success"}>
-            {!hub.enabled ? "未开启" : offlineDegraded ? "网关未运行" : `运行中 · ${hub.running_processes} 个共享进程`}
+            {!hub.enabled ? t("未开启") : offlineDegraded ? t("网关未运行") : t("运行中 · {count} 个共享进程", { count: hub.running_processes })}
           </StatusPill>
         </span>
       }
       description={
         <span className="font-mono text-[11px]">
-          {hub.hub_url_template} · 局域网远端仅允许调用远程 HTTP MCP
+          {hub.hub_url_template} · {t("局域网远端仅允许调用远程 HTTP MCP")}
         </span>
       }
       actions={
         <div className="flex w-full flex-wrap items-center justify-between gap-3">
           <span className="flex items-center gap-1.5 text-[11px] text-jn-text-3">
             <Icon name="shield" size="xs" className="shrink-0" />
-            <span>关闭汇聚将自动恢复各 MCP 的直连配置，改写前自动备份</span>
+            <span>{t("关闭汇聚将自动恢复各 MCP 的直连配置，改写前自动备份")}</span>
           </span>
           <div className="flex items-center gap-2">
             {hub.enabled && (
               <Button kind="ghost" size="md" disabled={busy} onClick={() => void handleApply(false)}>
-                关闭并切回直连
+                {t("关闭并切回直连")}
               </Button>
             )}
             {dirty || !hub.enabled ? (
               <Button kind="primary" size="md" icon="check" loading={busy} onClick={() => void handleApply(true)}>
-                {hub.enabled ? "保存接入变更" : "开启网关汇聚"}
+                {hub.enabled ? t("保存接入变更") : t("开启网关汇聚")}
               </Button>
             ) : (
-              <Button kind="primary" size="md" onClick={onClose}>完成</Button>
+              <Button kind="primary" size="md" onClick={onClose}>{t("完成")}</Button>
             )}
           </div>
         </div>
@@ -187,10 +190,10 @@ export function McpHubModal({
           <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-[14px] bg-jn-warning-soft px-3.5 py-2.5">
             <span className="flex min-w-0 items-center gap-2 text-xs font-semibold text-jn-warning">
               <Icon name="warning" size="sm" className="shrink-0" />
-              <span>模型路由网关当前未运行，已接入汇聚的工具暂不可调用（保持直连项不受影响）</span>
+              <span>{t("模型路由网关当前未运行，已接入汇聚的工具暂不可调用（保持直连项不受影响）")}</span>
             </span>
             <Button kind="primary" size="sm" icon="play" loading={startingGw} onClick={() => void handleStartGateway()}>
-              启动网关
+              {t("启动网关")}
             </Button>
           </div>
         )}
@@ -199,15 +202,16 @@ export function McpHubModal({
         <section className="flex flex-col gap-2.5 rounded-[18px] bg-jn-well p-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-[12.5px] font-semibold text-jn-text">
-              Agent 汇聚接入（{selectedAgents.size} / {hub.agents.length}）
+              {t("Agent 汇聚接入（{selected} / {total}）", { selected: selectedAgents.size, total: hub.agents.length })}
             </span>
             <span className="text-[11px] text-jn-text-3">
-              均支持本地回环汇聚；取消勾选或存在同名 jolu-hub 时自动留在直连
+              {t("均支持本地回环汇聚；取消勾选或存在同名 jolu-hub 时自动留在直连")}
             </span>
           </div>
           <p className="text-[11px] leading-4 text-jn-text-3">
-            工具超过 {hub.on_demand_threshold} 个时，不会自己搜索工具的 Agent 只拿到 find_tools / call_tool 两个入口，按需查找后再调用
-            {nativeLabels.length > 0 ? `；${nativeLabels.join("、")} 自带工具搜索，照常拿完整列表` : ""}。
+            {nativeLabels.length > 0
+              ? t("工具超过 {threshold} 个时，不会自己搜索工具的 Agent 只拿到 find_tools / call_tool 两个入口，按需查找后再调用；{agents} 自带工具搜索，照常拿完整列表。", { threshold: hub.on_demand_threshold, agents: nativeLabels.join(t("、")) })
+              : t("工具超过 {threshold} 个时，不会自己搜索工具的 Agent 只拿到 find_tools / call_tool 两个入口，按需查找后再调用。", { threshold: hub.on_demand_threshold })}
           </p>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             {hub.agents.map((item) => {
@@ -239,7 +243,7 @@ export function McpHubModal({
                     </span>
                   </span>
                   <span className={cn("shrink-0 text-[11px] font-medium", meta.toneClass)}>
-                    {meta.label}
+                    {t(meta.label, undefined, meta.ctx)}
                   </span>
                 </button>
               )
@@ -250,12 +254,12 @@ export function McpHubModal({
         {/* 后台共享进程与探测状态 */}
         <section className="flex flex-col gap-2 rounded-[18px] bg-jn-well p-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-[12.5px] font-semibold text-jn-text">后台共享进程与工具探测</span>
-            <span className="text-[11px] text-jn-text-3">列工具 40s / 调用 50s 超时 · 闲置 10 分钟自动回收</span>
+            <span className="text-[12.5px] font-semibold text-jn-text">{t("后台共享进程与工具探测")}</span>
+            <span className="text-[11px] text-jn-text-3">{t("列工具 40s / 调用 50s 超时 · 闲置 10 分钟自动回收")}</span>
           </div>
           {hub.processes.length === 0 ? (
             <div className="rounded-[12px] bg-jn-surface px-3.5 py-3 text-xs text-jn-text-3">
-              当前没有设为「跟随网关汇聚」的已启用 MCP 条目。
+              {t("当前没有设为「跟随网关汇聚」的已启用 MCP 条目。")}
             </div>
           ) : (
             <div className="flex max-h-[210px] flex-col gap-2 overflow-y-auto pr-0.5">
@@ -265,7 +269,7 @@ export function McpHubModal({
                     <div className="flex items-center gap-2">
                       <span className="truncate font-mono text-xs font-semibold text-jn-text">{proc.server}</span>
                       <span className="text-[11px] text-jn-text-3">
-                        {proc.tool_count > 0 ? `${proc.tool_count} 个工具` : "尚未检测工具"}
+                        {proc.tool_count > 0 ? t("{count} 个工具", { count: proc.tool_count }) : t("尚未检测工具")}
                       </span>
                     </div>
                     {proc.last_error ? (
@@ -275,8 +279,12 @@ export function McpHubModal({
                     ) : (
                       <span className="truncate text-[11px] text-jn-text-3">
                         {proc.running
-                          ? `${proc.transport === "stdio" ? `共享进程运行中${proc.pid ? `（PID ${proc.pid}）` : ""}` : "远程 HTTP 就绪"} · 今日转发 ${proc.calls_today} 次（不记敏感入参）`
-                          : "待机中 · 首次被 Agent 调用时自动拉起"}
+                          ? proc.transport === "stdio"
+                            ? proc.pid
+                              ? t("共享进程运行中（PID {pid}） · 今日转发 {calls} 次（不记敏感入参）", { pid: proc.pid, calls: proc.calls_today })
+                              : t("共享进程运行中 · 今日转发 {calls} 次（不记敏感入参）", { calls: proc.calls_today })
+                            : t("远程 HTTP 就绪 · 今日转发 {calls} 次（不记敏感入参）", { calls: proc.calls_today })
+                          : t("待机中 · 首次被 Agent 调用时自动拉起")}
                       </span>
                     )}
                   </div>
@@ -290,7 +298,7 @@ export function McpHubModal({
                         disabled={busyServer !== null}
                         onClick={() => void handleRetryProbe(proc.server)}
                       >
-                        重试
+                        {t("重试")}
                       </Button>
                     ) : (
                       <Button
@@ -301,7 +309,7 @@ export function McpHubModal({
                         disabled={busyServer !== null}
                         onClick={() => void handleRestart(proc.server)}
                       >
-                        重启
+                        {t("重启")}
                       </Button>
                     )}
                   </div>

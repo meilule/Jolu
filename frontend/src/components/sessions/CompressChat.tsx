@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react"
+import { useI18n } from "@/i18n"
 import { type ChatItem, type Draft, formatTokens } from "@/lib/sessionHandoff"
 import { MarkdownPreview } from "@/components/skills/skillParts"
 import { HandoffNotice, handoffInput } from "./handoffParts"
@@ -35,6 +36,7 @@ export function CompressChat({
   estimate: number | null
   onInstruction: (text: string) => void
 }) {
+  const { t, intlLocale, isEn } = useI18n()
   const [text, setText] = useState("")
   const [expandedRounds, setExpandedRounds] = useState<Set<number>>(new Set())
   const scroll = useRef<HTMLDivElement>(null)
@@ -76,12 +78,12 @@ export function CompressChat({
             return (
               <div key={i} className={cn("flex flex-col gap-2.5 rounded-[16px] border p-3.5", selected ? "border-jn-primary bg-jn-primary-wash/40" : "border-jn-line bg-jn-well")}>
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-[13px] font-semibold text-jn-text">交接草稿 v{r}</span>
-                  {isLatest && <StatusPill tone="success">最新</StatusPill>}
-                  <span className="text-xs text-jn-text-3">约 {item.text.length.toLocaleString("zh-CN")} 字</span>
+                  <span className="text-[13px] font-semibold text-jn-text">{t("交接草稿 v{round}", { round: r })}</span>
+                  {isLatest && <StatusPill tone="success">{t("最新")}</StatusPill>}
+                  <span className="text-xs text-jn-text-3">{t("约 {count} 字", { count: item.text.length.toLocaleString(intlLocale) })}</span>
                   <span className="flex-1" />
                   <Button kind="ghost" size="sm" icon={expanded ? "collapse" : "expand"} onClick={() => toggleExpand(r)}>
-                    {expanded ? "收起全文" : "展开全文"}
+                    {expanded ? t("收起全文") : t("展开全文")}
                   </Button>
                   <Button
                     kind={selected ? "primary" : "soft"}
@@ -90,7 +92,7 @@ export function CompressChat({
                     disabled={busy}
                     onClick={() => onRound(r)}
                   >
-                    {selected ? `已选 v${r}` : `使用 v${r}`}
+                    {selected ? t("已选 v{round}", { round: r }) : t("使用 v{round}", { round: r })}
                   </Button>
                 </div>
                 {!expanded && (
@@ -104,7 +106,7 @@ export function CompressChat({
                   </div>
                 </Collapse>
                 {!!item.warnings?.length && (
-                  <HandoffNotice danger>以下路径未在会话中出现：{item.warnings.join("、")}</HandoffNotice>
+                  <HandoffNotice danger>{t("以下路径未在会话中出现：{paths}", { paths: item.warnings.join(isEn ? ", " : "、") })}</HandoffNotice>
                 )}
               </div>
             )
@@ -112,15 +114,15 @@ export function CompressChat({
 
           return (
             <div key={i} className={cn("flex gap-3 text-xs", item.kind === "user" && "rounded-[14px] bg-jn-well p-3")}>
-              <span className="w-8 shrink-0 font-semibold text-jn-text-3">{item.kind === "user" ? "你" : "Jolu"}</span>
+              <span className="w-8 shrink-0 font-semibold text-jn-text-3">{item.kind === "user" ? t("你") : "Jolu"}</span>
               <div className="min-w-0 flex-1">
                 <p className={item.kind === "error" ? "text-jn-danger" : "whitespace-pre-wrap leading-6 text-jn-text"}>
-                  {item.text}{item.total ? `（${item.done}/${item.total}）` : ""}
+                  {item.text}{item.total ? t("（{done}/{total}）", { done: item.done ?? 0, total: item.total }) : ""}
                 </p>
                 {item.kind === "error" && !busy && (
                   <div className="mt-2 flex gap-2">
-                    {item.retryable && <Button kind="soft" size="sm" icon="retry" onClick={onRetry}>重试</Button>}
-                    <Button kind="ghost" size="sm" onClick={onChangeConnection}>更换连接</Button>
+                    {item.retryable && <Button kind="soft" size="sm" icon="retry" onClick={onRetry}>{t("重试")}</Button>}
+                    <Button kind="ghost" size="sm" onClick={onChangeConnection}>{t("更换连接")}</Button>
                   </div>
                 )}
               </div>
@@ -130,7 +132,7 @@ export function CompressChat({
         {busy && (
           <div className="flex items-center gap-2 text-xs text-jn-text-3">
             <Icon name="loading" size="sm" className="animate-spin text-jn-primary" />
-            正在整理交接草稿…
+            {t("正在整理交接草稿…")}
           </div>
         )}
       </div>
@@ -146,28 +148,32 @@ export function CompressChat({
         }}
       >
         <textarea
-          aria-label="修改意见"
+          aria-label={t("修改意见")}
           className={cn(handoffInput, "min-h-[56px] resize-none")}
           rows={2}
           disabled={busy || limited || !last}
-          placeholder={busy ? "生成中，完成后可继续提意见" : limited ? "已达到修改上限" : "对草稿提修改意见…"}
+          placeholder={busy ? t("生成中，完成后可继续提意见") : limited ? t("已达到修改上限") : t("对草稿提修改意见…")}
           value={text}
           onChange={(e) => { setText(e.target.value); onInstruction(e.target.value) }}
         />
         <Button kind="primary" size="md" icon="arrowRight" disabled={busy || limited || !last || !text.trim()} type="submit">
-          发送
+          {t("发送")}
         </Button>
       </form>
 
       <p className="tnum text-xs text-jn-text-3">
-        本轮预计发送约 {estimate === null ? "—" : formatTokens(estimate)} token · 已用 输入 {last?.input_tokens == null ? "—" : formatTokens(last.input_tokens)} / 输出 {last?.output_tokens == null ? "—" : formatTokens(last.output_tokens)} token
+        {t("本轮预计发送约 {estimate} token · 已用 输入 {input} / 输出 {output} token", {
+          estimate: estimate === null ? "—" : formatTokens(estimate),
+          input: last?.input_tokens == null ? "—" : formatTokens(last.input_tokens),
+          output: last?.output_tokens == null ? "—" : formatTokens(last.output_tokens),
+        })}
       </p>
 
       <div className="flex flex-wrap items-center gap-2">
-        <p className="min-w-0 flex-1 text-[11px] text-jn-text-3">取消保留旧摘要与原会话；已发出的模型请求可能产生用量。</p>
-        <Button kind="ghost" size="md" onClick={onCancel}>取消压缩</Button>
+        <p className="min-w-0 flex-1 text-[11px] text-jn-text-3">{t("取消保留旧摘要与原会话；已发出的模型请求可能产生用量。")}</p>
+        <Button kind="ghost" size="md" onClick={onCancel}>{t("取消压缩")}</Button>
         <Button kind="primary" size="md" icon="fileText" loading={busy} disabled={busy || !round} onClick={onFinish}>
-          用 v{round || 1} 生成 MD
+          {t("用 v{round} 生成 MD", { round: round || 1 })}
         </Button>
       </div>
     </>

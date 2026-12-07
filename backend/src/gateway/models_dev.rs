@@ -82,8 +82,16 @@ static BUILTIN: std::sync::LazyLock<Arc<CachedCatalog>> = std::sync::LazyLock::n
     }
     Arc::new(
         serde_json::from_str::<Snapshot>(include_str!("models_dev_builtin.json"))
-            .map(|snapshot| CachedCatalog { fetched_ms: 0, models: snapshot.models })
-            .unwrap_or_default(),
+            .map(|snapshot| CachedCatalog {
+                fetched_ms: 0,
+                costs_from_builtin: true,
+                models: snapshot.models,
+            })
+            .unwrap_or_else(|_| CachedCatalog {
+                fetched_ms: 0,
+                costs_from_builtin: true,
+                models: Default::default(),
+            }),
     )
 });
 
@@ -131,6 +139,7 @@ fn fill_missing_builtin_costs(catalog: &mut CachedCatalog) {
     if has_any_cost(catalog) {
         return;
     }
+    catalog.costs_from_builtin = true;
     for (id, meta) in &mut catalog.models {
         if meta.cost.is_none() {
             if let Some(base) = BUILTIN.models.get(id) {
@@ -153,6 +162,9 @@ fn is_zero(v: &i64) -> bool {
 pub struct CachedCatalog {
     /// 拉取时间（毫秒）
     pub fetched_ms: i64,
+    /// 价目是否由内置快照回填（而非远端实时拉取）；为 true 时不得覆盖内置规则表
+    #[serde(skip)]
+    pub costs_from_builtin: bool,
     /// models.dev 的模型 id（如 "claude-sonnet-5"）→ 元数据
     pub models: std::collections::BTreeMap<String, ModelMeta>,
 }
@@ -455,7 +467,7 @@ fn fetch() -> Result<CachedCatalog, String> {
     }
     let value: Value = response.json().map_err(|error| format!("models.dev 响应解析失败：{error}"))?;
     let models = parse_catalog(&value);
-    Ok(CachedCatalog { fetched_ms: now_ms(), models })
+    Ok(CachedCatalog { fetched_ms: now_ms(), costs_from_builtin: false, models })
 }
 
 #[cfg(test)]
@@ -545,6 +557,7 @@ mod tests {
         let path = dir.join("models-dev.json");
         let catalog = CachedCatalog {
             fetched_ms: now_ms(),
+            costs_from_builtin: false,
             models: std::collections::BTreeMap::from([("glm-5.3".into(), ModelMeta { context_window: 200_000, max_output: 0, label: String::new(), description: String::new(), ..Default::default() })]),
         };
         std::fs::write(&path, serde_json::to_string(&catalog).unwrap()).unwrap();

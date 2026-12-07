@@ -2,16 +2,27 @@ import { useEffect, useRef } from "react"
 import { EVENTS } from "@/lib/events"
 import { api, isTauri, listenEvent } from "@/lib/api"
 import { noticeToast, parseAppNotice, type NoticeTarget } from "@/lib/appNotices"
+import { useI18n } from "@/i18n"
 import { useToast } from "@/components/ui/Toast"
 
 /** 订阅完成后补读待呈现通知，启动期间先到达的提醒也不会漏掉。 */
 export function AppNotices({ onOpenAccount, onOpenTask, deferredTarget, onDeferredHandled }: { onOpenAccount: (id: string) => void; onOpenTask: (id: number) => void; deferredTarget?: NoticeTarget | null; onDeferredHandled?: () => void }) {
+  const { t } = useI18n()
   const toast = useToast()
   const actions = useRef({ onOpenAccount, onOpenTask })
   actions.current = { onOpenAccount, onOpenTask }
   const open = (target: NoticeTarget): boolean | void => {
     if (document.querySelector('[role="dialog"]:not([data-state="closed"]), [role="alertdialog"]:not([data-state="closed"])')) {
-      toast.show({ scope: `pending:${target.kind}:${target.id}`, tone: "warn", title: "请先关闭当前弹窗", persistent: true, detail: `保存或取消当前操作后，可继续查看${target.kind === "account" ? "账号" : "任务"}`, action: { label: "继续查看", onClick: () => open(target) } })
+      toast.show({
+        scope: `pending:${target.kind}:${target.id}`,
+        tone: "warn",
+        title: t("请先关闭当前弹窗"),
+        persistent: true,
+        detail: target.kind === "account"
+          ? t("保存或取消当前操作后，可继续查看账号")
+          : t("保存或取消当前操作后，可继续查看任务"),
+        action: { label: t("继续查看"), onClick: () => open(target) },
+      })
       return false
     }
     if (target.kind === "account") actions.current.onOpenAccount(target.id)

@@ -24,12 +24,13 @@
  */
 import type { ReactNode } from "react"
 import { cn } from "@/lib/utils"
+import { i18nKey, useI18n } from "@/i18n"
 
 const SOURCE_LABEL = {
-  official: "官方接口",
-  native: "本机记录",
-  routed: "网关记录",
-  mixed: "多来源",
+  official: i18nKey("官方接口"),
+  native: i18nKey("本机记录"),
+  routed: i18nKey("网关记录"),
+  mixed: i18nKey("多来源"),
 } as const
 
 export type DataSource = keyof typeof SOURCE_LABEL
@@ -46,8 +47,9 @@ export interface SourceNoteProps {
 }
 
 export function SourceNote({ source, collectedAt, coverage, detail, className }: SourceNoteProps) {
+  const { t } = useI18n()
   // 用 `·` 连接，缺失项自动跳过——比手拼字符串少一处「多一个点」的机会
-  const parts = [SOURCE_LABEL[source], collectedAt, coverage].filter(Boolean) as string[]
+  const parts = [t(SOURCE_LABEL[source]), collectedAt, coverage].filter(Boolean) as string[]
   return (
     <p className={cn("text-[10px] leading-relaxed text-jn-text-3", className)}>
       {parts.join(" · ")}

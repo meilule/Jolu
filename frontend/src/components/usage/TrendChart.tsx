@@ -8,6 +8,7 @@
  * - 点击柱子下钻到对应时间段的调用明细。
  */
 import { useState } from "react"
+import { i18nKey, useI18n } from "@/i18n"
 import { cn } from "@/lib/utils"
 import { axisTicks, labelEvery } from "@/lib/chartGeometry"
 import { convertFromUsd, type FxState } from "@/lib/costCurrency"
@@ -20,10 +21,10 @@ export type TrendMode = "tokens" | "requests" | "cost" | "cache_hit_rate"
 const DEFAULT_FX: FxState = { currency: "USD", rate: 1, asOf: "", fallback: false, fixed: false, loading: false }
 
 const TOKEN_SERIES: readonly { key: "fresh_input" | "output" | "cache_read" | "cache_write"; label: string; series: VizSeries }[] = [
-  { key: "fresh_input", label: "输入", series: 1 },
-  { key: "output", label: "输出", series: 2 },
-  { key: "cache_read", label: "缓存读取", series: 3 },
-  { key: "cache_write", label: "缓存写入", series: 4 },
+  { key: "fresh_input", label: i18nKey("输入"), series: 1 },
+  { key: "output", label: i18nKey("输出"), series: 2 },
+  { key: "cache_read", label: i18nKey("缓存读取"), series: 3 },
+  { key: "cache_write", label: i18nKey("缓存写入"), series: 4 },
 ]
 
 /** 轴刻度去掉多余小数：1 M、500 K、2.5 M、100% */
@@ -40,11 +41,18 @@ function axisLabel(value: number, mode: TrendMode, fx: FxState): string {
   return String(Math.round(value))
 }
 
-function tooltipTitle(point: StatsTrendBucketDto, bucket: "1h" | "2h" | "day" | "week"): string {
+function tooltipTitle(
+  point: StatsTrendBucketDto,
+  bucket: "1h" | "2h" | "day" | "week",
+  intlLocale: "zh-CN" | "en-US",
+  t: (text: string, params?: Record<string, string | number>) => string,
+): string {
   const d = new Date(point.start)
-  const day = `${d.getMonth() + 1} 月 ${d.getDate()} 日`
+  const day = intlLocale === "en-US"
+    ? d.toLocaleDateString(intlLocale, { month: "short", day: "numeric" })
+    : t("{month} 月 {day} 日", { month: d.getMonth() + 1, day: d.getDate() })
   if (bucket === "1h" || bucket === "2h") return `${day} · ${point.label}`
-  return bucket === "week" ? `${day}起一周` : day
+  return bucket === "week" ? t("{day}起一周", { day }) : day
 }
 
 function pointTotal(point: StatsTrendBucketDto, mode: TrendMode, fx: FxState): number {
@@ -57,13 +65,14 @@ function pointTotal(point: StatsTrendBucketDto, mode: TrendMode, fx: FxState): n
 }
 
 export function TrendLegend({ mode }: { mode: TrendMode }) {
+  const { t } = useI18n()
   const items =
     mode === "tokens"
-      ? TOKEN_SERIES.map((s) => ({ key: s.key, label: s.label, series: s.series }))
+      ? TOKEN_SERIES.map((s) => ({ key: s.key, label: t(s.label), series: s.series }))
       : [
           {
             key: mode,
-            label: mode === "requests" ? "请求次数" : mode === "cost" ? "估算费用" : "输入缓存命中率",
+            label: mode === "requests" ? t("请求次数") : mode === "cost" ? t("估算费用") : t("输入缓存命中率"),
             series: 1 as VizSeries,
           },
         ]
@@ -77,6 +86,7 @@ export function TrendChart({ points, bucket, mode, fx = DEFAULT_FX, onDrill }: {
   fx?: FxState
   onDrill: (point: StatsTrendBucketDto) => void
 }) {
+  const { t, intlLocale } = useI18n()
   const [hover, setHover] = useState(-1)
   const totals = points.map((p) => pointTotal(p, mode, fx))
   const maxVal = Math.max(0, ...totals)
@@ -88,22 +98,22 @@ export function TrendChart({ points, bucket, mode, fx = DEFAULT_FX, onDrill }: {
   const tooltipRows: ChartTooltipRow[] = hovered
     ? mode === "tokens"
       ? [
-          { label: "普通输入", value: formatTokens(hovered.fresh_input), series: 1 },
-          { label: "输出", value: formatTokens(hovered.output), series: 2 },
-          { label: "缓存读取", value: formatTokens(hovered.cache_read), series: 3 },
-          { label: "缓存写入", value: formatTokens(hovered.cache_write), series: 4 },
+          { label: t("普通输入"), value: formatTokens(hovered.fresh_input), series: 1 },
+          { label: t("输出"), value: formatTokens(hovered.output), series: 2 },
+          { label: t("缓存读取"), value: formatTokens(hovered.cache_read), series: 3 },
+          { label: t("缓存写入"), value: formatTokens(hovered.cache_write), series: 4 },
         ]
       : mode === "cache_hit_rate"
         ? [
-            { label: "缓存命中率", value: formatPercent(hovered.cache_hit_rate), series: 1 },
-            { label: "缓存读取", value: formatTokens(hovered.cache_read), series: 3 },
-            { label: "普通输入", value: formatTokens(hovered.fresh_input), series: 1 },
-            { label: "调用次数", value: `${hovered.requests} 次`, series: 2 },
+            { label: t("缓存命中率"), value: formatPercent(hovered.cache_hit_rate), series: 1 },
+            { label: t("缓存读取"), value: formatTokens(hovered.cache_read), series: 3 },
+            { label: t("普通输入"), value: formatTokens(hovered.fresh_input), series: 1 },
+            { label: t("调用次数"), value: t("{count} 次", { count: hovered.requests }), series: 2 },
           ]
         : [
             {
-              label: mode === "requests" ? "请求次数" : `估算费用 (${fx.currency})`,
-              value: mode === "requests" ? `${hovered.requests} 次` : formatMoney(convertFromUsd(hovered.cost, fx), fx.currency),
+              label: mode === "requests" ? t("请求次数") : t("估算费用 ({currency})", { currency: fx.currency }),
+              value: mode === "requests" ? t("{count} 次", { count: hovered.requests }) : formatMoney(convertFromUsd(hovered.cost, fx), fx.currency),
               series: 1,
             },
           ]
@@ -113,11 +123,11 @@ export function TrendChart({ points, bucket, mode, fx = DEFAULT_FX, onDrill }: {
   const tooltipFooter = hovered
     ? mode === "tokens"
       ? unknownCount > 0
-        ? `已知 Token · ${formatTokens(hovered.total)} · 含 ${unknownCount} 条未提供分项`
-        : `总 Token · ${formatTokens(hovered.total)}`
+        ? t("已知 Token · {total} · 含 {count} 条未提供分项", { total: formatTokens(hovered.total), count: unknownCount })
+        : t("总 Token · {total}", { total: formatTokens(hovered.total) })
       : unknownCount > 0
-        ? `点击柱子查看明细 · 含 ${unknownCount} 条未提供分项`
-        : "点击柱子查看此时段调用明细"
+        ? t("点击柱子查看明细 · 含 {count} 条未提供分项", { count: unknownCount })
+        : t("点击柱子查看此时段调用明细")
     : undefined
 
   return (
@@ -142,7 +152,7 @@ export function TrendChart({ points, bucket, mode, fx = DEFAULT_FX, onDrill }: {
         {/* 堆叠柱组 */}
         <div
           role="img"
-          aria-label="用量趋势柱图"
+          aria-label={t("用量趋势柱图")}
           className="relative z-[1] ml-12 flex flex-1 items-end gap-1.5 pt-2 pb-1"
         >
           {points.map((point, index) => {
@@ -166,15 +176,17 @@ export function TrendChart({ points, bucket, mode, fx = DEFAULT_FX, onDrill }: {
               <button
                 key={point.start}
                 type="button"
-                aria-label={`${tooltipTitle(point, bucket)}：${
-                  mode === "requests"
-                    ? `${point.requests} 次`
-                    : mode === "cost"
-                      ? formatMoney(convertFromUsd(point.cost, fx), fx.currency)
-                      : mode === "cache_hit_rate"
-                        ? formatPercent(point.cache_hit_rate)
-                        : formatTokens(point.total)
-                }`}
+                aria-label={t("{title}：{metric}", {
+                  title: tooltipTitle(point, bucket, intlLocale, t),
+                  metric:
+                    mode === "requests"
+                      ? t("{count} 次", { count: point.requests })
+                      : mode === "cost"
+                        ? formatMoney(convertFromUsd(point.cost, fx), fx.currency)
+                        : mode === "cache_hit_rate"
+                          ? formatPercent(point.cache_hit_rate)
+                          : formatTokens(point.total),
+                })}
                 onMouseEnter={() => setHover(index)}
                 onFocus={() => setHover(index)}
                 onClick={() => onDrill(point)}
@@ -217,7 +229,7 @@ export function TrendChart({ points, bucket, mode, fx = DEFAULT_FX, onDrill }: {
       {/* 悬停气泡提示（R1-04 / R1-C ChartTooltip） */}
       {hovered && (
         <ChartTooltip
-          title={tooltipTitle(hovered, bucket)}
+          title={tooltipTitle(hovered, bucket, intlLocale, t)}
           rows={tooltipRows}
           footer={tooltipFooter}
           className="absolute top-1 z-10"

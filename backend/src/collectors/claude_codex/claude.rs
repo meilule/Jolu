@@ -56,13 +56,11 @@ pub(crate) fn parse_claude_line(v: &Value) -> Option<RequestRecord> {
         return None;
     }
 
-    // Claude 的 input_tokens 不含缓存部分（缓存单列），因此总值需要相加，
-    // 这不是「把缓存再次累加」。来源未提供显式 total，故由此口径计算。
+    // Claude 的 input_tokens 不含缓存部分（缓存单列）；第三方兼容端点可能不上报 cache_*，
+    // 缺失的缓存字段保持 None（cache_*_known = 0，不伪造为 0），total 按已知项相加。
     let total = input
         .zip(output)
-        .zip(cache_write)
-        .zip(cache_read)
-        .map(|(((input, output), cache_write), cache_read)| input + output + cache_write + cache_read);
+        .map(|(input, output)| input + output + cache_write.unwrap_or(0) + cache_read.unwrap_or(0));
 
     Some(RequestRecord {
         platform: "claude".into(),

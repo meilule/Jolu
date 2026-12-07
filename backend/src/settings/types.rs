@@ -162,6 +162,8 @@ pub struct Settings {
     pub always_on_top: bool,
     #[serde(default = "default_theme")]
     pub theme: String,
+    #[serde(default = "default_language")]
+    pub language: String,
     #[serde(default = "default_opacity")]
     pub island_opacity: u8,
     #[serde(default = "default_scale")]
@@ -308,6 +310,7 @@ fn default_kind() -> String { "api".into() }
 fn default_silent_startup() -> bool { true }
 fn default_topmost() -> bool { true }
 fn default_theme() -> String { "light".into() }
+fn default_language() -> String { "zh-CN".into() }
 fn default_opacity() -> u8 { 100 }
 fn default_scale() -> u16 { 100 }
 fn default_shrink_scale() -> u16 { 100 }
@@ -429,6 +432,7 @@ impl Default for Settings {
             island_source_id: None,
             always_on_top: true,
             theme: default_theme(),
+            language: default_language(),
             island_opacity: default_opacity(),
             island_scale: default_scale(),
             island_shrink_scale: default_shrink_scale(),
@@ -571,6 +575,60 @@ pub fn normalize_zoom(zoom: u16) -> u16 {
     } else {
         100
     }
+}
+
+pub fn validate_language(language: &str) -> Result<(), String> {
+    if matches!(language, "system" | "zh-CN" | "en") {
+        Ok(())
+    } else {
+        Err(format!("未知的界面语言：{language}"))
+    }
+}
+
+/// 读取当前操作系统用户的默认区域设置是否为英文（非中文均回退为英文）。
+pub fn system_is_english() -> bool {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetUserDefaultLocaleName(lp_locale_name: *mut u16, cch_locale_name: i32) -> i32;
+        }
+        let mut buf = [0u16; 85];
+        let len = unsafe { GetUserDefaultLocaleName(buf.as_mut_ptr(), buf.len() as i32) };
+        if len > 1 {
+            let locale = String::from_utf16_lossy(&buf[..(len as usize).saturating_sub(1)]);
+            let lower = locale.trim().to_ascii_lowercase();
+            if !lower.is_empty() {
+                return !lower.starts_with("zh");
+            }
+        }
+        false
+    }
+    #[cfg(not(windows))]
+    {
+        for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+            if let Ok(val) = std::env::var(key) {
+                let lower = val.trim().to_ascii_lowercase();
+                if !lower.is_empty() {
+                    return !lower.starts_with("zh");
+                }
+            }
+        }
+        false
+    }
+}
+
+pub fn resolve_language(language: &str) -> &'static str {
+    match language {
+        "en" => "en",
+        "zh-CN" => "zh-CN",
+        "system" => if system_is_english() { "en" } else { "zh-CN" },
+        _ => "zh-CN",
+    }
+}
+
+pub fn is_english(language: &str) -> bool {
+    resolve_language(language) == "en"
 }
 
 pub fn validate_appearance(zoom: u16, density: &str) -> Result<(), String> {

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react"
+import { useI18n } from "@/i18n"
 import { cn } from "@/lib/utils"
 import { DEFAULT_ISLAND_LINKAGE, type AppSettings, type IslandLinkageDto } from "@/lib/api"
 import type { BotExpr, BotProp } from "@/lib/botExpression"
@@ -29,6 +30,7 @@ export function CapsuleHubDemoStage({
   settings?: Pick<AppSettings, "dock_enabled" | "island_horizontal_dock_full" | "dnd" | "island_opacity">
   linkage?: IslandLinkageDto
 }) {
+  const { t, locale } = useI18n()
   const effectiveSettings = settings ?? FALLBACK_DEMO_SETTINGS
   const effectiveLinkage = linkage ?? DEFAULT_ISLAND_LINKAGE
   const reduced = useEffectiveReducedMotion()
@@ -36,7 +38,7 @@ export function CapsuleHubDemoStage({
 
   const scenes = useMemo(
     () => buildEnabledCapsuleScenes(effectiveSettings, effectiveLinkage),
-    [effectiveSettings, effectiveLinkage],
+    [effectiveSettings, effectiveLinkage, locale],
   )
 
   const [hovered, setHovered] = useState(false)
@@ -71,14 +73,14 @@ export function CapsuleHubDemoStage({
   const triggerPoke = (event: React.MouseEvent) => {
     event.stopPropagation()
     if (!effectiveLinkage.poke_reaction) {
-      showQuickHint("戳一戳已关闭", 1100)
+      showQuickHint(t("戳一戳已关闭"), 1100)
       return
     }
     pokeCount.current += 1
     const triple = pokeCount.current >= 3
     if (triple) pokeCount.current = 0
     setPokedExpr(triple ? "drag" : "happy")
-    setPokeToast(triple ? "连戳挤眼 > <" : "眨眼回应！")
+    setPokeToast(triple ? t("连戳挤眼 > <") : t("眨眼回应！"))
     setPoking(true)
     window.clearTimeout(hopTimer.current)
     hopTimer.current = window.setTimeout(() => setPoking(false), 160)
@@ -134,28 +136,28 @@ export function CapsuleHubDemoStage({
     if (effectiveLinkage.show_route_flow) {
       list.push({
         dot: "bg-jn-primary",
-        text: effectiveLinkage.multi_tool_stack ? "多工具路由流向" : "实时路由流向",
+        text: effectiveLinkage.multi_tool_stack ? t("多工具路由流向") : t("实时路由流向"),
       })
     } else {
-      list.push({ dot: "bg-jn-primary", text: "极简双环 Token" })
+      list.push({ dot: "bg-jn-primary", text: t("极简双环 Token") })
     }
     if (effectiveLinkage.bot_orb_enabled) {
-      list.push({ dot: "bg-jn-info", text: "可拖出独立圆球" })
+      list.push({ dot: "bg-jn-info", text: t("可拖出独立圆球") })
     } else if (effectiveSettings.dock_enabled) {
       list.push({
         dot: "bg-jn-info",
-        text: effectiveSettings.island_horizontal_dock_full !== false ? "贴边常显胶囊" : "贴边缩成小耳",
+        text: effectiveSettings.island_horizontal_dock_full !== false ? t("贴边常显胶囊") : t("贴边缩成小耳"),
       })
     }
     if (effectiveLinkage.quota_suggest_fallback) {
-      list.push({ dot: "bg-jn-warning", text: `${warnAt}% 预警接替泡` })
+      list.push({ dot: "bg-jn-warning", text: t("{percent}% 预警接替泡", { percent: warnAt }) })
     } else if (effectiveLinkage.props_theater || effectiveLinkage.milestone_confetti) {
-      list.push({ dot: "bg-jn-warning", text: "Bot 道具与彩带" })
+      list.push({ dot: "bg-jn-warning", text: t("Bot 道具与彩带") })
     } else if (effectiveSettings.dnd) {
-      list.push({ dot: "bg-jn-text-3", text: "免打扰低噪模式" })
+      list.push({ dot: "bg-jn-text-3", text: t("免打扰低噪模式") })
     }
     return list.slice(0, 3)
-  }, [effectiveLinkage, effectiveSettings, warnAt])
+  }, [effectiveLinkage, effectiveSettings, warnAt, locale, t])
 
   return (
     <div
@@ -170,8 +172,8 @@ export function CapsuleHubDemoStage({
         <span className="inline-flex h-6 items-center gap-1.5 rounded-full border border-jn-mint-2 bg-jn-surface px-2.5 text-[10.5px] font-semibold text-jn-primary-ink">
           <span className={cn("size-1.5 rounded-full", effectiveSettings.dnd ? "bg-jn-text-3" : "bg-jn-primary")} />
           {effectiveSettings.dnd
-            ? `免打扰预览 · 已开 ${scenes.length} 项能力`
-            : `按已开开关演示（${scenes.length} 幕）· ${currentScene.summary}`}
+            ? t("免打扰预览 · 已开 {count} 项能力", { count: scenes.length })
+            : t("按已开开关演示（{count} 幕）· {summary}", { count: scenes.length, summary: currentScene.summary })}
         </span>
         <span className="flex-1" />
         <button
@@ -188,7 +190,7 @@ export function CapsuleHubDemoStage({
               exit={reduced ? undefined : { opacity: 0, y: -3 }}
               transition={{ duration: DURATION.feedback, ease: EASE.standard }}
             >
-              {pokeToast ?? (effectiveLinkage.poke_reaction ? "戳 Bot" : "戳已关")}
+              {pokeToast ?? (effectiveLinkage.poke_reaction ? t("戳 Bot") : t("戳已关"))}
             </m.span>
           </Presence>
         </button>
@@ -260,7 +262,7 @@ export function CapsuleHubDemoStage({
                       transition={CONTENT_SWAP}
                       className="text-[11px] font-semibold text-jn-primary-ink"
                     >
-                      悬停小耳弹性探出 →
+                      {t("悬停小耳弹性探出 →")}
                     </m.span>
                   )}
                 </Presence>
@@ -353,15 +355,15 @@ export function CapsuleHubDemoStage({
                         ) : contentKey === "minimal" ? (
                           <>
                             <span className="text-xs font-semibold">Momo</span>
-                            <span className="tnum font-mono text-[11.5px] opacity-65">今日 1.86M</span>
+                            <span className="tnum font-mono text-[11.5px] opacity-65">{t("今日 1.86M")}</span>
                           </>
                         ) : contentKey === "warn" ? (
                           <>
                             <span className="tnum font-mono text-xs font-bold text-jn-warning">
-                              5h 额度 {warnAt}%
+                              {t("5h 额度 {percent}%", { percent: warnAt })}
                             </span>
                             <span className="rounded-full bg-jn-warning/20 px-2 py-0.5 text-[10.5px] font-semibold text-jn-warning">
-                              高水位
+                              {t("高水位")}
                             </span>
                           </>
                         ) : (
@@ -373,10 +375,10 @@ export function CapsuleHubDemoStage({
                             />
                             <span className="text-xs font-bold">
                               {effectiveLinkage.milestone_confetti
-                                ? "今日突破 1.0M"
+                                ? t("今日突破 1.0M")
                                 : effectiveLinkage.daily_recap
-                                  ? "今日回顾 · 3 成就"
-                                  : "戳一戳互动中"}
+                                  ? t("今日回顾 · 3 成就")
+                                  : t("戳一戳互动中")}
                             </span>
                           </>
                         )}
@@ -432,14 +434,14 @@ export function CapsuleHubDemoStage({
                           />
                           <span>
                             {scene === "warn"
-                              ? "建议改用 Codex · 余 76%"
+                              ? t("建议改用 Codex · 余 76%")
                               : scene === "dock"
-                                ? "自动化等待额度"
+                                ? t("自动化等待额度")
                                 : scene === "theater"
                                   ? effectiveLinkage.props_theater
-                                    ? "深夜写码辛苦啦"
-                                    : "今日 1.86M · 3 成就"
-                                  : "今日 1.86M"}
+                                    ? t("深夜写码辛苦啦")
+                                    : t("今日 1.86M · 3 成就")
+                                  : t("今日 1.86M")}
                           </span>
                         </m.span>
                       </Presence>

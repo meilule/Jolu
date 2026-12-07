@@ -41,6 +41,8 @@ pub struct ParsedModelPrice {
     pub input: f64,
     pub output: f64,
     pub cache_read: f64,
+    pub cache_write: Option<f64>,
+    pub cache_write_1h: Option<f64>,
 }
 
 #[derive(Debug, Clone)]
@@ -161,9 +163,30 @@ pub fn parse_new_api_pricing(body: &Value, requested_group: Option<&str>) -> Opt
             .filter(|r| *r >= 0.0)
             .map(|r| round6(input * r))
             .unwrap_or(0.0);
+        let cache_write = num(
+            item.get("create_cache_ratio")
+                .or_else(|| item.get("cache_creation_ratio"))
+                .or_else(|| item.get("cache_write_ratio")),
+        )
+        .filter(|r| *r >= 0.0)
+        .map(|r| round6(input * r));
+        let cache_write_1h = num(
+            item.get("create_cache_ratio_1h")
+                .or_else(|| item.get("cache_creation_ratio_1h"))
+                .or_else(|| item.get("cache_write_1h_ratio")),
+        )
+        .filter(|r| *r >= 0.0)
+        .map(|r| round6(input * r));
         let key = model_name.to_ascii_lowercase();
         if seen.insert(key) {
-            entries.push(ParsedModelPrice { model_id: model_name.to_string(), input, output, cache_read });
+            entries.push(ParsedModelPrice {
+                model_id: model_name.to_string(),
+                input,
+                output,
+                cache_read,
+                cache_write,
+                cache_write_1h,
+            });
         }
     }
 
@@ -200,6 +223,12 @@ pub fn parse_openrouter_models_pricing(body: &Value) -> Option<ParsedUpstreamPri
             .filter(|v| *v >= 0.0)
             .map(|v| round6(v * 1_000_000.0))
             .unwrap_or(0.0);
+        let cache_write = num(pricing.get("input_cache_write"))
+            .filter(|v| *v >= 0.0)
+            .map(|v| round6(v * 1_000_000.0));
+        let cache_write_1h = num(pricing.get("input_cache_write_1h"))
+            .filter(|v| *v >= 0.0)
+            .map(|v| round6(v * 1_000_000.0));
         let key = id.to_ascii_lowercase();
         if seen.insert(key) {
             entries.push(ParsedModelPrice {
@@ -207,6 +236,8 @@ pub fn parse_openrouter_models_pricing(body: &Value) -> Option<ParsedUpstreamPri
                 input: round6(prompt * 1_000_000.0),
                 output: round6(completion * 1_000_000.0),
                 cache_read,
+                cache_write,
+                cache_write_1h,
             });
         }
     }
@@ -336,8 +367,8 @@ pub fn apply_synced_pricing(
             input: round6(entry.input * discount),
             output: round6(entry.output * discount),
             cache_read: round6(entry.cache_read * discount),
-            cache_write: None,
-            cache_write_1h: None,
+            cache_write: entry.cache_write.map(|v| round6(v * discount)),
+            cache_write_1h: entry.cache_write_1h.map(|v| round6(v * discount)),
             long_ctx_threshold: None,
             long_ctx_input: None,
             long_ctx_output: None,
@@ -398,6 +429,8 @@ mod tests {
                     "model_ratio": 1.5,
                     "completion_ratio": 5.0,
                     "cache_ratio": 0.1,
+                    "create_cache_ratio": 1.25,
+                    "create_cache_ratio_1h": 2.0,
                     "enable_groups": ["default", "vip"]
                 },
                 {
@@ -422,12 +455,17 @@ mod tests {
         assert_eq!(def.entries[0].input, 3.0);
         assert_eq!(def.entries[0].output, 15.0);
         assert_eq!(def.entries[0].cache_read, 0.3);
+        assert_eq!(def.entries[0].cache_write, Some(3.75));
+        assert_eq!(def.entries[0].cache_write_1h, Some(6.0));
 
         let vip = parse_new_api_pricing(&body, Some("vip")).unwrap();
         assert_eq!(vip.group_used.as_deref(), Some("vip"));
         assert_eq!(vip.entries.len(), 2);
         assert_eq!(vip.entries[0].input, 1.5);
         assert_eq!(vip.entries[0].output, 7.5);
+        assert_eq!(vip.entries[0].cache_write, Some(1.875));
+        assert_eq!(vip.entries[0].cache_write_1h, Some(3.0));
+        assert_eq!(vip.entries[1].cache_write, None);
     }
 
     #[test]
@@ -436,11 +474,11 @@ mod tests {
             "data": [
                 {
                     "id": "anthropic/claude-sonnet-4.5",
-                    "pricing": { "prompt": "0.000003", "completion": "0.000015", "input_cache_read": "0.0000003" }
+                    "pricing": { "prompt": "0.000003", "completion": "0.000015", "input_cache_read": "0.0000003", "input_cache_write": "0.00000375", "input_cache_write_1h": "0.000006" }
                 },
                 {
                     "id": "openrouter/auto",
-                    "pricing": { "prompt": "-1", "completion": "-1" }
+                    "pricing": { "prompt": "-1", "completion": "-1", "input_cache_write": "-1" }
                 }
             ]
         });
@@ -449,6 +487,8 @@ mod tests {
         assert_eq!(parsed.entries[0].input, 3.0);
         assert_eq!(parsed.entries[0].output, 15.0);
         assert_eq!(parsed.entries[0].cache_read, 0.3);
+        assert_eq!(parsed.entries[0].cache_write, Some(3.75));
+        assert_eq!(parsed.entries[0].cache_write_1h, Some(6.0));
     }
 
     #[test]
@@ -460,8 +500,22 @@ mod tests {
             group_ratio: Some(1.0),
             available_groups: vec![UpstreamPricingGroup { name: "default".into(), ratio: 1.0 }],
             entries: vec![
-                ParsedModelPrice { model_id: "claude-sonnet-4-5".into(), input: 3.0, output: 15.0, cache_read: 0.3 },
-                ParsedModelPrice { model_id: "unused-model".into(), input: 10.0, output: 30.0, cache_read: 0.0 },
+                ParsedModelPrice {
+                    model_id: "claude-sonnet-4-5".into(),
+                    input: 3.0,
+                    output: 15.0,
+                    cache_read: 0.3,
+                    cache_write: Some(3.75),
+                    cache_write_1h: Some(6.0),
+                },
+                ParsedModelPrice {
+                    model_id: "unused-model".into(),
+                    input: 10.0,
+                    output: 30.0,
+                    cache_read: 0.0,
+                    cache_write: None,
+                    cache_write_1h: None,
+                },
             ],
             skipped_per_call: 0,
         };
@@ -473,5 +527,7 @@ mod tests {
         assert_eq!(saved[0].input, 0.6);
         assert_eq!(saved[0].output, 3.0);
         assert_eq!(saved[0].cache_read, 0.06);
+        assert_eq!(saved[0].cache_write, Some(0.75));
+        assert_eq!(saved[0].cache_write_1h, Some(1.2));
     }
 }

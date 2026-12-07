@@ -2,6 +2,7 @@ import { useRef } from "react"
 import { isTauri, openUrl } from "@/lib/api"
 import { resolveDarkTheme } from "@/lib/displayPreferences"
 import { UPDATES_ENABLED, progressPercent } from "@/lib/updateState"
+import { useI18n } from "@/i18n"
 import { useSettings } from "@/hooks/useSettings"
 import { useSystemDark } from "@/hooks/useSystemDark"
 import { useToast } from "@/components/ui/Toast"
@@ -19,13 +20,15 @@ export const REPO_URL = "https://github.com/meilule/Jolu"
  * 行为与旧 `components/panel/PageHeader` 完全一致，只换外观与令牌。
  */
 export function HeaderActions() {
+  const { t } = useI18n()
   const cfg = useSettings()
   const systemDark = useSystemDark()
   const toast = useToast()
   const update = useUpdate()
   const dark = resolveDarkTheme(cfg.settings.theme, systemDark)
   const visible = cfg.settings.island_visible
-  const desktopOnly = isTauri ? undefined : "（仅桌面端可用）"
+  const toggleIslandLabel = visible ? t("隐藏灵动岛") : t("显示灵动岛")
+  const toggleThemeLabel = dark ? t("切换到浅色") : t("切换到深色")
 
   // 连点保护：检查在途时忽略后续点击，避免同一结果反复播报（Toast 会合并成 ×5）。
   const checkingRef = useRef(false)
@@ -33,8 +36,8 @@ export function HeaderActions() {
     if (checkingRef.current) return
     checkingRef.current = true
     void update.checkNow()
-      .then((available) => toast.success(available ? "发现新版本，正在后台下载" : "已是最新版本"))
-      .catch((reason) => toast.danger("检查更新失败", String(reason)))
+      .then((available) => toast.success(available ? t("发现新版本，正在后台下载") : t("已是最新版本")))
+      .catch((reason) => toast.danger(t("检查更新失败"), String(reason)))
       .finally(() => { checkingRef.current = false })
   }
 
@@ -43,22 +46,22 @@ export function HeaderActions() {
       <Tip label="GitHub" side="bottom">
         <IconButton icon="github" label="GitHub" kind="ghost" onClick={() => void openUrl(REPO_URL)} />
       </Tip>
-      <Tip label={(visible ? "隐藏灵动岛" : "显示灵动岛") + (desktopOnly ?? "")} side="bottom">
+      <Tip label={isTauri ? toggleIslandLabel : t("{label}（仅桌面端可用）", { label: toggleIslandLabel })} side="bottom">
         <span className="inline-flex">
-          <IconButton icon="navIsland" label={visible ? "隐藏灵动岛" : "显示灵动岛"} kind={visible ? "surface" : "ghost"}
+          <IconButton icon="navIsland" label={toggleIslandLabel} kind={visible ? "surface" : "ghost"}
             disabled={!isTauri || !cfg.ready} onClick={() => void cfg.setIslandVisible(!visible)} />
         </span>
       </Tip>
-      <Tip label={(dark ? "切换到浅色" : "切换到深色") + (desktopOnly ?? "")} side="bottom">
+      <Tip label={isTauri ? toggleThemeLabel : t("{label}（仅桌面端可用）", { label: toggleThemeLabel })} side="bottom">
         <span className="inline-flex">
-          <IconButton icon={dark ? "light" : "dark"} label={dark ? "切换到浅色" : "切换到深色"}
+          <IconButton icon={dark ? "light" : "dark"} label={toggleThemeLabel}
             kind="ghost" disabled={!isTauri || !cfg.ready} onClick={() => void cfg.setTheme(dark ? "light" : "dark")} />
         </span>
       </Tip>
       {UPDATES_ENABLED && update.info && update.phase !== "ready" ? <UpdateVersionButton /> : (
-        <Tip label={!UPDATES_ENABLED ? "检查更新暂时停用" : update.phase === "checking" ? "正在检查更新" : "检查更新"} side="bottom">
+        <Tip label={!UPDATES_ENABLED ? t("检查更新暂时停用") : update.phase === "checking" ? t("正在检查更新") : t("检查更新")} side="bottom">
           <span className="inline-flex">
-            <IconButton icon={update.phase === "checking" ? "loading" : "update"} label="检查更新" kind="ghost"
+            <IconButton icon={update.phase === "checking" ? "loading" : "update"} label={t("检查更新")} kind="ghost"
               className={update.phase === "checking" ? "animate-spin" : undefined}
               aria-busy={update.phase === "checking" || undefined}
               disabled={!UPDATES_ENABLED} onClick={onUpdate} />
@@ -71,15 +74,16 @@ export function HeaderActions() {
 
 /** 有新版本时的版本按钮：下载完成后点击直接进入安装界面 */
 function UpdateVersionButton() {
+  const { t } = useI18n()
   const { phase, info, progress, openUpdate } = useUpdate()
   if (!info) return null
   const version = `v${info.availableVersion}`
   const percent = progressPercent(progress.downloaded, progress.total)
-  const label = phase === "downloaded" ? `安装 ${version}`
-    : phase === "installing" ? `正在打开 ${version} 安装界面`
-      : phase === "downloading" ? `正在下载 ${version}${percent === null ? "" : `（${percent}%）`}`
-        : phase === "downloadError" ? `${version} 下载失败，点击重试`
-          : `下载 ${version}`
+  const label = phase === "downloaded" ? t("安装 {version}", { version })
+    : phase === "installing" ? t("正在打开 {version} 安装界面", { version })
+      : phase === "downloading" ? (percent === null ? t("正在下载 {version}", { version }) : t("正在下载 {version}（{percent}%）", { version, percent }))
+        : phase === "downloadError" ? t("{version} 下载失败，点击重试", { version })
+          : t("下载 {version}", { version })
   const busy = phase === "downloading" || phase === "installing"
   return (
     <Tip label={label} side="bottom">

@@ -103,14 +103,18 @@ fn remaining_percent(used: Option<f64>) -> Option<String> {
     Some(if remaining.fract() == 0.0 { format!("{remaining:.0}%") } else { format!("{remaining:.1}%") })
 }
 
-fn native_remaining_reason(platform: &str) -> &'static str {
+fn tr(en: bool, zh: &'static str, en_str: &'static str) -> &'static str {
+    if en { en_str } else { zh }
+}
+
+fn native_remaining_reason(platform: &str, en: bool) -> &'static str {
     match platform {
-        "gemini" => "未接入在线项目余额查询；本机 Token 为消耗量",
-        "zcode" => "此 API 连接未绑定本机 ZCode BigModel Key",
-        "trae" => "企业额度需管理员授权；个人额度暂不可查询",
-        "qoder" => "剩余积分需 Qoder Agent SDK；本机积分为消耗量",
-        "workbuddy" => "剩余积分需第三方应用授权；本机积分为消耗量",
-        _ => "剩余额度暂不可查询",
+        "gemini" => tr(en, "未接入在线项目余额查询；本机 Token 为消耗量", "Online project balance query not connected; local tokens are usage"),
+        "zcode" => tr(en, "此 API 连接未绑定本机 ZCode BigModel Key", "This API connection is not bound to local ZCode BigModel Key"),
+        "trae" => tr(en, "企业额度需管理员授权；个人额度暂不可查询", "Enterprise quota requires admin auth; personal quota unavailable"),
+        "qoder" => tr(en, "剩余积分需 Qoder Agent SDK；本机积分为消耗量", "Remaining credits require Qoder Agent SDK; local credits are usage"),
+        "workbuddy" => tr(en, "剩余积分需第三方应用授权；本机积分为消耗量", "Remaining credits require third-party app auth; local credits are usage"),
+        _ => tr(en, "剩余额度暂不可查询", "Remaining quota unavailable"),
     }
 }
 
@@ -152,6 +156,7 @@ fn fill_api_key_usage(
     key: &str,
     platform: &str,
     quota_expires: std::time::Instant,
+    en: bool,
 ) {
     let mut latest = quota_expires;
     // 这两类缓存的写入方仍是裸 `cached_query`（`API_USAGE_CACHE` / `BALANCE_CACHE` 没有
@@ -169,7 +174,7 @@ fn fill_api_key_usage(
             db.0.with(|conn| crate::db::today_fresh_tokens(conn, platform).ok().flatten())
         }).map_or_else(|| "—".into(), |tokens| format!("{} Token", thousands(tokens.max(0) as u64))),
     };
-    summary.quotas.push(Quota { key: "今日Token".into(), value: today_text });
+    summary.quotas.push(Quota { key: tr(en, "今日Token", "Today's Tokens").into(), value: today_text });
 
     let balance = cached_entry(&crate::BALANCE_CACHE, key, identity)
         .and_then(|(value, expires, _, _)| match value {
@@ -177,7 +182,7 @@ fn fill_api_key_usage(
             _ => None,
         });
     summary.quotas.push(Quota {
-        key: "剩余金额".into(),
+        key: tr(en, "剩余金额", "Remaining Balance").into(),
         value: balance.as_ref().map_or_else(|| "—".into(), |(text, _)| text.clone()),
     });
     if let Some((_, expires)) = balance {
@@ -194,23 +199,25 @@ pub async fn tray_summary_get(app: tauri::AppHandle) -> Result<Summary, String> 
 
 fn summary(app: &tauri::AppHandle) -> Summary {
     let cfg = app.state::<crate::Cfg>().0.get();
+    let en = crate::settings::is_english(&cfg.language);
+    let no_data = tr(en, "尚无额度数据", "No quota data yet");
     let platform = crate::platform_name(&cfg.island_platform);
     let kind = if cfg.island_kind == "auth" { "Auth" } else { "API Key" };
     let name = cfg.island_connection_name.as_deref().unwrap_or(match cache_key(&cfg).as_deref() {
-        Some("local-zcode") => "本机 BigModel Key",
-        Some("local-codex" | "local-grok") => "本机授权",
-        _ => "未选择连接",
+        Some("local-zcode") => tr(en, "本机 BigModel Key", "Local BigModel Key"),
+        Some("local-codex" | "local-grok") => tr(en, "本机授权", "Local Auth"),
+        _ => tr(en, "未选择连接", "No connection selected"),
     });
-    let mut summary = Summary { connection: format!("{platform} · {kind} · {name}"), quotas: vec![], updated_at: None, message: "尚无额度数据".into() };
+    let mut summary = Summary { connection: format!("{platform} · {kind} · {name}"), quotas: vec![], updated_at: None, message: no_data.into() };
     if crate::platforms::native(&cfg.island_platform) && cfg.island_platform != "grok"
         && !(cfg.island_platform == "zcode" && cfg.island_kind == "auth") {
-        summary.message=native_remaining_reason(&cfg.island_platform).into();
-        summary.quotas.push(Quota { key:"剩余额度".into(), value:"—".into() });
+        summary.message = native_remaining_reason(&cfg.island_platform, en).into();
+        summary.quotas.push(Quota { key: tr(en, "剩余额度", "Remaining Quota").into(), value: "—".into() });
         return summary;
     }
     if cfg.island_platform == "grok" && cfg.island_kind == "api" {
-        summary.quotas.push(Quota { key: "xAI API 预付余额".into(), value: "—".into() });
-        summary.message = "需要独立 Management Key 和团队 ID".into();
+        summary.quotas.push(Quota { key: tr(en, "xAI API 预付余额", "xAI API Prepaid Balance").into(), value: "—".into() });
+        summary.message = tr(en, "需要独立 Management Key 和团队 ID", "Requires separate Management Key and Team ID").into();
         return summary;
     }
     if let Some(key) = cache_key(&cfg) {
@@ -221,41 +228,41 @@ fn summary(app: &tauri::AppHandle) -> Summary {
                 crate::quota::QuotaState::Ok { windows, .. } => {
                     if cfg.island_platform == "grok" {
                         summary.quotas = windows.iter().map(|window| Quota {
-                            key: "SuperGrok 剩余".into(),
+                            key: tr(en, "SuperGrok 剩余", "SuperGrok Left").into(),
                             value: remaining_percent(window.used_percent).unwrap_or("—".into()),
                         }).collect();
                         let captured = expires - std::time::Duration::from_secs(300);
                         summary.updated_at = Some(chrono::Utc::now().timestamp_millis() - captured.elapsed().as_millis() as i64);
-                        summary.message = if summary.quotas.is_empty() { "来源未提供额度" } else { "" }.into();
+                        summary.message = if summary.quotas.is_empty() { tr(en, "来源未提供额度", "Source did not provide quota") } else { "" }.into();
                         return summary;
                     }
                     if cfg.island_platform == "zcode" && cfg.island_kind == "auth" {
                         summary.quotas = windows.iter().map(|window| Quota {
-                            key: if window.key == "5h" { "5 小时剩余" } else { "周剩余" }.into(),
+                            key: if window.key == "5h" { tr(en, "5 小时剩余", "5h Left") } else { tr(en, "周剩余", "Weekly Left") }.into(),
                             value: window.remaining_text.clone()
                                 .or_else(|| remaining_percent(window.used_percent))
                                 .unwrap_or("—".into()),
                         }).collect();
                         let captured = expires - std::time::Duration::from_secs(300);
                         summary.updated_at = Some(chrono::Utc::now().timestamp_millis() - captured.elapsed().as_millis() as i64);
-                        summary.message = if summary.quotas.is_empty() { "来源未提供额度" } else { "" }.into();
+                        summary.message = if summary.quotas.is_empty() { tr(en, "来源未提供额度", "Source did not provide quota") } else { "" }.into();
                         return summary;
                     }
                     // API Key 且确认无 5h/7d 套餐窗口：改显「今日Token + 剩余金额」
                     //（2026-09-19 鼠鼠定版）。查询失败/凭证失效不算无套餐，仍按原样说明原因。
                     if cfg.island_kind == "api" && !has_plan_windows(&windows) {
-                        fill_api_key_usage(app, &mut summary, &key, &cfg.island_platform, expires);
+                        fill_api_key_usage(app, &mut summary, &key, &cfg.island_platform, expires, en);
                     } else {
                         // 口径统一为「剩余」（与 grok/zcode 分支及前端灵动岛一致）
                         summary.quotas = windows.iter().map(|window| Quota {
-                            key: format!("{} 剩余", window.key),
+                            key: if en { format!("{} Left", window.key) } else { format!("{} 剩余", window.key) },
                             value: remaining_percent(window.used_percent)
                                 .or_else(|| window.amount_text.clone()).unwrap_or("—".into()),
                         }).collect();
                         // 成功缓存 TTL 固定 5 分钟；由写入时刻计算，命中缓存不伪装为刚更新。
                         let captured = expires - std::time::Duration::from_secs(300);
                         summary.updated_at = Some(chrono::Utc::now().timestamp_millis() - captured.elapsed().as_millis() as i64);
-                        summary.message = if windows.is_empty() { "来源未提供额度窗口" } else { "" }.into();
+                        summary.message = if windows.is_empty() { tr(en, "来源未提供额度窗口", "Source did not provide quota windows") } else { "" }.into();
                     }
                 }
                 crate::quota::QuotaState::Unsupported { reason }
@@ -268,25 +275,25 @@ fn summary(app: &tauri::AppHandle) -> Summary {
                 }
                 crate::quota::QuotaState::Unsupported { .. } if cfg.island_kind == "api" => {
                     // 明确不提供订阅额度 = API Key 无套餐的确定性结论
-                    fill_api_key_usage(app, &mut summary, &key, &cfg.island_platform, expires);
+                    fill_api_key_usage(app, &mut summary, &key, &cfg.island_platform, expires, en);
                 }
-                crate::quota::QuotaState::Unsupported { .. } => summary.message = "此连接不提供订阅额度".into(),
-                crate::quota::QuotaState::Unauthorized { .. } => summary.message = "凭证已失效，请重新授权".into(),
-                crate::quota::QuotaState::Forbidden { .. } => summary.message = "无额度查询权限".into(),
-                crate::quota::QuotaState::RateLimited { .. } => summary.message = "查询限流，稍后重试".into(),
-                crate::quota::QuotaState::Failed { .. } => summary.message = "额度更新失败".into(),
+                crate::quota::QuotaState::Unsupported { .. } => summary.message = tr(en, "此连接不提供订阅额度", "This connection does not provide subscription quota").into(),
+                crate::quota::QuotaState::Unauthorized { .. } => summary.message = tr(en, "凭证已失效，请重新授权", "Credentials expired; please re-authorize").into(),
+                crate::quota::QuotaState::Forbidden { .. } => summary.message = tr(en, "无额度查询权限", "No permission to query quota").into(),
+                crate::quota::QuotaState::RateLimited { .. } => summary.message = tr(en, "查询限流，稍后重试", "Quota query rate-limited; retry later").into(),
+                crate::quota::QuotaState::Failed { .. } => summary.message = tr(en, "额度更新失败", "Quota update failed").into(),
                 // 观测值不进缓存（查询收尾时才合成），这里只为穷尽分支
-                crate::quota::QuotaState::Observed { .. } => summary.message = "只有上次请求的限流观测".into(),
+                crate::quota::QuotaState::Observed { .. } => summary.message = tr(en, "只有上次请求的限流观测", "Only rate-limit observation from last request").into(),
             }
         }
     }
     if cfg.island_platform == "grok" && summary.quotas.is_empty() {
-        summary.quotas.push(Quota { key: "SuperGrok 剩余".into(), value: "—".into() });
-        if summary.message == "尚无额度数据" { summary.message = "等待 Grok 订阅额度查询".into(); }
+        summary.quotas.push(Quota { key: tr(en, "SuperGrok 剩余", "SuperGrok Left").into(), value: "—".into() });
+        if summary.message == no_data { summary.message = tr(en, "等待 Grok 订阅额度查询", "Waiting for Grok subscription quota").into(); }
     }
     if cfg.island_platform == "zcode" && cfg.island_kind == "auth" && summary.quotas.is_empty() {
-        summary.quotas.push(Quota { key: "BigModel 套餐剩余".into(), value: "—".into() });
-        if summary.message == "尚无额度数据" { summary.message = "等待 ZCode BigModel Key 额度查询".into(); }
+        summary.quotas.push(Quota { key: tr(en, "BigModel 套餐剩余", "BigModel Plan Left").into(), value: "—".into() });
+        if summary.message == no_data { summary.message = tr(en, "等待 ZCode BigModel Key 额度查询", "Waiting for ZCode BigModel Key quota").into(); }
     }
     summary
 }
@@ -528,5 +535,12 @@ mod tests {
             assert_eq!(identity_source(key), IdentitySource::Unchecked, "{key}");
             assert!(quota_identity(key).is_none(), "{key}");
         }
+    }
+
+    #[test]
+    fn english_native_reason_translates_platforms() {
+        assert_eq!(native_remaining_reason("gemini", true), "Online project balance query not connected; local tokens are usage");
+        assert_eq!(native_remaining_reason("gemini", false), "未接入在线项目余额查询；本机 Token 为消耗量");
+        assert_eq!(native_remaining_reason("unknown", true), "Remaining quota unavailable");
     }
 }

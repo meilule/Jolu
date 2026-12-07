@@ -6,6 +6,7 @@
  * - 账号管理：复用 `AccountsPanel` 管理各账号的额度、余额、切换与批量操作。
  */
 import { useEffect, useMemo, useState, type ReactNode } from "react"
+import { useI18n } from "@/i18n"
 import { cn } from "@/lib/utils"
 import { isTauri } from "@/lib/api"
 import {
@@ -48,6 +49,7 @@ export function ProvidersView({
   onAccountTargetHandled?: () => void
   onOpenPool?: (poolSlug: string | null) => void
 }) {
+  const { t } = useI18n()
   const [tab, setTab] = useState<ProvidersTab>(accountTarget ? "accounts" : initialTab)
   const conn = useConnections()
   const [connecting, setConnecting] = useState<ProviderId | null>(null)
@@ -71,8 +73,8 @@ export function ProvidersView({
           value={tab}
           onChange={setTab}
           items={[
-            { key: "connect", label: "供应商连接", icon: "blocks" },
-            { key: "accounts", label: "账号管理", icon: "users" },
+            { key: "connect", label: t("供应商连接"), icon: "blocks" },
+            { key: "accounts", label: t("账号管理", undefined, "accounts"), icon: "users" },
           ]}
         />
       </PageTabs>
@@ -85,7 +87,7 @@ export function ProvidersView({
           <LoadingSurface
             className={tab === "accounts" ? "min-h-0 flex-1" : undefined}
             layout={tab === "connect" ? "providers" : "accounts"}
-            label="正在读取供应商连接"
+            label={t("正在读取供应商连接")}
           />
         ) : tab === "connect" ? (
           <ConnectDirectory
@@ -159,6 +161,7 @@ function ConnectDirectory({
   onManageAccounts: (opts?: { connectionId?: string; providerId?: ProviderId }) => void
   onRetry: () => void
 }) {
+  const { t, locale } = useI18n()
   const [filter, setFilter] = useState<DirectoryFilter>("all")
   const [query, setQuery] = useState("")
 
@@ -179,12 +182,12 @@ function ConnectDirectory({
 
   const baseCards = useMemo(
     () => providerDirectoryCards({ includeCustom: hasCustomConnections }),
-    [hasCustomConnections],
+    [hasCustomConnections, locale],
   )
 
   const customSearchCard = useMemo(
     () => (hasCustomConnections ? null : providerDirectoryCards({ includeCustom: true }).find((c) => c.key === "custom") ?? null),
-    [hasCustomConnections],
+    [hasCustomConnections, locale],
   )
 
   const allItems = useMemo<WallCardItem[]>(() => {
@@ -234,13 +237,13 @@ function ConnectDirectory({
 
   const importButton = isTauri ? (
     <Button kind="primary" size="md" icon="import" onClick={onImport}>
-      从本机导入
+      {t("从本机导入")}
     </Button>
   ) : (
-    <Tooltip content="桌面运行时才能读取本机配置" side="left">
+    <Tooltip content={t("桌面运行时才能读取本机配置")} side="left">
       <span className="inline-flex">
         <Button kind="primary" size="md" icon="import" disabled>
-          从本机导入
+          {t("从本机导入")}
         </Button>
       </span>
     </Tooltip>
@@ -270,10 +273,10 @@ function ConnectDirectory({
       <section className="flex flex-wrap items-center justify-between gap-3 rounded-jn-card border border-jn-line bg-jn-surface px-4 py-3.5 shadow-jn-surface">
         <div className="flex min-w-[240px] flex-1 flex-col gap-1">
           <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-[16px] font-bold tracking-tight text-jn-text">连接你的 AI 工具</h2>
+            <h2 className="text-[16px] font-bold tracking-tight text-jn-text">{t("连接你的 AI 工具")}</h2>
             {loading && !connections.length ? (
               <span className="inline-flex items-center rounded-full bg-jn-well px-2.5 py-0.5 text-[11.5px] font-medium text-jn-text-3">
-                正在读取连接
+                {t("正在读取连接")}
               </span>
             ) : (
               <button
@@ -288,7 +291,7 @@ function ConnectDirectory({
                 )}
               >
                 <span className={cn("size-1.5 rounded-full", connections.length > 0 ? "bg-jn-primary" : "bg-jn-text-3")} />
-                已连接 {connectedBrandCount} 家 · {connections.length} 个账号
+                {t("已连接 {brands} 家 · {accounts} 个账号", { brands: connectedBrandCount, accounts: connections.length })}
               </button>
             )}
             {attentionTotal > 0 && (
@@ -298,18 +301,18 @@ function ConnectDirectory({
                 className="jn-interactive inline-flex items-center gap-1.5 rounded-full bg-jn-warning-soft px-2.5 py-0.5 text-[11.5px] font-semibold text-jn-warning hover:opacity-90"
               >
                 <span className="size-1.5 rounded-full bg-jn-warning" />
-                {attentionTotal} 待处理
+                {t("{count} 待处理", { count: attentionTotal })}
               </button>
             )}
           </div>
           <p className="text-xs text-jn-text-3">
-            不再按账号、API 与本机硬拆分；同一品牌合为一卡，已连接自动置顶，点击按可用方式接入。
+            {t("不再按账号、API 与本机硬拆分；同一品牌合为一卡，已连接自动置顶，点击按可用方式接入。")}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <Button kind="soft" size="md" icon="sliders" onClick={() => onConnect("custom")}>
-            自定义 / 中转
+            {t("自定义 / 中转")}
           </Button>
           {importButton}
         </div>
@@ -320,11 +323,11 @@ function ConnectDirectory({
           tone="danger"
           action={
             <Button kind="danger" size="sm" onClick={onRetry}>
-              重新读取
+              {t("重新读取")}
             </Button>
           }
         >
-          连接列表读取失败：{error}；账号数量暂不可用。
+          {t("连接列表读取失败：{error}；账号数量暂不可用。", { error })}
         </Banner>
       )}
 
@@ -334,11 +337,11 @@ function ConnectDirectory({
           value={filter}
           onChange={setFilter}
           items={[
-            { key: "all", label: `全部 ${baseCards.length}` },
-            { key: "connected", label: `已连接 ${connectedBrandCount}` },
-            { key: "plan", label: "套餐 / 订阅" },
-            { key: "checkin", label: "可签到" },
-            { key: "local", label: "本机服务" },
+            { key: "all", label: t("全部 {count}", { count: baseCards.length }) },
+            { key: "connected", label: t("已连接 {count}", { count: connectedBrandCount }) },
+            { key: "plan", label: t("套餐 / 订阅") },
+            { key: "checkin", label: t("可签到", undefined, "providerCap") },
+            { key: "local", label: t("本机服务") },
           ]}
         />
         <span className="hidden flex-1 @[760px]:block" />
@@ -347,8 +350,8 @@ function ConnectDirectory({
           icon="search"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="搜索供应商、协议或模型…"
-          aria-label="搜索供应商"
+          placeholder={t("搜索供应商、协议或模型…")}
+          aria-label={t("搜索供应商")}
           className="w-full shrink-0 @[620px]:w-[228px]"
         />
       </div>
@@ -357,8 +360,8 @@ function ConnectDirectory({
         <div className="flex flex-col items-center justify-center gap-3 rounded-jn-card border border-dashed border-jn-line bg-jn-surface/60 px-6 py-12 text-center">
           <p className="text-xs text-jn-text-3">
             {filter === "connected" && !trimmedQuery
-              ? "还没有已连接的供应商。点任意厂商卡片、顶部「从本机导入」或「自定义 / 中转」即可接入。"
-              : "没有匹配的供应商。也可以用「自定义 / 中转」接入任意 OpenAI / Anthropic 兼容地址。"}
+              ? t("还没有已连接的供应商。点任意厂商卡片、顶部「从本机导入」或「自定义 / 中转」即可接入。")
+              : t("没有匹配的供应商。也可以用「自定义 / 中转」接入任意 OpenAI / Anthropic 兼容地址。")}
           </p>
           <div className="flex flex-wrap items-center justify-center gap-2">
             {(filter !== "all" || trimmedQuery) && (
@@ -370,11 +373,11 @@ function ConnectDirectory({
                   setQuery("")
                 }}
               >
-                查看全部供应商
+                {t("查看全部供应商")}
               </Button>
             )}
             <Button kind="ghost" size="sm" icon="sliders" onClick={() => onConnect("custom")}>
-              自定义 / 中转
+              {t("自定义 / 中转")}
             </Button>
           </div>
         </div>
@@ -396,7 +399,7 @@ function ConnectDirectory({
         <span className="flex min-w-0 items-center gap-2 text-jn-text-2">
           <Icon name="shield" size="sm" className="shrink-0 text-jn-primary" />
           <span className="min-w-0">
-            API Key、控制面密钥与会话凭据均仅存本机后端，前端只显示掩码，不写入日志、统计导出和诊断报告。
+            {t("API Key、控制面密钥与会话凭据均仅存本机后端，前端只显示掩码，不写入日志、统计导出和诊断报告。")}
           </span>
         </span>
         <button
@@ -404,7 +407,7 @@ function ConnectDirectory({
           onClick={() => onManageAccounts()}
           className="jn-interactive inline-flex shrink-0 items-center gap-0.5 rounded-full px-2 py-0.5 font-semibold text-jn-primary-ink hover:bg-jn-primary-wash"
         >
-          前往账号管理核对
+          {t("前往账号管理核对")}
           <Icon name="next" size="xs" />
         </button>
       </footer>
@@ -423,40 +426,41 @@ function ProviderWallCard({
   onConnect: () => void
   onManage: () => void
 }) {
+  const { t } = useI18n()
   const { card, connections, hasAuth, hasApi, attentionCount, pausedCount } = item
   const connected = connections.length > 0
   const isCustom = card.key === "custom"
   const allPaused = connected && pausedCount === connections.length
   const primary = connections.find((c) => c.status === "connected") ?? connections[0]
 
-  const modeSummary = [hasAuth && "订阅", hasApi && "API Key"].filter(Boolean).join(" / ")
+  const modeSummary = [hasAuth && t("订阅"), hasApi && "API Key"].filter(Boolean).join(" / ")
   const statusLine = connected
     ? attentionCount > 0
-      ? `${attentionCount} 个连接需重新登录或更换密钥`
+      ? t("{count} 个连接需重新登录或更换密钥", { count: attentionCount })
       : allPaused
-        ? `${connections.length} 个连接已暂停查询`
-        : `${modeSummary || "已连接"} · ${primary.baseName}`
+        ? t("{count} 个连接已暂停查询", { count: connections.length })
+        : `${modeSummary || t("已连接")} · ${primary.baseName}`
     : null
 
   const capabilityTags: ReactNode[] = []
   if (!connected) {
     if (isCustom) {
-      capabilityTags.push(<Tag key="oai">OpenAI 兼容</Tag>, <Tag key="ant">Anthropic 兼容</Tag>)
+      capabilityTags.push(<Tag key="oai">{t("OpenAI 兼容")}</Tag>, <Tag key="ant">{t("Anthropic 兼容")}</Tag>)
     } else {
-      if (card.supportsSubscription) capabilityTags.push(<Tag key="sub">账号登录</Tag>)
+      if (card.supportsSubscription) capabilityTags.push(<Tag key="sub">{t("账号登录")}</Tag>)
       if (card.supportsApiKey) capabilityTags.push(<Tag key="api">API Key</Tag>)
       for (const cap of card.capabilityTags) {
         capabilityTags.push(
           <Tag
             key={cap}
-            className={cap === "套餐额度" ? "bg-jn-primary-wash text-jn-primary-ink" : undefined}
+            className={cap === t("套餐额度") ? "bg-jn-primary-wash text-jn-primary-ink" : undefined}
           >
             {cap}
           </Tag>,
         )
       }
       if (card.supportsCheckin) {
-        capabilityTags.push(<Tag key="checkin">可签到</Tag>)
+        capabilityTags.push(<Tag key="checkin">{t("可签到", undefined, "providerCap")}</Tag>)
       }
     }
   }
@@ -486,7 +490,7 @@ function ProviderWallCard({
             <span className="truncate text-[13.5px] font-bold text-jn-text">{card.name}</span>
             {card.editionLabels.length > 1 && (
               <span className="shrink-0 rounded-md bg-jn-well px-1.5 py-0.5 text-[10px] font-medium text-jn-text-3">
-                双区
+                {t("双区")}
               </span>
             )}
           </div>
@@ -520,7 +524,7 @@ function ProviderWallCard({
 
       <div className="mt-auto flex items-center justify-between gap-2 border-t border-jn-line pt-2.5">
         {connected ? (
-          <Tooltip content="前往账号管理查看详情与额度" side="top">
+          <Tooltip content={t("前往账号管理查看详情与额度")} side="top">
             <button
               type="button"
               onClick={onManage}
@@ -539,12 +543,12 @@ function ProviderWallCard({
                   attentionCount > 0 ? "bg-jn-warning" : allPaused ? "bg-jn-text-3" : "bg-jn-primary",
                 )}
               />
-              {attentionCount > 0 ? `${attentionCount} 待处理` : allPaused ? "已暂停" : `${connections.length} 个账号`}
+              {attentionCount > 0 ? t("{count} 待处理", { count: attentionCount }) : allPaused ? t("已暂停") : t("{count} 个账号", { count: connections.length })}
             </button>
           </Tooltip>
         ) : (
           <span className="truncate text-[11.5px] text-jn-text-3">
-            {!card.canConnect ? "待接入" : loading ? "读取中" : "未连接"}
+            {!card.canConnect ? t("待接入") : loading ? t("读取中") : t("未连接")}
           </span>
         )}
 
@@ -555,7 +559,7 @@ function ProviderWallCard({
           disabled={!card.canConnect}
           onClick={onConnect}
         >
-          {attentionCount > 0 ? "续期" : connected ? "添加" : "连接"}
+          {attentionCount > 0 ? t("续期") : connected ? t("添加") : t("连接")}
         </Button>
       </div>
     </div>

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react"
 import { ChevronRight, CircleHelp, ExternalLink, RefreshCw } from "lucide-react"
+import { t, useI18n } from "@/i18n"
 import { openUrl } from "@/lib/api"
 import { Button, Input, Select, StatusPill, Tag } from "@/ui"
 import { settingsApi } from "@/lib/settingsApi"
@@ -13,12 +14,13 @@ import { ActionButton, SettingsGroup, SettingsRow, Switch } from "./settingsUi"
 
 /** 关于与更新（画板 96）：检查更新默认启用；构建时停用（UPDATES_ENABLED = false）则如实显示停用状态 */
 export function AboutSection() {
+  const { t } = useI18n()
   const cfg = useSettings()
   const [version, setVersion] = useState<string | null>(null)
   const interval = cfg.settings.update_interval_minutes ?? 30
   const intervalHint = cfg.settings.auto_check_updates
-    ? `每 ${formatInterval(interval)} 检查一次；可在下拉中选择常用值或自定义`
-    : "关闭自动检查时不生效"
+    ? t("每 {interval} 检查一次；可在下拉中选择常用值或自定义", { interval: formatInterval(interval) })
+    : t("关闭自动检查时不生效")
   useEffect(() => {
     let stopped = false
     settingsApi.appVersion().then((v) => { if (!stopped) setVersion(v) }).catch(() => {})
@@ -30,24 +32,24 @@ export function AboutSection() {
     <>
       <BrandHeroCard versionText={versionText} />
 
-      <SettingsGroup icon={RefreshCw} title="应用更新">
+      <SettingsGroup icon={RefreshCw} title={t("应用更新")}>
         {UPDATES_ENABLED ? <UpdateRow versionText={versionText} /> : (
           <SettingsRow
             className="min-h-[72px]"
-            title={`当前版本 ${versionText}`}
-            desc="检查更新暂时停用，新版本请到 GitHub Releases 下载。"
-            control={<ActionButton icon={<RefreshCw aria-hidden className="size-3.5" />} disabled>暂未开放</ActionButton>}
+            title={t("当前版本 {version}", { version: versionText })}
+            desc={t("检查更新暂时停用，新版本请到 GitHub Releases 下载。")}
+            control={<ActionButton icon={<RefreshCw aria-hidden className="size-3.5" />} disabled>{t("暂未开放")}</ActionButton>}
           />
         )}
         <SettingsRow
           className="min-h-[72px]"
-          title="自动检查更新"
-          desc={UPDATES_ENABLED ? "启动时检查一次，之后按下面的间隔复查；新版本自动在后台下载，安装由你确认。" : "当前发布通道尚未开放，偏好会保留；启用更新后生效。"}
-          control={<Switch liquid label="自动检查更新" on={cfg.settings.auto_check_updates} disabled={!cfg.ready || cfg.isSaving("auto_check_updates")} onChange={(on) => void cfg.setAutoCheckUpdates(on)} />}
+          title={t("自动检查更新")}
+          desc={UPDATES_ENABLED ? t("启动时检查一次，之后按下面的间隔复查；新版本自动在后台下载，安装由你确认。") : t("当前发布通道尚未开放，偏好会保留；启用更新后生效。")}
+          control={<Switch liquid label={t("自动检查更新")} on={cfg.settings.auto_check_updates} disabled={!cfg.ready || cfg.isSaving("auto_check_updates")} onChange={(on) => void cfg.setAutoCheckUpdates(on)} />}
         />
         <SettingsRow
           className="min-h-[72px]"
-          title="检查间隔"
+          title={t("检查间隔")}
           desc={intervalHint}
           control={
             <UpdateIntervalPicker
@@ -59,26 +61,26 @@ export function AboutSection() {
         />
         <SettingsRow
           className="min-h-[72px]"
-          title="更新日志"
-          desc="版本变更与修复记录"
-          control={<ActionButton tone="soft" onClick={() => void openUrl(`${REPO_URL}/releases`)}>查看日志<ChevronRight aria-hidden className="size-3.5" /></ActionButton>}
+          title={t("更新日志")}
+          desc={t("版本变更与修复记录")}
+          control={<ActionButton tone="soft" onClick={() => void openUrl(`${REPO_URL}/releases`)}>{t("查看日志", undefined, "about")}<ChevronRight aria-hidden className="size-3.5" /></ActionButton>}
         />
       </SettingsGroup>
 
       {cfg.error && <p role="alert" className="text-xs text-jn-danger">{cfg.error}</p>}
 
-      <SettingsGroup icon={CircleHelp} title="帮助与项目">
+      <SettingsGroup icon={CircleHelp} title={t("帮助与项目")}>
         <SettingsRow
           className="min-h-[72px]"
           title="GitHub"
-          desc="源代码与问题反馈"
-          control={<ActionButton tone="soft" onClick={() => void openUrl(REPO_URL)}>访问项目<ChevronRight aria-hidden className="size-3.5" /></ActionButton>}
+          desc={t("源代码与问题反馈")}
+          control={<ActionButton tone="soft" onClick={() => void openUrl(REPO_URL)}>{t("访问项目")}<ChevronRight aria-hidden className="size-3.5" /></ActionButton>}
         />
         <SettingsRow
           className="min-h-[72px]"
-          title="问题反馈"
-          desc="提交 Issue"
-          control={<ActionButton tone="soft" onClick={() => void openUrl(`${REPO_URL}/issues`)}>提交 Issues<ExternalLink aria-hidden className="size-3.5" /></ActionButton>}
+          title={t("问题反馈")}
+          desc={t("提交 Issue")}
+          control={<ActionButton tone="soft" onClick={() => void openUrl(`${REPO_URL}/issues`)}>{t("提交 Issues")}<ExternalLink aria-hidden className="size-3.5" /></ActionButton>}
         />
       </SettingsGroup>
     </>
@@ -87,6 +89,7 @@ export function AboutSection() {
 
 /** R1-17 顶部品牌卡片：Logo、版本号、定位文案与更新主动作 */
 function BrandHeroCard({ versionText }: { versionText: string }) {
+  const { t } = useI18n()
   const toast = useToast()
   const { phase, info, progress, checkNow, openUpdate } = useUpdate()
   const checking = phase === "checking"
@@ -96,8 +99,8 @@ function BrandHeroCard({ versionText }: { versionText: string }) {
 
   const check = () => {
     void checkNow()
-      .then((found) => toast.success(found ? "发现新版本，正在后台下载" : "已是最新版本"))
-      .catch((reason) => toast.danger("检查更新失败", String(reason)))
+      .then((found) => toast.success(found ? t("发现新版本，正在后台下载") : t("已是最新版本")))
+      .catch((reason) => toast.danger(t("检查更新失败"), String(reason)))
   }
 
   return (
@@ -112,25 +115,25 @@ function BrandHeroCard({ versionText }: { versionText: string }) {
           {hasUpdate && (
             <StatusPill tone={phase === "downloadError" ? "danger" : "success"}>
               {phase === "downloaded"
-                ? `${available} 已下载`
+                ? t("{version} 已下载", { version: available })
                 : phase === "downloading"
-                  ? `下载中${percent === null ? "" : ` ${percent}%`}`
+                  ? (percent === null ? t("下载中") : t("下载中 {percent}%", { percent }))
                   : phase === "downloadError"
-                    ? `${available} 下载失败`
-                    : `发现 ${available}`}
+                    ? t("{version} 下载失败", { version: available })
+                    : t("发现 {version}", { version: available })}
             </StatusPill>
           )}
         </div>
-        <span className="text-xs text-jn-text-3">Windows 桌面 AI 工具管理器</span>
+        <span className="text-xs text-jn-text-3">{t("Windows 桌面 AI 工具管理器")}</span>
       </div>
       {UPDATES_ENABLED && (
         hasUpdate ? (
           <Button kind="primary" size="sm" icon="update" loading={phase === "installing"} onClick={openUpdate}>
-            {phase === "downloaded" || phase === "installing" ? "重启并安装" : phase === "downloading" ? "查看下载" : phase === "downloadError" ? "重试下载" : `下载 ${available}`}
+            {phase === "downloaded" || phase === "installing" ? t("重启并安装") : phase === "downloading" ? t("查看下载") : phase === "downloadError" ? t("重试下载") : t("下载 {version}", { version: available })}
           </Button>
         ) : (
           <Button kind="soft" size="sm" icon="refresh" loading={checking} disabled={checking} onClick={check}>
-            {checking ? "检查中…" : "检查更新"}
+            {checking ? t("检查中…") : t("检查更新")}
           </Button>
         )
       )}
@@ -140,6 +143,7 @@ function BrandHeroCard({ versionText }: { versionText: string }) {
 
 /** 检查更新启用后的行：沿用 UpdateContext 的检查、下载与安装流程 */
 function UpdateRow({ versionText }: { versionText: string }) {
+  const { t } = useI18n()
   const toast = useToast()
   const { phase, info, progress, checkNow, openUpdate } = useUpdate()
   const checking = phase === "checking"
@@ -147,26 +151,32 @@ function UpdateRow({ versionText }: { versionText: string }) {
   const percent = progressPercent(progress.downloaded, progress.total)
   const check = () => {
     void checkNow()
-      .then((available) => toast.success(available ? "发现新版本，正在后台下载" : "已是最新版本"))
-      .catch((reason) => toast.danger("检查更新失败", String(reason)))
+      .then((available) => toast.success(available ? t("发现新版本，正在后台下载") : t("已是最新版本")))
+      .catch((reason) => toast.danger(t("检查更新失败"), String(reason)))
   }
   const version = info ? `v${info.availableVersion}` : ""
   const desc = !hasUpdate ? undefined
-    : phase === "downloaded" ? `${version} 安装包已下载并校验，点击安装即进入安装界面，装完自动重启`
-      : phase === "downloading" ? `正在后台下载 ${version}${percent === null ? "" : `（${percent}%）`}`
-        : phase === "installing" ? `正在打开 ${version} 安装界面`
-          : phase === "downloadError" ? `${version} 下载失败，可重试`
-            : `发现新版本 ${version}`
+    : phase === "downloaded" ? t("{version} 安装包已下载并校验，点击安装即进入安装界面，装完自动重启", { version })
+      : phase === "downloading" ? (percent === null ? t("正在后台下载 {version}", { version }) : t("正在后台下载 {version}（{percent}%）", { version, percent }))
+        : phase === "installing" ? t("正在打开 {version} 安装界面", { version })
+          : phase === "downloadError" ? t("{version} 下载失败，可重试", { version })
+            : t("发现新版本 {version}", { version })
   return (
     <SettingsRow
       className="min-h-[72px]"
-      title={`当前版本 ${versionText}`}
+      title={t("当前版本 {version}", { version: versionText })}
       desc={desc}
       control={hasUpdate
         ? <ActionButton tone="accent" busy={phase === "installing"} onClick={openUpdate}>
-          {phase === "downloaded" || phase === "installing" ? "安装" : phase === "downloading" ? "查看下载" : phase === "downloadError" ? "重试下载" : "下载"} {version}
+          {phase === "downloaded" || phase === "installing"
+            ? t("安装 {version}", { version })
+            : phase === "downloading"
+              ? t("查看下载 {version}", { version })
+              : phase === "downloadError"
+                ? t("重试下载 {version}", { version })
+                : t("下载 {version}", { version })}
         </ActionButton>
-        : <ActionButton icon={<RefreshCw aria-hidden className="size-3.5" />} busy={checking} onClick={check}>{checking ? "检查中…" : "检查更新"}</ActionButton>}
+        : <ActionButton icon={<RefreshCw aria-hidden className="size-3.5" />} busy={checking} onClick={check}>{checking ? t("检查中…") : t("检查更新")}</ActionButton>}
     />
   )
 }
@@ -175,9 +185,9 @@ function UpdateRow({ versionText }: { versionText: string }) {
 const PRESET_INTERVALS = [5, 10, 15, 30, 60, 120, 240] as const
 
 export function formatInterval(minutes: number): string {
-  if (minutes < 60) return `${minutes} 分钟`
-  if (minutes % 60 === 0) return `${minutes / 60} 小时`
-  return `${Math.floor(minutes / 60)} 小时 ${minutes % 60} 分钟`
+  if (minutes < 60) return t("{n} 分钟", { n: minutes })
+  if (minutes % 60 === 0) return t("{n} 小时", { n: minutes / 60 })
+  return t("{hours} 小时 {mins} 分钟", { hours: Math.floor(minutes / 60), mins: minutes % 60 })
 }
 
 /**
@@ -191,6 +201,7 @@ function UpdateIntervalPicker({
   disabled: boolean
   onCommit: (minutes: number) => void
 }) {
+  const { t } = useI18n()
   const [custom, setCustom] = useState(false)
   const [draft, setDraft] = useState(String(value))
   useEffect(() => { setDraft(String(value)) }, [value])
@@ -216,20 +227,20 @@ function UpdateIntervalPicker({
           max={1440}
           value={draft}
           disabled={disabled}
-          aria-label="自定义检查间隔（分钟）"
+          aria-label={t("自定义检查间隔（分钟）")}
           onChange={(event) => setDraft(event.target.value)}
           onBlur={commit}
           onKeyDown={(event) => { if (event.key === "Enter") commit() }}
           className="h-8 w-24"
         />
-        <span className="text-[12px] text-jn-text-3">分钟</span>
+        <span className="text-[12px] text-jn-text-3">{t("分钟")}</span>
       </div>
     )
   }
 
   return (
     <div className="w-[150px]">
-      <Select variant="filter" width="full" label="检查间隔" value={preset ? String(value) : "custom"} disabled={disabled}
+      <Select variant="filter" width="full" label={t("检查间隔")} value={preset ? String(value) : "custom"} disabled={disabled}
         onChange={(next) => {
           if (next === "custom") {
             setCustom(true)
@@ -239,7 +250,7 @@ function UpdateIntervalPicker({
         }}
         options={[
           ...PRESET_INTERVALS.map((minutes) => ({ value: String(minutes), label: formatInterval(minutes) })),
-          { value: "custom", label: "自定义…" },
+          { value: "custom", label: t("自定义…") },
         ]} />
     </div>
   )

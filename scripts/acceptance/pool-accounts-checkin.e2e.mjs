@@ -49,13 +49,20 @@ await import('/src/snapshot/entry.tsx');</script></body></html>`,
   await page.getByRole("tab", { name: "模型池" }).click()
   await page.getByText("已接入厂商").waitFor()
   assert.equal(await page.getByRole("tab", { name: "路由分组" }).count(), 0, "路由分组页签已合并移除")
-  for (const text of ["日常主力", "group/coding", "DeepSeek", "3 把 Key 自动轮替", "主用 Key", "备用 Key", "免费赠送 Key", "先用免费 Start Plan"]) {
+  assert.equal(await page.locator('[data-model-pool] button[aria-expanded="true"]').count(), 0, "已接入厂商默认全部收起")
+  for (const text of ["日常主力", "group/coding", "DeepSeek", "3 把 Key 自动轮替", "先用免费 Start Plan"]) {
+    await visible(text)
+  }
+
+  // 验证点击收起的厂商头部可展开并可见内部通道与「拉取模型」按钮，再次点击可收起并重新展开
+  await page.locator('[data-model-pool] button[aria-expanded="false"]').first().click()
+  await page.waitForTimeout(260)
+  assert.equal(await page.locator('[data-model-pool] button[aria-expanded="true"]').count(), 1, "点击收起的厂商头部应可展开")
+  for (const text of ["主用 Key", "备用 Key", "免费赠送 Key", "拉取模型"]) {
     await visible(text)
   }
   await shot("01-pool-light-s01.png")
 
-  // 验证展开的厂商卡点击头部可真实收回，再点击可重新展开，并可见「拉取模型」按钮
-  await visible("拉取模型")
   const firstPoolHeader = page.locator('[data-model-pool] button[aria-expanded="true"]').first()
   await firstPoolHeader.click()
   await page.waitForTimeout(260)

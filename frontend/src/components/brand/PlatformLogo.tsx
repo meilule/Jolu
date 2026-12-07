@@ -1,5 +1,6 @@
 import { Code, Hexagon } from "lucide-react"
 import { cn } from "@/lib/utils"
+import { useI18n } from "@/i18n"
 import type { ProviderId } from "@/lib/providerCatalog"
 import antigravityLogo from "@/assets/platforms/antigravity.svg"
 import baiducloudLogo from "@/assets/platforms/baiducloud.svg"
@@ -145,6 +146,7 @@ const PLATFORM_ALIASES: Partial<Record<ProviderId, ProviderId>> = {
 }
 
 export function PlatformLogo({ platform: rawPlatform, size = 16, className }: PlatformLogoProps) {
+  const { t } = useI18n()
   const platform = PLATFORM_ALIASES[rawPlatform] ?? rawPlatform
 
   const imageSrc = IMAGE_SOURCES[platform]
@@ -184,7 +186,7 @@ export function PlatformLogo({ platform: rawPlatform, size = 16, className }: Pl
     return (
       <span
         role="img"
-        aria-label="自定义供应商"
+        aria-label={t("自定义供应商")}
         data-logo="custom"
         data-logo-source="generic"
         style={{ width: size, height: size, borderRadius: size * 0.27 }}

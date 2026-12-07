@@ -79,7 +79,8 @@ pub(crate) fn ensure_core_tables(conn: &Connection) -> rusqlite::Result<()> {
             parser_activity_state TEXT,
             parser_updated_at_ms INTEGER,
             parser_initialized INTEGER NOT NULL DEFAULT 0,
-            parser_effort TEXT
+            parser_effort TEXT,
+            parser_extra TEXT
         );
         "#,
     )
@@ -487,6 +488,17 @@ pub(crate) fn run_column_migrations(conn: &Connection) -> rusqlite::Result<()> {
     if conn.execute("ALTER TABLE scan_state ADD COLUMN parser_duration_v1 INTEGER NOT NULL DEFAULT 0", []).is_ok() {
         conn.execute("UPDATE scan_state SET parser_initialized = 0", [])?;
     }
+    if conn.execute("ALTER TABLE scan_state ADD COLUMN parser_extra TEXT", []).is_ok() {
+        let cutoff_ms: i64 = conn
+            .query_row("SELECT cutoff_ms FROM collection_policy WHERE singleton = 1", [], |r| r.get(0))
+            .unwrap_or(0);
+        let _ = conn.execute(
+            "UPDATE scan_state SET parser_initialized = 0
+             WHERE (lower(path) LIKE '%codex%' OR lower(path) LIKE '%rollout-%')
+               AND mtime >= ?1",
+            [cutoff_ms],
+        );
+    }
     let _ = conn.execute("ALTER TABLE requests ADD COLUMN connection_id TEXT", []);
     let _ = conn.execute("ALTER TABLE requests ADD COLUMN attribution_source TEXT", []);
     conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_requests_connection ON requests(connection_id, ts);")?;
@@ -515,6 +527,11 @@ pub(crate) fn run_column_migrations(conn: &Connection) -> rusqlite::Result<()> {
     let _ = conn.execute("ALTER TABLE requests ADD COLUMN upstream_model TEXT", []);
     let _ = conn.execute("ALTER TABLE requests ADD COLUMN served_model TEXT", []);
     let _ = conn.execute("ALTER TABLE requests ADD COLUMN cache_write_1h_tokens INTEGER NOT NULL DEFAULT 0", []);
+    let _ = conn.execute("ALTER TABLE requests ADD COLUMN caller_key TEXT", []);
+    let _ = conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_requests_caller_key ON requests(caller_key) WHERE caller_key IS NOT NULL",
+        [],
+    );
     Ok(())
 }
 

@@ -95,7 +95,7 @@ fn populate_models_dev_entries<'a>(
         let key = id.to_ascii_lowercase();
         let tier = cost.tiers.first();
         let recent = observed.get(&key).map(|(_, c)| *c).unwrap_or(0);
-        let is_claude = key.starts_with("claude-");
+        let is_claude = crate::pricing::is_claude_model(&key);
         map.insert(
             key.clone(),
             PricingEntryDto {
@@ -129,9 +129,20 @@ fn populate_models_dev_entries<'a>(
 fn apply_builtin_entries(
     map: &mut BTreeMap<String, PricingEntryDto>,
     observed: &HashMap<String, (String, i64)>,
+    md_newer: bool,
 ) {
     for (model_id, input, output, cache_read, cache_write, source, threshold) in crate::pricing::builtin_entries() {
         let key = model_id.to_ascii_lowercase();
+        if md_newer {
+            if let Some(existing) = map.get_mut(&key) {
+                if existing.source_kind == "models_dev" {
+                    if existing.long_ctx_threshold.is_none() {
+                        existing.long_ctx_threshold = threshold;
+                    }
+                    continue;
+                }
+            }
+        }
         let existing = map.get(&key);
         let display_name = existing
             .map(|e| e.display_name.clone())
@@ -140,7 +151,7 @@ fn apply_builtin_entries(
         let vendor = existing.map(|e| e.vendor.clone()).unwrap_or_default();
         let cache_write_1h = existing
             .and_then(|e| e.cache_write_1h)
-            .or_else(|| key.starts_with("claude-").then_some(input * 2.0));
+            .or_else(|| crate::pricing::is_claude_model(&key).then_some(input * 2.0));
         let recent = observed.get(&key).map(|(_, c)| *c).unwrap_or(0);
         map.insert(
             key.clone(),
@@ -215,9 +226,20 @@ pub fn build_catalog_view(
     fx_mode: String,
     fx_fixed_usd_cny: Option<f64>,
 ) -> Result<PricingCatalogView, String> {
+    let md_catalog = crate::gateway::models_dev::active_catalog();
+    build_catalog_view_with_catalog(conn, md_catalog, auto_sync, model_source, fx_mode, fx_fixed_usd_cny)
+}
+
+pub fn build_catalog_view_with_catalog(
+    conn: &Connection,
+    md_catalog: std::sync::Arc<crate::gateway::models_dev::CachedCatalog>,
+    auto_sync: bool,
+    model_source: String,
+    fx_mode: String,
+    fx_fixed_usd_cny: Option<f64>,
+) -> Result<PricingCatalogView, String> {
     let overrides = crate::pricing::store::list_overrides(conn).map_err(|e| e.to_string())?;
     let aliases = crate::pricing::store::list_aliases(conn).map_err(|e| e.to_string())?;
-    let md_catalog = crate::gateway::models_dev::active_catalog();
     let observed = load_observed_models(conn)?;
 
     let mut global_overrides: HashMap<String, PricingOverride> = HashMap::new();
@@ -230,9 +252,10 @@ pub fn build_catalog_view(
         }
     }
 
+    let md_newer = crate::pricing::models_dev_is_newer(&md_catalog);
     let mut map: BTreeMap<String, PricingEntryDto> = BTreeMap::new();
     populate_models_dev_entries(&mut map, &md_catalog.models, &observed);
-    apply_builtin_entries(&mut map, &observed);
+    apply_builtin_entries(&mut map, &observed, md_newer);
     apply_global_overrides(&mut map, global_overrides, &observed);
 
     let mut resolver = crate::pricing::PriceResolver::load(conn);
@@ -407,5 +430,41 @@ mod tests {
         assert!(validate_pricing_rules(None, Some("bogus"), None).is_err());
         assert!(validate_pricing_rules(None, None, Some(Some(0.5))).is_err());
         assert!(validate_pricing_rules(None, None, Some(Some(f64::NAN))).is_err());
+    }
+
+    #[test]
+    fn fresher_models_dev_entry_is_not_overwritten_by_stale_builtin_in_catalog_view() {
+        use crate::gateway::models_dev::{CachedCatalog, ModelCost, ModelMeta};
+        let conn = crate::db::open(std::path::Path::new(":memory:")).unwrap();
+        let after_verified = chrono::NaiveDate::from_ymd_opt(2026, 12, 7)
+            .unwrap()
+            .and_hms_opt(12, 0, 0)
+            .unwrap()
+            .and_utc()
+            .timestamp_millis();
+        let catalog = std::sync::Arc::new(CachedCatalog {
+            fetched_ms: after_verified,
+            costs_from_builtin: false,
+            models: std::collections::BTreeMap::from([(
+                "glm-5.3".into(),
+                ModelMeta {
+                    vendor: "zai".into(),
+                    cost: Some(ModelCost {
+                        input: 2.2,
+                        output: 6.6,
+                        cache_read: 0.44,
+                        cache_write: None,
+                        cache_write_1h: None,
+                        tiers: Vec::new(),
+                    }),
+                    ..Default::default()
+                },
+            )]),
+        });
+        let view = build_catalog_view_with_catalog(&conn, catalog, true, "upstream".into(), "auto".into(), None).unwrap();
+        let glm = view.entries.iter().find(|e| e.model_id == "glm-5.3").unwrap();
+        assert_eq!(glm.source_kind, "models_dev");
+        assert_eq!(glm.input, Some(2.2));
+        assert_eq!(glm.long_ctx_threshold, Some(32_000));
     }
 }

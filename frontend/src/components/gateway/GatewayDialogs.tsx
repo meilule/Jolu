@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react"
+import { translateDynamic, useI18n } from "@/i18n"
 import type { CatalogModelDto, GatewayGroupDto, GroupKind } from "@/lib/gatewayApi"
 import { gatewayApi } from "@/lib/gatewayApi"
 import { isTauri } from "@/lib/api"
@@ -56,28 +57,30 @@ export function Warning({ children, tone = "danger" }: { children: ReactNode; to
 }
 
 export function MessageDialog({ title, tone, message, action, onClose }: { title: string; tone?: "danger"; message: string; action?: { label: string; onClick: () => void }; onClose: () => void }) {
+  const { t } = useI18n()
   return (
     <Modal title={title} tone={tone} icon={<Icon name="warning" size="sm" className={tone === "danger" ? "text-jn-danger" : "text-jn-text-3"} />} onClose={onClose}
-      footer={<><JnButton kind="ghost" onClick={onClose}>关闭</JnButton>{action && <JnButton kind="primary" onClick={action.onClick}>{action.label}</JnButton>}</>}>
+      footer={<><JnButton kind="ghost" onClick={onClose}>{t("关闭")}</JnButton>{action && <JnButton kind="primary" onClick={action.onClick}>{action.label}</JnButton>}</>}>
       <Warning>{message}</Warning>
     </Modal>
   )
 }
 
 export function RenameDialog({ connection, busy, onClose, onSave }: { connection: Connection; busy: boolean; onClose: () => void; onSave: (name: string, slug: string) => void }) {
+  const { t } = useI18n()
   const [name, setName] = useState(connection.baseName)
   const [slug, setSlug] = useState(connection.slug ?? "")
   const reserved = ["route", "auto", "jolu", "group", "default"].includes(slug.trim())
   const invalid = !!slug && (!/^[a-z0-9-]+$/.test(slug) || slug.startsWith("-") || reserved)
   return (
-    <Modal busy={busy} title="重命名来源" onClose={onClose}
-      footer={<><JnButton kind="ghost" disabled={busy} onClick={onClose}>取消</JnButton><JnButton kind="primary" disabled={busy || invalid || !name.trim()} onClick={() => onSave(name.trim(), slug.trim())}>保存</JnButton></>}>
-      <FormField label="显示名称" hint="只改显示名；已接入的工具不受影响。">
+    <Modal busy={busy} title={t("重命名来源")} onClose={onClose}
+      footer={<><JnButton kind="ghost" disabled={busy} onClick={onClose}>{t("取消")}</JnButton><JnButton kind="primary" disabled={busy || invalid || !name.trim()} onClick={() => onSave(name.trim(), slug.trim())}>{t("保存")}</JnButton></>}>
+      <FormField label={t("显示名称")} hint={t("只改显示名；已接入的工具不受影响。")}>
         <Input autoFocus value={name} onChange={(event) => setName(event.target.value)} />
       </FormField>
-      <FormField label="菜单 id" htmlFor="gateway-rename-slug"
-        error={invalid ? (reserved ? `「${slug}」是保留字，建议改用 ${slug}-src` : "只能使用小写字母、数字和连字符，不能以连字符开头。") : undefined}
-        hint="Agent 配置里存的是这个 id；改 id 后旧 id 会返回 404">
+      <FormField label={t("菜单 id")} htmlFor="gateway-rename-slug"
+        error={invalid ? (reserved ? t("「{slug}」是保留字，建议改用 {alt}", { slug, alt: `${slug}-src` }) : t("只能使用小写字母、数字和连字符，不能以连字符开头。")) : undefined}
+        hint={t("Agent 配置里存的是这个 id；改 id 后旧 id 会返回 404")}>
         <Input id="gateway-rename-slug" value={slug} onChange={(event) => setSlug(event.target.value)} invalid={invalid} />
       </FormField>
     </Modal>
@@ -89,6 +92,7 @@ export function RenameDialog({ connection, busy, onClose, onSave }: { connection
  * 平时 7 天自动刷新一次；从没拉到过时用内置快照。
  */
 export function ModelsMetaRefresh() {
+  const { t, intlLocale } = useI18n()
   const [status, setStatus] = useState<[number, number] | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -98,10 +102,14 @@ export function ModelsMetaRefresh() {
   }, [])
   if (!isTauri) return null
   const [fetched, count] = status ?? [0, 0]
-  const text = !status ? "读取中…" : fetched === 0 ? `内置快照（${count} 个模型）` : `${new Date(fetched).toLocaleString("zh-CN", { hour12: false })} 拉取（${count} 个模型）`
+  const text = !status
+    ? t("读取中…")
+    : fetched === 0
+      ? t("内置快照（{count} 个模型）", { count })
+      : t("{time} 拉取（{count} 个模型）", { time: new Date(fetched).toLocaleString(intlLocale, { hour12: false }), count })
   return (
     <span className="flex items-center gap-1.5 text-[11px] text-jn-text-3">
-      <span className="min-w-0 truncate">模型元数据：{error ?? text}</span>
+      <span className="min-w-0 truncate">{t("模型元数据：{detail}", { detail: error ?? text })}</span>
       <button type="button" disabled={busy} className="shrink-0 font-semibold text-jn-primary-ink disabled:opacity-50"
         onClick={async () => {
           setBusy(true)
@@ -110,31 +118,32 @@ export function ModelsMetaRefresh() {
             const [total, at] = await gatewayApi.modelsDevRefresh()
             setStatus([at, total])
           } catch (reason) {
-            setError(`刷新失败：${String(reason)}`)
+            setError(t("刷新失败：{reason}", { reason: translateDynamic(String(reason)) }))
           } finally {
             setBusy(false)
           }
         }}>
-        {busy ? "刷新中…" : "立即刷新"}
+        {busy ? t("刷新中…") : t("立即刷新")}
       </button>
     </span>
   )
 }
 
 export function CatalogDialog({ models, onClose }: { models: CatalogModelDto[]; onClose: () => void }) {
+  const { t } = useI18n()
   const toast = useToast()
   return (
-    <Modal title="模型池里的模型" onClose={onClose} footer={<JnButton kind="ghost" onClick={onClose}>关闭</JnButton>}>
-      <p className="text-[12px] text-jn-text-3">复制「来源/模型」填入调用工具</p>
+    <Modal title={t("模型池里的模型")} onClose={onClose} footer={<JnButton kind="ghost" onClick={onClose}>{t("关闭")}</JnButton>}>
+      <p className="text-[12px] text-jn-text-3">{t("复制「来源/模型」填入调用工具")}</p>
       <div className="flex max-h-[50vh] flex-col gap-0.5 overflow-y-auto">
         {models.map((model) => (
           <div key={model.id} className="flex items-center gap-2 rounded-[12px] bg-jn-well px-3 py-2">
             <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-jn-text">{model.id}</span>
             <button type="button" className="shrink-0 text-[11px] font-semibold text-jn-primary-ink"
-              onClick={() => { void navigator.clipboard.writeText(model.id).then(() => toast.success("模型名已复制"), () => toast.danger("复制失败，请重试")) }}>
-              复制模型名
+              onClick={() => { void navigator.clipboard.writeText(model.id).then(() => toast.success(t("模型名已复制")), () => toast.danger(t("复制失败，请重试"))) }}>
+              {t("复制模型名")}
             </button>
-            <span className={cn("shrink-0 text-[11px]", model.status === "connected" ? "text-jn-text-3" : "text-jn-danger")}>{model.status === "connected" ? model.source : "未连接"}</span>
+            <span className={cn("shrink-0 text-[11px]", model.status === "connected" ? "text-jn-text-3" : "text-jn-danger")}>{model.status === "connected" ? model.source : t("未连接")}</span>
           </div>
         ))}
       </div>

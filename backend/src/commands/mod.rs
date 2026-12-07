@@ -115,6 +115,7 @@ pub(crate) fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + S
         island_window::island_drag, panel::main_drag, island_window::island_position,
         island_window::set_island_visibility, island_window::island_action, island_window::island_topmost,
         preferences::set_dock_enabled, preferences::set_island_horizontal_dock_full, preferences::set_theme,
+        preferences::set_language,
         preferences::set_display_preferences, island_window::set_island_style, island_window::set_island_linkage,
         island_window::set_main_context, island_window::main_context, panel::open_main_section,
         panel::open_main_session, panel::open_main_usage, panel::open_main_automation_new,

@@ -1,4 +1,5 @@
 import type { GatewayMode, GatewayStatusDto, WiringStatusDto } from "./gatewayApi"
+import { i18nKey, t } from "../i18n/core.ts"
 
 /**
  * 网关页面的纯逻辑（画板 161–166；测试见 `gatewayPage.test.mjs`）。
@@ -27,11 +28,12 @@ export const AGENT_LABELS: Readonly<Record<string, string>> = {
   continue: "Continue",
   cline: "Cline",
   copilot: "GitHub Copilot",
-  gateway: "模型路由",
+  gateway: i18nKey("模型路由"),
 }
 
 export function agentLabel(agent: string): string {
-  return AGENT_LABELS[agent] ?? agent
+  const label = AGENT_LABELS[agent]
+  return label ? t(label) : agent
 }
 
 export type Tone = "on" | "muted" | "danger"
@@ -43,25 +45,25 @@ export interface StatusLine {
 
 /** 网关运行状态行：启用 / 关闭 / 模式未知 三种情况各自成句。 */
 export function gatewayRunLine(status: GatewayStatusDto | null): StatusLine {
-  if (!status) return { text: "读取中…", tone: "muted" }
+  if (!status) return { text: t("读取中…"), tone: "muted" }
   if (status.mode === "relay") {
     return status.enabled
-      ? { text: "模型转发已开启", tone: "on" }
-      : { text: "模型转发未启动，请重新开启", tone: "danger" }
+      ? { text: t("模型转发已开启"), tone: "on" }
+      : { text: t("模型转发未启动，请重新开启"), tone: "danger" }
   }
-  if (status.mode === "observe") return { text: "未开启模型转发", tone: "muted" }
-  return { text: "暂时无法确认运行状态，请刷新", tone: "danger" }
+  if (status.mode === "observe") return { text: t("未开启模型转发"), tone: "muted" }
+  return { text: t("暂时无法确认运行状态，请刷新"), tone: "danger" }
 }
 
 /** 某个工具的接线摘要：已接入 / 未接入 / 无法接入（附原因）。 */
 export function wiringLine(entry: WiringStatusDto): StatusLine {
   if (entry.wired) {
-    return { text: "已接入网关", tone: "on" }
+    return { text: t("已接入网关"), tone: "on" }
   }
   if (entry.reason) {
-    return { text: entry.reason, tone: "muted" }
+    return { text: t(entry.reason), tone: "muted" }
   }
-  return { text: "未接入", tone: "muted" }
+  return { text: t("未接入"), tone: "muted" }
 }
 
 /** 已接入的工具数（页签上的计数用）。 */
@@ -83,8 +85,8 @@ export function canEscape(status: GatewayStatusDto | null): boolean {
 /** 熔断说明：关闭自动逃生时必须明确告诉用户「不会自动切回」。 */
 export function circuitText(status: GatewayStatusDto | null): string {
   if (!status) return ""
-  const base = `连续失败 ${status.circuit_threshold} 次后自动切回直连`
-  return status.auto_escape ? base : `${base}（当前已关闭自动逃生，只能手动切回）`
+  const base = t("连续失败 {count} 次后自动切回直连", { count: status.circuit_threshold })
+  return status.auto_escape ? base : t("{base}（当前已关闭自动逃生，只能手动切回）", { base })
 }
 
 /** 来源选择不等于调用就绪；授权与适配状态单独展示，不能把开关永久锁死。 */
@@ -108,7 +110,7 @@ export function attemptLabels(rows: readonly { id?: number; ts: number; request_
   for (const list of groups.values()) {
     if (list.length < 2) continue
     list.sort((a, b) => a.id - b.id)
-    list.forEach((row, index) => labels.set(row.id, `第 ${index + 1}/${list.length} 次`))
+    list.forEach((row, index) => labels.set(row.id, t("第 {index}/{total} 次", { index: index + 1, total: list.length })))
   }
   return labels
 }

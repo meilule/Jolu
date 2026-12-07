@@ -1,3 +1,5 @@
+import { i18nKey, t } from "../../i18n/core.ts"
+
 /**
  * 从本机导入（P4.3 + Magpie 一/二期）的纯逻辑：按来源分类、类型子分组、去重、按来源勾选与汇总文案。
  *
@@ -148,7 +150,7 @@ export function buildSourceTabs(
   }
   const ordered = [...knownSources].sort((a, b) => sourceRank(a) - sourceRank(b))
   return [
-    { key: "all", label: "全部", count: totalDrafts },
+    { key: "all", label: t("全部"), count: totalDrafts },
     ...ordered.map((source) => ({
       key: source,
       label: sourceLabel(source),
@@ -209,15 +211,15 @@ export function draftSubtitle(draft: ImportDraft): string {
   const accountRepeated = Boolean(account) && draft.name.includes(account)
   if (isLocalClientLink(draft)) {
     return account && !accountRepeated
-      ? `${account} · 只读关联本机客户端登录`
-      : "只读关联本机客户端登录（不修改原客户端）"
+      ? t("{account} · 只读关联本机客户端登录", { account })
+      : t("只读关联本机客户端登录（不修改原客户端）")
   }
   if (isSubscriptionHandover(draft)) {
     const modeNote = draft.platform === "qoder"
-      ? "设备令牌接管（导入时在线核验并按需刷新）"
+      ? t("设备令牌接管（导入时在线核验并按需刷新）")
       : draft.platform === "codex"
-        ? "OAuth 订阅接管（导入时刷新并轮换令牌）"
-        : "订阅会话接管（导入时在线验证身份）"
+        ? t("OAuth 订阅接管（导入时刷新并轮换令牌）")
+        : t("订阅会话接管（导入时在线验证身份）")
     return account && !accountRepeated ? `${account} · ${modeNote}` : modeNote
   }
   return account && !accountRepeated ? account : draft.from
@@ -273,10 +275,10 @@ export function formatSelectionFooter(
   selected: ReadonlySet<string>,
   total: number,
 ): string {
-  if (selected.size === 0) return "勾选要导入的条目"
+  if (selected.size === 0) return t("勾选要导入的条目")
   const parts = selectedSourceBreakdown(groups, selected).map((item) => `${item.label} ${item.count}`)
-  const head = `已选 ${selected.size} / ${total}`
-  return parts.length > 0 ? `${head}（${parts.join(" · ")}）` : head
+  const head = t("已选 {selected} / {total}", { selected: selected.size, total })
+  return parts.length > 0 ? t("{head}（{parts}）", { head, parts: parts.join(" · ") }) : head
 }
 
 /** 切换某个草稿集合的全部勾选状态，不影响集合之外的已选项 */
@@ -326,18 +328,18 @@ export function connectionDisplayName(created: string): string {
 }
 
 export function importToastTitle(created: readonly string[]): string {
-  return `已导入 ${created.length} 个连接`
+  return t("已导入 {count} 个连接", { count: created.length })
 }
 
 export function importToastDetail(created: readonly string[]): string | undefined {
   const names = created.map(connectionDisplayName)
-  return names.length > 0 ? names.join("、") : undefined
+  return names.length > 0 ? names.join(t("、")) : undefined
 }
 
 /** 空状态引导：各来源的配置文件位置；Jolu 只读原文，不改写这些文件 */
 export const SOURCE_PATHS: readonly { source: string; label: string; path: string }[] = [
-  { source: "magpie", label: "Magpie", path: "~/.config/magpie（含 providers / logins / plugin-auth，便携版可手选目录或 .magpie-backup）" },
-  { source: "cc-switch", label: "CC Switch", path: "~/.cc-switch/cc-switch.db（旧版为 config.json）" },
-  { source: "claude-code", label: "Claude Code", path: "~/.claude/settings.json 的 env" },
-  { source: "codex", label: "Codex", path: "~/.codex/config.toml 与 auth.json" },
+  { source: "magpie", label: "Magpie", path: i18nKey("~/.config/magpie（含 providers / logins / plugin-auth，便携版可手选目录或 .magpie-backup）") },
+  { source: "cc-switch", label: "CC Switch", path: i18nKey("~/.cc-switch/cc-switch.db（旧版为 config.json）") },
+  { source: "claude-code", label: "Claude Code", path: i18nKey("~/.claude/settings.json 的 env") },
+  { source: "codex", label: "Codex", path: i18nKey("~/.codex/config.toml 与 auth.json") },
 ]

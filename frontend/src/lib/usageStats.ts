@@ -2,6 +2,7 @@
  * 用量统计页（Jolu.pen 模块 C，画板 30–39）的纯逻辑：日期范围、数值格式、日历与状态文案。
  * 数值缺失一律返回「—」，不当成 0（画板 38「统计口径」）。
  */
+import { i18nKey, t } from "../i18n/core.ts"
 import { shortModelName } from "./modelName.ts"
 
 export const DASH = "—"
@@ -48,30 +49,30 @@ export interface RangePreset {
  * 近 N 天都包含今天，与「今日已过部分也算一天」的直觉一致。
  */
 export const RANGE_PRESETS: readonly RangePreset[] = [
-  { key: "today", label: "今天", range: (now) => ({ start: dateKey(now), end: dateKey(now) }) },
+  { key: "today", label: i18nKey("今天"), range: (now) => ({ start: dateKey(now), end: dateKey(now) }) },
   {
     key: "yesterday-today",
-    label: "昨天–今天",
+    label: i18nKey("昨天–今天"),
     range: (now) => ({ start: addDays(dateKey(now), -1), end: dateKey(now) }),
   },
   {
     key: "last-3",
-    label: "近 3 天",
+    label: i18nKey("近 3 天"),
     range: (now) => ({ start: addDays(dateKey(now), -2), end: dateKey(now) }),
   },
   {
     key: "last-7",
-    label: "近 7 天",
+    label: i18nKey("近 7 天"),
     range: (now) => ({ start: addDays(dateKey(now), -6), end: dateKey(now) }),
   },
   {
     key: "this-month",
-    label: "本月",
+    label: i18nKey("本月"),
     range: (now) => ({ start: dateKey(new Date(now.getFullYear(), now.getMonth(), 1)), end: dateKey(now) }),
   },
   {
     key: "last-month",
-    label: "上月",
+    label: i18nKey("上月"),
     range: (now) => ({
       start: dateKey(new Date(now.getFullYear(), now.getMonth() - 1, 1)),
       end: dateKey(new Date(now.getFullYear(), now.getMonth(), 0)),
@@ -79,7 +80,7 @@ export const RANGE_PRESETS: readonly RangePreset[] = [
   },
   {
     key: "last-month-to-today",
-    label: "上月–今天",
+    label: i18nKey("上月–今天"),
     range: (now) => ({ start: dateKey(new Date(now.getFullYear(), now.getMonth() - 1, 1)), end: dateKey(now) }),
   },
 ]
@@ -104,7 +105,7 @@ function monthDay(key: string): string {
 /** 筛选按钮文案：今天 / 10/15 / 10/15—10/21 */
 export function rangeLabel(range: DateRange, now: Date = new Date()): string {
   const today = dateKey(now)
-  if (range.start === today && range.end === today) return "今天"
+  if (range.start === today && range.end === today) return t("今天")
   if (range.start === range.end) return monthDay(range.start)
   return `${monthDay(range.start)}—${monthDay(range.end)}`
 }
@@ -136,22 +137,23 @@ export function monthGrid(year: number, month: number): (string | null)[][] {
 
 /** 时区说明：Asia/Shanghai → 上海；没有中文名的时区直接显示 IANA 名 */
 const ZONE_NAMES: Record<string, string> = {
-  "Asia/Shanghai": "上海",
-  "Asia/Chongqing": "重庆",
-  "Asia/Urumqi": "乌鲁木齐",
-  "Asia/Hong_Kong": "香港",
-  "Asia/Macau": "澳门",
-  "Asia/Taipei": "台北",
-  "Asia/Tokyo": "东京",
-  "Asia/Seoul": "首尔",
-  "Asia/Singapore": "新加坡",
-  "Europe/London": "伦敦",
-  "America/New_York": "纽约",
-  "America/Los_Angeles": "洛杉矶",
+  "Asia/Shanghai": i18nKey("上海"),
+  "Asia/Chongqing": i18nKey("重庆"),
+  "Asia/Urumqi": i18nKey("乌鲁木齐"),
+  "Asia/Hong_Kong": i18nKey("香港"),
+  "Asia/Macau": i18nKey("澳门"),
+  "Asia/Taipei": i18nKey("台北"),
+  "Asia/Tokyo": i18nKey("东京"),
+  "Asia/Seoul": i18nKey("首尔"),
+  "Asia/Singapore": i18nKey("新加坡"),
+  "Europe/London": i18nKey("伦敦"),
+  "America/New_York": i18nKey("纽约"),
+  "America/Los_Angeles": i18nKey("洛杉矶"),
 }
 
 export function zoneName(zone: string): string {
-  return ZONE_NAMES[zone] ?? zone
+  const name = ZONE_NAMES[zone]
+  return name ? t(name) : zone
 }
 
 export function utcOffsetLabel(date: Date = new Date()): string {
@@ -165,9 +167,9 @@ export function utcOffsetLabel(date: Date = new Date()): string {
 
 export function localZone(): string {
   try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || "本地"
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || t("本地")
   } catch {
-    return "本地"
+    return t("本地")
   }
 }
 
@@ -201,9 +203,9 @@ export function providerTokenCell(row: {
   if (row.known_requests >= row.requests) return { value: formatTokens(row.tokens ?? row.known_tokens), note: null }
   // 部分覆盖：主数字换成已知小计，副标注说明它覆盖了多少条，避免被读成整组总量
   if (row.known_requests > 0) {
-    return { value: formatTokens(row.known_tokens), note: `${row.known_requests} / ${row.requests} 条有 Token` }
+    return { value: formatTokens(row.known_tokens), note: t("{known} / {total} 条有 Token", { known: row.known_requests, total: row.requests }) }
   }
-  return { value: DASH, note: `0 / ${row.requests} 条有 Token` }
+  return { value: DASH, note: t("{known} / {total} 条有 Token", { known: 0, total: row.requests }) }
 }
 
 /** 估算费用：≥1 美元两位小数，不足 1 美元三位小数（单次调用常见 $0.026） */
@@ -254,17 +256,17 @@ export function formatUnitPrice(usdPerMillion: number | null | undefined, fx: { 
 }
 
 export function billingModeLabel(mode?: string | null): string {
-  if (mode === "subscription") return "订阅等价"
-  if (mode === "free") return "免费 / $0"
-  if (mode === "api") return "API 实付"
-  return "自动"
+  if (mode === "subscription") return t("订阅等价")
+  if (mode === "free") return t("免费 / $0")
+  if (mode === "api") return t("API 实付")
+  return t("自动")
 }
 
 export function callSourceLabel(source?: string | null): string {
-  if (!source) return "本机日志"
-  if (source.startsWith("gateway")) return "模型路由"
-  if (source.startsWith("native:")) return "原生采集"
-  return "本机日志"
+  if (!source) return t("本机日志")
+  if (source.startsWith("gateway")) return t("模型路由")
+  if (source.startsWith("native:")) return t("原生采集")
+  return t("本机日志")
 }
 
 export function unpricedReasonText(row: {
@@ -275,15 +277,15 @@ export function unpricedReasonText(row: {
   const name = row.upstream_model || row.model
   switch (row.unpriced_reason) {
     case "no_usage":
-      return "该调用上游未返回可用 Token，无法估算费用"
+      return t("该调用上游未返回可用 Token，无法估算费用")
     case "partial_usage":
-      return "该调用仅记录了部分 Token 分项，缺少输入或输出计数，无法估算费用"
+      return t("该调用仅记录了部分 Token 分项，缺少输入或输出计数，无法估算费用")
     case "no_model":
-      return "该记录没有模型信息，无法估算费用"
+      return t("该记录没有模型信息，无法估算费用")
     case "no_price":
-      return name ? `「${name}」未收录价目，可在价目管理中补价或设置同价映射` : "未收录价目，无法估算费用"
+      return name ? t("「{name}」未收录价目，可在价目管理中补价或设置同价映射", { name }) : t("未收录价目，无法估算费用")
     default:
-      return name ? `「${name}」未收录价目或用量不完整，无法估算费用` : "该记录没有模型信息，无法估算费用"
+      return name ? t("「{name}」未收录价目或用量不完整，无法估算费用", { name }) : t("该记录没有模型信息，无法估算费用")
   }
 }
 
@@ -308,13 +310,13 @@ export function formatSeconds(ms: number | null | undefined, spaced = false): st
 export function formatMinutes(minutes: number): string {
   const h = Math.floor(minutes / 60)
   const m = minutes % 60
-  return h ? `${h} 小时 ${m} 分` : `${m} 分`
+  return h ? t("{h} 小时 {m} 分", { h, m }) : t("{m} 分", { m })
 }
 
 export function bucketLabel(bucket: "1h" | "2h" | "day" | "week"): string {
-  if (bucket === "1h") return "每小时"
-  if (bucket === "2h") return "每 2 小时"
-  return bucket === "day" ? "每天" : "每周"
+  if (bucket === "1h") return t("每小时")
+  if (bucket === "2h") return t("每 2 小时")
+  return bucket === "day" ? t("每天") : t("每周")
 }
 
 /** 输出 TPS：输出 Token ÷（总耗时 − 首字）。任一缺失或差值不为正时未知 */
@@ -358,11 +360,19 @@ export function overallSpeed(row: { output: number | null; duration_ms: number |
   return row.output / (row.duration_ms / 1000)
 }
 
-const EFFORT_LABELS: Record<string, string> = { minimal: "最低", low: "低", medium: "中", high: "高", xhigh: "极高", max: "最高" }
+const EFFORT_LABELS: Record<string, string> = {
+  minimal: i18nKey("最低"),
+  low: i18nKey("低"),
+  medium: i18nKey("中"),
+  high: i18nKey("高"),
+  xhigh: i18nKey("极高"),
+  max: i18nKey("最高"),
+}
 
 export function effortLabel(effort: string | null): string {
   if (!effort) return DASH
-  return EFFORT_LABELS[effort.toLowerCase()] ?? effort
+  const key = EFFORT_LABELS[effort.toLowerCase()]
+  return key ? t(key) : effort
 }
 
 /**
@@ -376,18 +386,18 @@ export function effortLabel(effort: string | null): string {
 export type CallStatusTone = "ok" | "error" | "muted"
 
 export function callStatus(row: { failed: boolean; cancelled?: boolean; unknown?: boolean; status_code: number | null }): { label: string; tone: CallStatusTone } {
-  if (row.cancelled) return { label: "已取消", tone: "muted" }
-  if (row.unknown && !row.failed) return { label: "状态未知", tone: "muted" }
-  if (!row.failed) return { label: "成功", tone: "ok" }
-  if (row.status_code === 429) return { label: "429 限流", tone: "error" }
-  if (row.status_code === 408 || row.status_code === 504) return { label: "超时", tone: "error" }
-  if (row.status_code !== null) return { label: `失败 ${row.status_code}`, tone: "error" }
-  return { label: "失败", tone: "error" }
+  if (row.cancelled) return { label: t("已取消"), tone: "muted" }
+  if (row.unknown && !row.failed) return { label: t("状态未知"), tone: "muted" }
+  if (!row.failed) return { label: t("成功"), tone: "ok" }
+  if (row.status_code === 429) return { label: t("429 限流"), tone: "error" }
+  if (row.status_code === 408 || row.status_code === 504) return { label: t("超时"), tone: "error" }
+  if (row.status_code !== null) return { label: t("失败 {code}", { code: row.status_code }), tone: "error" }
+  return { label: t("失败"), tone: "error" }
 }
 
 /** 模型展示名：claude-sonnet-4-5 → Claude Sonnet 4.5，gpt-5-mini → GPT-5 mini；完整名放悬浮提示 */
 export function modelDisplayName(model: string | null): string {
-  if (!model) return "未知模型"
+  if (!model) return t("未知模型")
   const name = shortModelName(model)
   const parts = name.split("-").filter(Boolean)
   if (parts[0]?.toLowerCase() === "gpt" && parts.length > 1) {
@@ -435,6 +445,12 @@ export function calendarWeeks(firstDate: string, lastDate: string): (string | nu
   return weeks
 }
 
+const MONTH_NAMES = [
+  i18nKey("1月"), i18nKey("2月"), i18nKey("3月"), i18nKey("4月"),
+  i18nKey("5月"), i18nKey("6月"), i18nKey("7月"), i18nKey("8月"),
+  i18nKey("9月"), i18nKey("10月"), i18nKey("11月"), i18nKey("12月"),
+] as const
+
 /** 月份标签放在该月第一个周一所在的列（与画板 32 一致）；第一列显示起始月份 */
 export function monthLabels(weeks: (string | null)[][]): { column: number; label: string }[] {
   const out: { column: number; label: string }[] = []
@@ -443,7 +459,10 @@ export function monthLabels(weeks: (string | null)[][]): { column: number; label
     if (!monday) return
     const month = monday.slice(0, 7)
     const previous = column ? weeks[column - 1][0]?.slice(0, 7) : null
-    if (column === 0 || month !== previous) out.push({ column, label: `${Number(monday.slice(5, 7))}月` })
+    if (column === 0 || month !== previous) {
+      const monthName = MONTH_NAMES[Number(monday.slice(5, 7)) - 1]
+      out.push({ column, label: monthName ? t(monthName) : monday.slice(5, 7) })
+    }
   })
   // 第一列和下一个月标签相邻时去掉第一列，避免文字重叠
   if (out.length > 1 && out[1].column - out[0].column < 2) out.shift()
@@ -489,27 +508,31 @@ export function unpricedNote(cost: {
 }): string {
   const total = cost.requests
   const priced = cost.priced_requests
-  if (priced === total) return `${priced} 次全部已计价 · 不含月费`
+  if (priced === total) return t("{priced} 次全部已计价 · 不含月费", { priced })
 
   const missingModels = unpricedModels(cost)
   const noUsage = cost.unpriced_no_usage ?? 0
-  const parts: string[] = [`已计价 ${priced} / ${total} 次`]
+  const parts: string[] = [t("已计价 {priced} / {total} 次", { priced, total })]
   if (missingModels.length > 0) {
-    parts.push(missingModels.length === 1 ? `未收录价目：${missingModels[0]}` : `${missingModels.length} 个模型未收录价目`)
+    parts.push(
+      missingModels.length === 1
+        ? t("未收录价目：{model}", { model: missingModels[0] })
+        : t("{count} 个模型未收录价目", { count: missingModels.length }),
+    )
   }
-  if (noUsage > 0) parts.push(`${noUsage} 次无用量`)
-  if ((cost.unpriced_partial ?? 0) > 0) parts.push(`${cost.unpriced_partial} 次分项不完整`)
-  return `${parts.join(" · ")} · 不含月费`
+  if (noUsage > 0) parts.push(t("{count} 次无用量", { count: noUsage }))
+  if ((cost.unpriced_partial ?? 0) > 0) parts.push(t("{count} 次分项不完整", { count: cost.unpriced_partial }))
+  return t("{summary} · 不含月费", { summary: parts.join(" · ") })
 }
 
 /**
  * 模型行悬停说明（4.4）：模型全名 + 价目出处与核对日期；未收录价目时如实说「未收录」，不编出处。
  */
 export function modelPriceTip(row: { model: string | null; price_source?: string | null; price_checked?: string | null }): string {
-  const name = row.model ?? "未知模型"
-  if (!row.price_source) return `${name}\n未收录价目：费用显示 —`
-  const checked = row.price_checked ? ` · 核对于 ${row.price_checked}` : ""
-  return `${name}\n价目来源：${row.price_source}${checked}`
+  const name = row.model ?? t("未知模型")
+  if (!row.price_source) return t("{name}\n未收录价目：费用显示 —", { name })
+  const checked = row.price_checked ? t(" · 核对于 {date}", { date: row.price_checked }) : ""
+  return t("{name}\n价目来源：{source}{checked}", { name, source: row.price_source, checked })
 }
 
 /**
@@ -526,6 +549,7 @@ export function collectionWarning(
   if (failed.length === 0) return null
   const last = status.last_success_ms
   const at = last ? new Date(last) : null
-  const when = at ? `（上次成功 ${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}）` : ""
-  return `本机记录采集失败，数据可能不完整${when}`
+  const time = at ? `${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}` : ""
+  const when = time ? t("（上次成功 {time}）", { time }) : ""
+  return t("本机记录采集失败，数据可能不完整{when}", { when })
 }

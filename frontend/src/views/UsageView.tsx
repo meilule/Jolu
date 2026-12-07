@@ -1,6 +1,7 @@
 import { ContentTransition } from "@/components/ui/LoadingSurface"
 import { useEffect, useState } from "react"
 import { CalendarDays } from "lucide-react"
+import { i18nKey, useI18n } from "@/i18n"
 import { api, isTauri, type StatsCallPageDto, type StatsFilterDto, type StatsModelRowDto, type StatsTrendBucketDto } from "@/lib/api"
 import { collectionWarning, dateKey, localZone, rangeLabel, rangeToMillis, todayRange, utcOffsetLabel, zoneName, type DateRange } from "@/lib/usageStats"
 import { useCostFx } from "@/lib/costCurrency"
@@ -27,9 +28,9 @@ import type { PlatformId } from "@/types"
 export type UsageTab = "overview" | "analysis" | "calls"
 
 const TABS: { value: UsageTab; label: string; icon: IconName }[] = [
-  { value: "overview", label: "概览", icon: "activity" },
-  { value: "analysis", label: "用量分析", icon: "navUsage" },
-  { value: "calls", label: "调用明细", icon: "list" },
+  { value: "overview", label: i18nKey("概览"), icon: "activity" },
+  { value: "analysis", label: i18nKey("用量分析"), icon: "navUsage" },
+  { value: "calls", label: i18nKey("调用明细"), icon: "list" },
 ]
 
 /** 调用明细的状态筛选：成功、失败（上游错误）、已取消；三者互斥 */
@@ -57,6 +58,7 @@ export function UsageView({ active, request, onOpenSession }: {
   /** 不带参数时只打开会话线程页 */
   onOpenSession: (target?: { platform: string; sessionId: string }) => void
 }) {
+  const { t } = useI18n()
   const toast = useToast()
   const conn = useConnections()
   const [tab, setTab] = useState<UsageTab>("overview")
@@ -181,13 +183,13 @@ export function UsageView({ active, request, onOpenSession }: {
   }
 
   const exportCsv = async () => {
-    if (!isTauri) return toast.info("浏览器预览不支持导出", "请在桌面应用中导出 CSV")
+    if (!isTauri) return toast.info(t("浏览器预览不支持导出"), t("请在桌面应用中导出 CSV"))
     setExporting(true)
     try {
       const result = await api.exportCallsCsv(callsFilter())
-      if (result) toast.success(`导出完成 · ${result.count} 条`, result.path)
+      if (result) toast.success(t("导出完成 · {count} 条", { count: result.count }), result.path)
     } catch (error) {
-      toast.danger("导出失败", error instanceof Error ? error.message : String(error))
+      toast.danger(t("导出失败"), error instanceof Error ? error.message : String(error))
     } finally {
       setExporting(false)
     }
@@ -221,7 +223,7 @@ export function UsageView({ active, request, onOpenSession }: {
 
   const dateButton = (calendar: boolean) => (
     <FilterTrigger
-      aria-label="日期范围"
+      aria-label={t("日期范围")}
       onClick={() => setPicking(true)}
       leading={calendar ? <CalendarDays aria-hidden className="size-4 text-jn-text-3" /> : undefined}
       trailingChevron={calendar}
@@ -236,13 +238,13 @@ export function UsageView({ active, request, onOpenSession }: {
         <Tabs
           value={tab}
           onChange={setTab}
-          items={TABS.map((t) => ({ key: t.value, label: t.label, icon: t.icon }))}
+          items={TABS.map((item) => ({ key: item.value, label: t(item.label), icon: item.icon }))}
         />
       </PageTabs>
 
       <PageActions>
         <Button kind="ghost" size="sm" icon="sliders" onClick={() => openPricing(null, "all", "catalog")}>
-          预算与价目
+          {t("预算与价目")}
         </Button>
         {tab === "calls" && (
           <Button
@@ -253,7 +255,7 @@ export function UsageView({ active, request, onOpenSession }: {
             disabled={exporting || !calls.data?.total_count}
             onClick={() => void exportCsv()}
           >
-            {exporting ? `导出 ${calls.data?.total_count ?? 0} 条…` : "导出 CSV"}
+            {exporting ? t("导出 {count} 条…", { count: calls.data?.total_count ?? 0 }) : t("导出 CSV")}
           </Button>
         )}
       </PageActions>
@@ -262,7 +264,7 @@ export function UsageView({ active, request, onOpenSession }: {
         <div className="flex flex-wrap items-center gap-2">
           {dateButton(true)}
           <MenuFilter
-            label="供应商筛选"
+            label={t("供应商筛选")}
             trailingChevron
             active={platform !== null}
             menuClassName="min-w-[240px]"
@@ -272,18 +274,18 @@ export function UsageView({ active, request, onOpenSession }: {
           />
           <AccountFilter accounts={accountsFor(conn.connections, platform)} value={accounts} onChange={setAccounts} />
           <MenuFilter
-            label="计费口径筛选"
+            label={t("计费口径筛选")}
             trailingChevron
             value={billingScope}
             options={[
-              { value: "all", label: "全部口径" },
-              { value: "api", label: "仅 API 实付" },
-              { value: "subscription", label: "仅订阅等价" },
+              { value: "all", label: t("全部口径") },
+              { value: "api", label: t("仅 API 实付") },
+              { value: "subscription", label: t("仅订阅等价") },
             ]}
             onChange={(v) => setBillingScope(v as "all" | "api" | "subscription")}
           />
           <span className="min-w-0 flex-1" />
-          <span className="text-xs text-jn-text-3">{range.end.slice(5).replace("-", "/")} · {zone}时区</span>
+          <span className="text-xs text-jn-text-3">{t("{date} · {zone}时区", { date: range.end.slice(5).replace("-", "/"), zone })}</span>
           <CurrencyPicker value={costCurrency} loading={fx.loading} onChange={(next) => void cfg.setCostCurrency(next)} hint={fx} />
           <RefreshButton loading={overview.refreshing} onClick={() => { overview.refresh(); if (tab === "analysis") { activity.refresh(); budgetStatus.refresh() } }} />
         </div>
@@ -291,7 +293,7 @@ export function UsageView({ active, request, onOpenSession }: {
         <div className="flex flex-wrap items-center gap-2">
           {dateButton(true)}
           <MenuFilter
-            label="供应商筛选"
+            label={t("供应商筛选")}
             trailingChevron
             active={platform !== null}
             menuClassName="min-w-[240px]"
@@ -301,28 +303,28 @@ export function UsageView({ active, request, onOpenSession }: {
           />
           <AccountFilter accounts={accountsFor(conn.connections, platform)} value={accounts} onChange={(next) => { setAccounts(next); setPage(1) }} />
           <MenuFilter
-            label="计费口径筛选"
+            label={t("计费口径筛选")}
             trailingChevron
             value={billingScope}
             options={[
-              { value: "all", label: "全部口径" },
-              { value: "api", label: "仅 API 实付" },
-              { value: "subscription", label: "仅订阅等价" },
+              { value: "all", label: t("全部口径") },
+              { value: "api", label: t("仅 API 实付") },
+              { value: "subscription", label: t("仅订阅等价") },
             ]}
             onChange={(v) => { setBillingScope(v as "all" | "api" | "subscription"); setPage(1) }}
           />
           <MenuFilter
-            label="模型筛选"
+            label={t("模型筛选")}
             trailingChevron
             value={model ?? ALL}
-            options={[{ value: ALL, label: "全部模型" }, ...(calls.data?.models ?? []).map((m) => ({ value: m, label: m }))]}
+            options={[{ value: ALL, label: t("全部模型") }, ...(calls.data?.models ?? []).map((m) => ({ value: m, label: m }))]}
             onChange={(v) => { setModel(v === ALL ? null : v); setPage(1) }}
           />
           <MenuFilter
-            label="状态筛选"
+            label={t("状态筛选")}
             trailingChevron
             value={status ?? ALL}
-            options={[{ value: ALL, label: "全部状态" }, { value: "success", label: "成功" }, { value: "error", label: "失败" }, { value: "cancelled", label: "已取消" }, { value: "unknown", label: "状态未知" }]}
+            options={[{ value: ALL, label: t("全部状态") }, { value: "success", label: t("成功") }, { value: "error", label: t("失败") }, { value: "cancelled", label: t("已取消") }, { value: "unknown", label: t("状态未知") }]}
             onChange={(v) => { setStatus(v === ALL ? null : (v as CallStatus)); setPage(1) }}
           />
           <Input
@@ -335,13 +337,13 @@ export function UsageView({ active, request, onOpenSession }: {
               setSearch(searchDraft)
               setPage(1)
             }}
-            placeholder="搜索调用 ID / 会话 ID，按 Enter 查询"
-            aria-label="搜索调用 ID 或会话 ID"
+            placeholder={t("搜索调用 ID / 会话 ID，按 Enter 查询")}
+            aria-label={t("搜索调用 ID 或会话 ID")}
             className="w-[240px] shrink-0 bg-jn-surface shadow-jn-surface"
           />
           <span className="min-w-0 flex-1" />
           <CurrencyPicker value={costCurrency} loading={fx.loading} onChange={(next) => void cfg.setCostCurrency(next)} hint={fx} />
-          <span className="hidden text-xs text-jn-text-3 xl:inline">时区 · {zone} {utcOffsetLabel()}</span>
+          <span className="hidden text-xs text-jn-text-3 xl:inline">{t("时区 · {zone} {offset}", { zone, offset: utcOffsetLabel() })}</span>
           <ResetButton onClick={resetCalls} />
           <RefreshButton loading={calls.refreshing} onClick={calls.refresh} />
         </div>
@@ -431,9 +433,14 @@ function CurrencyPicker({ value, loading, hint, onChange }: {
   hint: { rate: number; asOf: string; fallback: boolean; fixed?: boolean }
   onChange: (next: "USD" | "CNY") => void
 }) {
+  const { t } = useI18n()
   const title = value === "CNY"
-    ? `1 USD = ${hint.rate.toFixed(3)} CNY · ${hint.asOf}${hint.fallback ? "（离线参考价）" : ""}`
-    : "费用按美元显示（基准币种）"
+    ? t("1 USD = {rate} CNY · {asOf}{fallback}", {
+        rate: hint.rate.toFixed(3),
+        asOf: t(hint.asOf),
+        fallback: hint.fallback ? t("（离线参考价）") : "",
+      })
+    : t("费用按美元显示（基准币种）")
   return (
     <span className="inline-flex items-center gap-1.5" title={title}>
       <Tabs
@@ -448,7 +455,7 @@ function CurrencyPicker({ value, loading, hint, onChange }: {
       />
       {value === "CNY" && (
         <span className={hint.fallback ? "text-[11px] text-jn-danger" : hint.fixed ? "text-[11px] font-medium text-jn-primary-ink" : "text-[11px] text-jn-text-3"}>
-          {loading ? "汇率…" : hint.fallback ? "参考" : hint.fixed ? `固定 ${hint.rate.toFixed(2)}` : `≈${hint.rate.toFixed(2)}`}
+          {loading ? t("汇率…") : hint.fallback ? t("参考") : hint.fixed ? t("固定 {rate}", { rate: hint.rate.toFixed(2) }) : `≈${hint.rate.toFixed(2)}`}
         </span>
       )}
     </span>

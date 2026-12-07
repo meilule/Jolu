@@ -1,6 +1,7 @@
 import * as Menu from "@radix-ui/react-dropdown-menu"
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { createPortal } from "react-dom"
+import { i18nKey, useI18n } from "@/i18n"
 import { cn } from "@/lib/utils"
 import { useGlidePill } from "@/motion"
 import { api, isTauri, type SessionItemDto } from "@/lib/api"
@@ -83,6 +84,7 @@ function FieldSelect({ value, options, onChange, placeholder, label, disabled, i
   disabled?: boolean
   invalid?: boolean
 }) {
+  const { t } = useI18n()
   const glide = useGlidePill()
   const selected = options.find((o) => o.value === value)
   return (
@@ -110,7 +112,7 @@ function FieldSelect({ value, options, onChange, placeholder, label, disabled, i
                 </Menu.RadioItem>
               ))}
             </Menu.RadioGroup>
-          ) : <div className="px-2.5 py-1.5 text-xs text-jn-text-3">没有可选项</div>}
+          ) : <div className="px-2.5 py-1.5 text-xs text-jn-text-3">{t("没有可选项")}</div>}
         </Menu.Content>
       </Menu.Portal>
     </Menu.Root>
@@ -132,9 +134,9 @@ function CheckRow({ checked, disabled, onChange, title, note }: { checked: boole
 }
 
 const LAUNCH_OPTIONS: readonly { value: TaskForm["launch"]; label: string; icon: IconName }[] = [
-  { value: "now", label: "立即执行", icon: "play" },
-  { value: "schedule", label: "定时执行", icon: "clock" },
-  { value: "quota", label: "额度恢复后执行", icon: "hourglass" },
+  { value: "now", label: i18nKey("立即执行"), icon: "play" },
+  { value: "schedule", label: i18nKey("定时执行"), icon: "clock" },
+  { value: "quota", label: i18nKey("额度恢复后执行"), icon: "hourglass" },
 ]
 
 /** 新建 / 编辑任务弹窗（R1-27）：统一 `@/ui` `Dialog` + `OptionTile` 启动方式 + `Collapse` 高级设置。 */
@@ -144,6 +146,7 @@ export function TaskDialog({ request, onClose, onSaved, onBackToSession }: {
   onSaved: (id: number, launch: TaskInputDto["launch"]) => void
   onBackToSession: (session: SessionItemDto) => void
 }) {
+  const { t } = useI18n()
   const [form, setForm] = useState<TaskForm>(() => initialForm(request))
   const [submitted, setSubmitted] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -198,7 +201,7 @@ export function TaskDialog({ request, onClose, onSaved, onBackToSession }: {
   }, [form.connectionId])
 
   const account = accounts?.find((a) => a.id === form.connectionId)
-  const accountName = account?.name ?? "所选账号"
+  const accountName = account?.name ?? t("所选账号")
   const tip = quota ? quotaTip(quota, accountName, now) : null
   const quotaDisabled = tip?.disabled ? tip.body : null
   const errors: FormErrors = submitted ? validateForm(form, now, quotaDisabled) : {}
@@ -243,15 +246,15 @@ export function TaskDialog({ request, onClose, onSaved, onBackToSession }: {
     }
   }
 
-  const title = request.mode === "edit" ? "编辑任务" : fromSession ? "新建任务 · 来自会话" : "新建任务"
-  const primary = request.mode === "edit" ? "保存修改" : form.launch === "quota" ? "创建并等待" : "创建任务"
+  const title = request.mode === "edit" ? t("编辑任务") : fromSession ? t("新建任务 · 来自会话") : t("新建任务")
+  const primary = request.mode === "edit" ? t("保存修改") : form.launch === "quota" ? t("创建并等待") : t("创建任务")
   const accountOptions: Option[] = (accounts ?? []).map((a) => ({
     value: a.id,
     label: accountText(a.name, a.kind),
-    tag: a.current ? "当前登录" : undefined,
-    note: a.current ? undefined : `不是 ${toolName(form.platform)} 当前登录的账号，执行前需在供应商页启用`,
+    tag: a.current ? t("当前登录") : undefined,
+    note: a.current ? undefined : t("不是 {tool} 当前登录的账号，执行前需在供应商页启用", { tool: toolName(form.platform) }),
   }))
-  const modelOptions: Option[] = [{ value: "", label: `跟随 ${toolName(form.platform)} 默认`, note: "不指定模型参数" }, ...models.map((m) => ({ value: m, label: m }))]
+  const modelOptions: Option[] = [{ value: "", label: t("跟随 {tool} 默认", { tool: toolName(form.platform) }), note: t("不指定模型参数") }, ...models.map((m) => ({ value: m, label: m }))]
 
   return (
     <Dialog
@@ -262,40 +265,40 @@ export function TaskDialog({ request, onClose, onSaved, onBackToSession }: {
       bodyRef={scrollRef}
       width="lg"
       title={title}
-      description="配置执行工具、账号、项目目录与触发方式；本地任务由 Jolu 后台调度。"
+      description={t("配置执行工具、账号、项目目录与触发方式；本地任务由 Jolu 后台调度。")}
       footerStart={saveError ? <span role="alert" className="text-jn-danger">{saveError}</span> : undefined}
       actions={
         <>
           {fromSession && request.session ? (
-            <Button kind="ghost" size="md" disabled={saving} onClick={() => onBackToSession(request.session!)}>返回会话</Button>
+            <Button kind="ghost" size="md" disabled={saving} onClick={() => onBackToSession(request.session!)}>{t("返回会话")}</Button>
           ) : (
-            <Button kind="ghost" size="md" disabled={saving} onClick={onClose}>取消</Button>
+            <Button kind="ghost" size="md" disabled={saving} onClick={onClose}>{t("取消")}</Button>
           )}
           <Button kind="primary" size="md" icon="add" loading={saving} disabled={saving} onClick={() => void save()}>
-            {saving ? "正在保存…" : primary}
+            {saving ? t("正在保存…") : primary}
           </Button>
         </>
       }
     >
-      <Field label="任务名称 *" error={errors.name}>
-        <input value={form.name} onChange={(e) => set("name", e.target.value)} maxLength={80} placeholder="例如：完善登录页面" className={cn(INPUT, "placeholder:text-jn-text-3", errors.name && "border-jn-danger")} />
+      <Field label={t("任务名称 *")} error={errors.name}>
+        <input value={form.name} onChange={(e) => set("name", e.target.value)} maxLength={80} placeholder={t("例如：完善登录页面")} className={cn(INPUT, "placeholder:text-jn-text-3", errors.name && "border-jn-danger")} />
       </Field>
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <Field label="执行工具 *" note={tool && !tool.found ? `未检测到 ${toolName(form.platform)}，执行时会提示安装` : undefined}>
+        <Field label={t("执行工具 *")} note={tool && !tool.found ? t("未检测到 {tool}，执行时会提示安装", { tool: toolName(form.platform) }) : undefined}>
           <FieldSelect
-            label="执行工具"
+            label={t("执行工具")}
             value={form.platform}
-            placeholder="选择执行工具"
+            placeholder={t("选择执行工具")}
             onChange={(v) => setForm((f) => ({ ...f, platform: v as AutomationPlatform, connectionId: "", model: "", sessionId: null }))}
-            options={PLATFORMS.map((p) => ({ value: p, label: toolName(p), tag: "已适配", note: tools && !tools.find((t) => t.platform === p)?.found ? "本机未检测到" : undefined }))}
+            options={PLATFORMS.map((p) => ({ value: p, label: toolName(p), tag: t("已适配"), note: tools && !tools.find((item) => item.platform === p)?.found ? t("本机未检测到") : undefined }))}
           />
         </Field>
-        <Field label="执行账号 *" error={errors.connectionId} note={account && !account.current ? "执行时会检查账号；Jolu 不会自动切换原工具账号" : undefined}>
+        <Field label={t("执行账号 *")} error={errors.connectionId} note={account && !account.current ? t("执行时会检查账号；Jolu 不会自动切换原工具账号") : undefined}>
           <FieldSelect
-            label="执行账号"
+            label={t("执行账号")}
             value={form.connectionId}
-            placeholder={accounts === null ? "正在读取账号…" : accounts.length ? "请选择可用账号" : "没有可用账号"}
+            placeholder={accounts === null ? t("正在读取账号…") : accounts.length ? t("请选择可用账号") : t("没有可用账号")}
             onChange={(v) => set("connectionId", v)}
             options={accountOptions}
             invalid={!!errors.connectionId}
@@ -304,14 +307,14 @@ export function TaskDialog({ request, onClose, onSaved, onBackToSession }: {
       </div>
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <Field label="模型 *">
-          <FieldSelect label="模型" value={form.model} placeholder="选择账号后获取模型" disabled={!form.connectionId} onChange={(v) => set("model", v)} options={form.connectionId ? modelOptions : []} />
+        <Field label={t("模型 *")}>
+          <FieldSelect label={t("模型")} value={form.model} placeholder={t("选择账号后获取模型")} disabled={!form.connectionId} onChange={(v) => set("model", v)} options={form.connectionId ? modelOptions : []} />
         </Field>
-        <Field label="项目目录 *" error={errors.cwd}>
+        <Field label={t("项目目录 *")} error={errors.cwd}>
           <div className={cn(INPUT, "pr-1.5", errors.cwd && "border-jn-danger")}>
-            <input value={form.cwd} onChange={(e) => set("cwd", e.target.value)} placeholder="选择项目目录" className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-jn-text-3" />
-            <Tip label="选择目录">
-              <IconButton icon="openFolder" label="选择项目目录" size="sm" kind="ghost" onClick={() => void pickDir()} />
+            <input value={form.cwd} onChange={(e) => set("cwd", e.target.value)} placeholder={t("选择项目目录")} className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-jn-text-3" />
+            <Tip label={t("选择目录")}>
+              <IconButton icon="openFolder" label={t("选择项目目录")} size="sm" kind="ghost" onClick={() => void pickDir()} />
             </Tip>
           </div>
         </Field>
@@ -332,11 +335,11 @@ export function TaskDialog({ request, onClose, onSaved, onBackToSession }: {
         scroller={scrollRef.current}
       />
 
-      <Field label="执行内容 *" error={errors.prompt}>
+      <Field label={t("执行内容 *")} error={errors.prompt}>
         <textarea
           value={form.prompt}
           onChange={(e) => set("prompt", e.target.value)}
-          placeholder={form.sessionId ? "描述希望 AI 在这个会话中继续完成的任务……" : "描述希望 AI 完成的任务……"}
+          placeholder={form.sessionId ? t("描述希望 AI 在这个会话中继续完成的任务……") : t("描述希望 AI 完成的任务……")}
           className={cn("jn-interactive h-24 w-full resize-none rounded-[14px] border-[1.5px] border-transparent bg-jn-well p-3.5 text-xs leading-[1.6] text-jn-text outline-none placeholder:text-jn-text-3 focus:border-jn-primary focus:bg-jn-surface", errors.prompt && "border-jn-danger")}
         />
       </Field>
@@ -352,8 +355,8 @@ export function TaskDialog({ request, onClose, onSaved, onBackToSession }: {
         scroller={scrollRef.current}
       />
 
-      <Field label="启动方式" error={errors.launch}>
-        <div role="radiogroup" aria-label="启动方式" className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+      <Field label={t("启动方式")} error={errors.launch}>
+        <div role="radiogroup" aria-label={t("启动方式")} className="grid grid-cols-1 gap-2 sm:grid-cols-3">
           {LAUNCH_OPTIONS.map((item) => {
             const checked = form.launch === item.value
             const disabled = item.value === "quota" && !!quotaDisabled
@@ -361,7 +364,7 @@ export function TaskDialog({ request, onClose, onSaved, onBackToSession }: {
               <OptionTile
                 key={item.value}
                 active={checked}
-                label={item.label}
+                label={t(item.label)}
                 icon={item.icon}
                 disabled={disabled && !checked}
                 onClick={() => set("launch", item.value)}
@@ -374,69 +377,73 @@ export function TaskDialog({ request, onClose, onSaved, onBackToSession }: {
       <Collapse open={form.launch === "schedule"}>
         <div className="flex flex-col gap-3 rounded-[16px] border border-jn-line bg-jn-surface p-3.5">
           <div className={cn("grid gap-3", form.freq === "daily" ? "grid-cols-2" : "grid-cols-3")}>
-            <Field label="执行频率">
-              <FieldSelect label="执行频率" value={form.freq} placeholder="选择频率" onChange={(v) => set("freq", v as TaskForm["freq"])} options={[{ value: "once", label: "单次" }, { value: "daily", label: "每天" }, { value: "weekly", label: "每周" }]} />
+            <Field label={t("执行频率")}>
+              <FieldSelect label={t("执行频率")} value={form.freq} placeholder={t("选择频率")} onChange={(v) => set("freq", v as TaskForm["freq"])} options={[{ value: "once", label: t("单次") }, { value: "daily", label: t("每天") }, { value: "weekly", label: t("每周") }]} />
             </Field>
             {form.freq === "weekly" && (
-              <Field label="星期">
-                <FieldSelect label="星期" value={String(form.weekday)} placeholder="选择星期" onChange={(v) => set("weekday", Number(v))} options={WEEKDAYS.map((w, i) => ({ value: String(i + 1), label: w }))} />
+              <Field label={t("星期")}>
+                <FieldSelect label={t("星期")} value={String(form.weekday)} placeholder={t("选择星期")} onChange={(v) => set("weekday", Number(v))} options={WEEKDAYS.map((w, i) => ({ value: String(i + 1), label: t(w) }))} />
               </Field>
             )}
             {form.freq === "once" && (
-              <Field label="执行日期">
+              <Field label={t("执行日期")}>
                 <input type="date" value={form.date} min={dateKey(new Date())} onChange={(e) => set("date", e.target.value)} className={INPUT} />
               </Field>
             )}
-            <Field label="执行时间" error={errors.time}>
+            <Field label={t("执行时间")} error={errors.time}>
               <input type="time" value={form.time} onChange={(e) => set("time", e.target.value)} className={cn(INPUT, errors.time && "border-jn-danger")} />
             </Field>
           </div>
-          <Field label="时区" note="按本机时区调度">
-            <FieldSelect label="时区" value={form.timezone} placeholder="本机时区" onChange={(v) => set("timezone", v)} options={[{ value: localZone(), label: localZone(), note: "本机时区" }]} />
+          <Field label={t("时区")} note={t("按本机时区调度")}>
+            <FieldSelect label={t("时区")} value={form.timezone} placeholder={t("本机时区")} onChange={(v) => set("timezone", v)} options={[{ value: localZone(), label: localZone(), note: t("本机时区") }]} />
           </Field>
-          {next && <span className="text-xs font-medium text-jn-primary-ink">下次运行：{dayTime(next, now)}（{zoneName(form.timezone)}时间）</span>}
+          {next && <span className="text-xs font-medium text-jn-primary-ink">{t("下次运行：{time}（{zone}时间）", { time: dayTime(next, now), zone: zoneName(form.timezone) })}</span>}
         </div>
       </Collapse>
 
       <Collapse open={form.launch === "quota"}>
         {form.connectionId ? (
           quotaLoading && !quota ? (
-            <Banner tone="info">正在读取额度…</Banner>
+            <Banner tone="info">{t("正在读取额度…")}</Banner>
           ) : tip ? (
             <Banner tone={tip.disabled ? "danger" : "info"}>
               <span className="font-semibold">{tip.title}</span> — {tip.body}
             </Banner>
           ) : null
-        ) : <Banner tone="info">选择账号后读取额度：仅已适配且可读取额度的账号可选择此启动方式。</Banner>}
+        ) : <Banner tone="info">{t("选择账号后读取额度：仅已适配且可读取额度的账号可选择此启动方式。")}</Banner>}
       </Collapse>
 
       {fromSession && (
         <Banner tone="info">
-          <span className="font-semibold text-jn-primary-ink">已带入当前会话</span>：
+          <span className="font-semibold text-jn-primary-ink">{t("已带入当前会话")}</span>
+          {t("：", undefined, "colon-sep")}
           {request.session?.connection_id
-            ? "请填写任务内容与启动方式；创建前将验证账号与原会话是否兼容。"
-            : "请先选择执行账号、填写任务内容。当前会话未归属账号，创建前将验证账号与原会话是否兼容。"}
+            ? t("请填写任务内容与启动方式；创建前将验证账号与原会话是否兼容。")
+            : t("请先选择执行账号、填写任务内容。当前会话未归属账号，创建前将验证账号与原会话是否兼容。")}
         </Banner>
       )}
 
-      <CheckRow checked={form.autoResume} onChange={(v) => set("autoResume", v)} title="执行中额度耗尽时，等待恢复后自动继续" note="续跑能力以所选工具为准；不能安全续跑时保留记录并提示处理。" />
+      <CheckRow checked={form.autoResume} onChange={(v) => set("autoResume", v)} title={t("执行中额度耗尽时，等待恢复后自动继续")} note={t("续跑能力以所选工具为准；不能安全续跑时保留记录并提示处理。")} />
 
       <div>
         <button type="button" aria-expanded={advanced} onClick={() => setAdvanced((v) => !v)} className="jn-interactive flex h-8 items-center gap-2 rounded-[10px] px-1.5 text-left outline-none hover:bg-jn-well">
           <Icon name="next" size="sm" className={cn("text-jn-text-3 transition-transform", advanced && "rotate-90")} />
-          <span className="text-xs font-medium text-jn-text">高级设置</span>
-          <span className="text-[11px] text-jn-text-3">{form.deadline ? `等待至 ${dayTime(new Date(form.deadline).getTime(), now)}` : "不限等待时间"}{form.serialQueue ? " · 同账号顺序执行" : " · 同账号可并行"}</span>
+          <span className="text-xs font-medium text-jn-text">{t("高级设置")}</span>
+          <span className="text-[11px] text-jn-text-3">
+            {form.deadline ? t("等待至 {time}", { time: dayTime(new Date(form.deadline).getTime(), now) }) : t("不限等待时间")}
+            {form.serialQueue ? t(" · 同账号顺序执行") : t(" · 同账号可并行")}
+          </span>
         </button>
         <Collapse open={advanced}>
           <div className="mt-2 flex flex-col gap-3 rounded-[16px] border border-jn-line bg-jn-surface p-3.5">
-            <Field label="等待截止时间" error={errors.deadline}>
+            <Field label={t("等待截止时间")} error={errors.deadline}>
               <div className="grid grid-cols-2 gap-2">
                 <FieldSelect
-                  label="等待截止时间"
+                  label={t("等待截止时间")}
                   value={form.deadline ? "until" : "none"}
-                  placeholder="不限制"
+                  placeholder={t("不限制")}
                   onChange={(v) => set("deadline", v === "none" ? "" : `${dateKey(new Date(Date.now() + 86_400_000))}T09:00`)}
-                  options={[{ value: "none", label: "不限制" }, { value: "until", label: "指定截止时间" }]}
+                  options={[{ value: "none", label: t("不限制") }, { value: "until", label: t("指定截止时间") }]}
                 />
                 {form.deadline && <input type="datetime-local" value={form.deadline} onChange={(e) => set("deadline", e.target.value)} className={INPUT} />}
               </div>
@@ -444,20 +451,20 @@ export function TaskDialog({ request, onClose, onSaved, onBackToSession }: {
             <CheckRow
               checked={form.serialQueue}
               onChange={(v) => set("serialQueue", v)}
-              title="同一账号按队列顺序执行"
-              note={form.serialQueue ? "默认开启，暂停当前任务后再处理后续任务。" : "同账号任务可能同时运行并争用额度；同一工作目录仍按顺序执行。"}
+              title={t("同一账号按队列顺序执行")}
+              note={form.serialQueue ? t("默认开启，暂停当前任务后再处理后续任务。") : t("同账号任务可能同时运行并争用额度；同一工作目录仍按顺序执行。")}
             />
-            <span className="text-[11px] text-jn-text-3">到期仍不可用会标记「等待超时」并保留记录，等额度恢复。</span>
+            <span className="text-[11px] text-jn-text-3">{t("到期仍不可用会标记「等待超时」并保留记录，等额度恢复。")}</span>
           </div>
         </Collapse>
       </div>
 
       <span className="text-[11px] text-jn-text-3">
         {fromSession
-          ? "来源会话不会被替换为新会话。账号或项目发生变化时重新校验；需要用户重新选择时明确提示。"
+          ? t("来源会话不会被替换为新会话。账号或项目发生变化时重新校验；需要用户重新选择时明确提示。")
           : form.launch === "quota"
-            ? "额度恢复任务默认执行一次。仅已适配且可读取额度的账号可选择此启动方式。"
-            : "本地任务需要 Jolu 后台运行；所选账号必须是原工具当前登录的账号。"}
+            ? t("额度恢复任务默认执行一次。仅已适配且可读取额度的账号可选择此启动方式。")
+            : t("本地任务需要 Jolu 后台运行；所选账号必须是原工具当前登录的账号。")}
       </span>
     </Dialog>
   )
@@ -475,6 +482,7 @@ function SessionPicker({ form, open, onOpenChange, accountName, fromSession, onP
   root: HTMLElement | null
   scroller: HTMLElement | null
 }) {
+  const { t } = useI18n()
   const [query, setQuery] = useState("")
   const [sessions, setSessions] = useState<SessionItemDto[] | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -532,7 +540,7 @@ function SessionPicker({ form, open, onOpenChange, accountName, fromSession, onP
 
   return (
     <div ref={ref} className="relative flex flex-col gap-1.5">
-      <span className="text-xs font-medium text-jn-text-2">执行会话</span>
+      <span className="text-xs font-medium text-jn-text-2">{t("执行会话")}</span>
       <button
         ref={triggerRef}
         type="button"
@@ -542,17 +550,17 @@ function SessionPicker({ form, open, onOpenChange, accountName, fromSession, onP
       >
         <Icon name="navSessions" size="md" className="shrink-0 text-jn-primary-ink" />
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="truncate text-xs font-semibold text-jn-text">{form.sessionId ? (selected ? sessionTitle(selected) : `会话 ${shortId(form.sessionId)}`) : "新建会话"}</span>
+          <span className="truncate text-xs font-semibold text-jn-text">{form.sessionId ? (selected ? sessionTitle(selected) : t("会话 {id}", { id: shortId(form.sessionId) })) : t("新建会话")}</span>
           <span className="truncate text-[11px] text-jn-text-3">
             {form.sessionId
               ? `${project} · ${selected ? dayTime(selected.last_ts, Date.now()) : toolName(form.platform)} · ${shortId(form.sessionId)}`
-              : "从新的上下文开始"}
+              : t("从新的上下文开始")}
           </span>
         </span>
         <Icon name={open ? "collapse" : "expand"} size="sm" className="shrink-0 text-jn-text-3" />
       </button>
       <span className="text-[11px] text-jn-text-3">
-        {form.sessionId ? (fromSession ? "已从会话线程带入；执行时验证是否可在此会话继续。" : "将在此会话追加任务指令，保留已有上下文。") : "将新建会话执行任务。"}
+        {form.sessionId ? (fromSession ? t("已从会话线程带入；执行时验证是否可在此会话继续。") : t("将在此会话追加任务指令，保留已有上下文。")) : t("将新建会话执行任务。")}
       </span>
 
       {open && root && place && createPortal(
@@ -563,20 +571,27 @@ function SessionPicker({ form, open, onOpenChange, accountName, fromSession, onP
         >
           <label className="flex h-9 items-center gap-2 rounded-full border border-jn-primary bg-jn-surface px-3">
             <Icon name="search" size="sm" className="text-jn-text-3" />
-            <input autoFocus value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜索会话标题、ID 或正文" aria-label="搜索会话" className="min-w-0 flex-1 bg-transparent text-xs text-jn-text outline-none placeholder:text-jn-text-3" />
+            <input autoFocus value={query} onChange={(e) => setQuery(e.target.value)} placeholder={t("搜索会话标题、ID 或正文")} aria-label={t("搜索会话")} className="min-w-0 flex-1 bg-transparent text-xs text-jn-text outline-none placeholder:text-jn-text-3" />
             {query && (
-              <button type="button" aria-label="清除搜索" onClick={() => setQuery("")} className="text-jn-text-3 hover:text-jn-text">
+              <button type="button" aria-label={t("清除搜索")} onClick={() => setQuery("")} className="text-jn-text-3 hover:text-jn-text">
                 <Icon name="close" size="xs" />
               </button>
             )}
           </label>
           <button type="button" onClick={() => onPick(null)} className={cn("jn-interactive flex h-9 items-center gap-2.5 rounded-[10px] px-2.5 text-left outline-none hover:bg-jn-well", !form.sessionId && "bg-jn-primary-wash")}>
             <Icon name="add" size="sm" className="text-jn-primary-ink" />
-            <span className="text-xs font-medium text-jn-primary-ink">新建会话</span>
-            <span className="text-[11px] text-jn-text-3">从新的上下文开始</span>
+            <span className="text-xs font-medium text-jn-primary-ink">{t("新建会话")}</span>
+            <span className="text-[11px] text-jn-text-3">{t("从新的上下文开始")}</span>
           </button>
-          <span className="px-2.5 text-[11px] text-jn-text-3">{form.cwd ? `${project} · ` : ""}{sessions === null && !error ? "正在读取会话…" : `匹配 ${matches.length} 条会话`}</span>
-          {error && <span role="alert" className="px-2.5 text-xs text-jn-danger">会话读取失败：{error}</span>}
+          <span className="px-2.5 text-[11px] text-jn-text-3">
+            {form.cwd ? `${project} · ` : ""}
+            {sessions === null && !error
+              ? t("正在读取会话…")
+              : matches.length === 1
+                ? t("匹配 {count} 条会话", { count: matches.length }, "singular")
+                : t("匹配 {count} 条会话", { count: matches.length })}
+          </span>
+          {error && <span role="alert" className="px-2.5 text-xs text-jn-danger">{t("会话读取失败：{error}", { error })}</span>}
           <div className="flex max-h-[240px] min-h-0 shrink flex-col gap-0.5 overflow-y-auto">
             {matches.map((s) => {
               const usable = s.has_source
@@ -592,7 +607,7 @@ function SessionPicker({ form, open, onOpenChange, accountName, fromSession, onP
                   <Icon name={usable ? "navSessions" : "fileText"} size="sm" className="shrink-0 text-jn-text-3" />
                   <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                     <span className={cn("truncate text-xs", checked ? "font-semibold text-jn-primary-ink" : usable ? "text-jn-text" : "text-jn-text-3")}>{sessionTitle(s)}</span>
-                    <span className="truncate text-[11px] text-jn-text-3">{usable ? `${dayTime(s.last_ts, Date.now())} · ${shortId(s.session_id)}` : "仅用量记录 · 无法继续此会话"}</span>
+                    <span className="truncate text-[11px] text-jn-text-3">{usable ? `${dayTime(s.last_ts, Date.now())} · ${shortId(s.session_id)}` : t("仅用量记录 · 无法继续此会话")}</span>
                   </span>
                   {checked && <Icon name="check" size="sm" className="text-jn-primary-ink" />}
                   {!usable && <Icon name="info" size="sm" className="text-jn-text-3" />}

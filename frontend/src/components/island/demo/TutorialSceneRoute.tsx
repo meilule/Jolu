@@ -1,3 +1,4 @@
+import { useI18n } from "@/i18n"
 import { cn } from "@/lib/utils"
 import type { IslandLinkageDto } from "@/lib/api"
 import type { BotExpr } from "@/lib/botExpression"
@@ -26,6 +27,7 @@ export function TutorialSceneRoute({
   manualPokeExpr: BotExpr | null
   onPoke: () => void
 }) {
+  const { t } = useI18n()
   const flowOn = Boolean(linkage.show_route_flow)
   const stackOn = flowOn && Boolean(linkage.multi_tool_stack)
   const feedbackOn = Boolean(linkage.route_feedback)
@@ -75,7 +77,7 @@ export function TutorialSceneRoute({
               {isRerouting ? (
                 <>
                   <Icon name="warning" size="sm" className="text-jn-warning" />
-                  <span className="text-[13px] font-bold text-jn-warning">上游 429 限流 · 已自动改道</span>
+                  <span className="text-[13px] font-bold text-jn-warning">{t("上游 429 限流 · 已自动改道")}</span>
                   <span className="inline-flex items-center gap-1 rounded-full bg-jn-primary/20 px-2.5 py-0.5 text-[11px] font-semibold text-jn-primary">
                     <PlatformLogo platform="codex" size={13} className="!text-white" />
                     Codex
@@ -85,7 +87,7 @@ export function TutorialSceneRoute({
                 <>
                   <Icon name="check" size="sm" className="text-jn-primary" />
                   <PlatformLogo platform="codex" size={16} className="!text-white" />
-                  <span className="text-[13px] font-semibold">已稳定切至 Codex 通道</span>
+                  <span className="text-[13px] font-semibold">{t("已稳定切至 Codex 通道")}</span>
                   <AnimatedNumber
                     value={tokenVal}
                     format={(v) => `+${(v / 10).toFixed(1)}K`}
@@ -115,7 +117,7 @@ export function TutorialSceneRoute({
 
                   <span className="inline-flex h-7 items-center gap-1.5 rounded-full bg-white/12 px-2.5 text-xs font-semibold">
                     <i className="size-1.5 rounded-full bg-jn-primary" />
-                    主力分组 · Momo
+                    {t("主力分组 · Momo")}
                   </span>
                   <AnimatedNumber
                     value={tokenVal}
@@ -126,7 +128,7 @@ export function TutorialSceneRoute({
               ) : (
                 <>
                   <span className="text-[13px] font-semibold">Momo</span>
-                  <span className="tnum font-mono text-xs opacity-70">今日 1.86M</span>
+                  <span className="tnum font-mono text-xs opacity-70">{t("今日 1.86M")}</span>
                 </>
               )}
             </m.div>
@@ -152,10 +154,10 @@ export function TutorialSceneRoute({
               />
               <span>
                 {beatId === "stack" && stackOn
-                  ? `${stackCount} 个 AI 工具并发写入中`
+                  ? t("{count} 个 AI 工具并发写入中", { count: stackCount })
                   : beatId === "reroute" && !feedbackOn
-                    ? "改道变形已关 · 静默切换"
-                    : "今日 1.86M · 5h 余 58%"}
+                    ? t("改道变形已关 · 静默切换")
+                    : t("今日 1.86M · 5h 余 58%")}
               </span>
             </m.div>
           )}
