@@ -1,10 +1,12 @@
 <div align="center">
 
+<img src="./docs/logo/jolu-desktop-icon.png" alt="Jolu Logo" width="104" />
+
 # Jolu
 
 **A local desktop control center for multi-tool AI coding workflows**
 
-Desktop island for live quotas & sessions · One local endpoint for every model & MCP tool · Auto-wait & resume through rate limits · One-click daily check-in
+Desktop island for live quotas & sessions (pull out the standalone Bot Orb & 360° skill wheel) · One local endpoint for every model & MCP tool · Auto-wait & resume through rate limits · One-click daily check-in
 
 [![Release](https://img.shields.io/github/v/release/meilule/Jolu?label=release&logo=github)](https://github.com/meilule/Jolu/releases/latest)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-blue)
@@ -58,6 +60,24 @@ No window switching, no web dashboards. Both **Classic card** and **Capsule** st
 | Dual rings, expressive bot, context alert and detached session bubble | Pin, DND, 5-way docking, style toggle and clone management |
 
 ![Island hub](./docs/assets/readme/panel-island.png)
+
+#### Capsule exclusive: pull out the standalone Bot Orb
+
+- **Elastic tear-off & magnetic recall**: drag the Bot outward from the Capsule island (default ≥ 36px) to snap it loose into an independent floating desktop orb while the Capsule contracts seamlessly; drag within ~60px of the Capsule to light up the magnetic recall halo and dock back home, or double-click / click **Recall** from the main window. Supports edge auto-peek and automatic yield during fullscreen games or videos.
+- **Tactile micro-interactions & spherical gaze**: dual outer rings track live 5h / 7d quotas or your focus timer; spherical eye tracking follows your cursor across monitors (with **Shades** rotating in synced perspective), alongside 600ms head-pat purrs, shake-to-dizzy, triple-tap 360° confetti flips, synthesized local SFX (auto-muted in DND) and urgent hop alerts for agent approvals.
+- **360° 3-deck radial wheel & customization studio**: long-press (with blind-slide release trigger) or right-click the orb to open the 360° radial wheel, scroll to switch seamlessly across 3 decks, and customize slots, gear, mini-tool content and physics inside **Island → Capsule Studio → Bot Orb**.
+
+<div align="center">
+  <img src="./docs/assets/readme/island-bot-orb-wheel.png" alt="Standalone Bot Orb 360-degree radial skill wheel" width="280" />
+</div>
+
+| Deck | Built-in actions |
+| --- | --- |
+| **01 · AI Power** | Check-in all, Refresh quotas, Toggle model relay, Jump to latest session, Create automation, Snap home |
+| **02 · Pet Play** | Feed coffee, Cycle gear (Crown / Gaze-tracked Shades / Cat Ears / Headphones), Guided breathing (4-7-8 / 4-4-4 / 4-2-6), Meal spinner (customizable menu), 360° flip & confetti, Nap mode |
+| **03 · Daily Tools** | Live camera mirror (horizontally flippable), Focus Pomodoro timer, Screen eyedropper (copy HEX), Local rain white noise, Auto-saved quick note, Perch atop taskbar |
+
+![Bot Orb customization studio](./docs/assets/readme/panel-island-orb.png)
 
 ### 2. Model routing & one-click Agent wiring
 
@@ -132,7 +152,7 @@ No window switching, no web dashboards. Both **Classic card** and **Capsule** st
 
 | Module | Summary |
 | --- | --- |
-| **Island** | Dark matte classic card & capsule styles, smart follow, in-place right-click controls, inline connection drawer, up to 8 clones and live studio |
+| **Island** | Dark matte classic card & capsule styles, pull-out Bot Orb with 360° 3-deck wheel, smart follow, in-place right-click controls, inline connection drawer, up to 8 clones and live studio |
 | **Providers** | Connect subscriptions, API keys and locally signed-in tools with unified quota & balance views |
 | **Check-in** | Coupon cards for daily rewards, scheduled auto check-in, multi-account management and privacy masking |
 | **Usage** | Overview, heatmap analysis and per-call logs with local/gateway scope filters, USD/CNY toggle, custom pricing and CSV export |
@@ -166,7 +186,7 @@ Download the latest build from [GitHub Releases](https://github.com/meilule/Jolu
 
 1. **Launch**: the floating island appears automatically. Closing the main window keeps collection and automation running in the background; quit completely from the system tray.
 2. **Connect accounts**: open **Providers → Import from local** to pick up signed-in tools, or add accounts via browser OAuth / API key.
-3. **Tailor your flow**: choose Classic or Capsule on the **Island** page and enable smart follow; turn on **Model routing** and wire tools in one click on the **Agent** page.
+3. **Tailor your flow**: choose Classic or Capsule on the **Island** page and enable smart follow (drag the Capsule Bot outward to detach the standalone Bot Orb & 360° wheel); turn on **Model routing** and wire tools in one click on the **Agent** page.
 
 ---
 
@@ -192,6 +212,13 @@ Each measures something different: local stats aggregate on-disk logs per platfo
 <summary>I can't find the island or main window—where did it go?</summary>
 
 Left-click the system tray icon (check the overflow tray on Windows) to open the main window. On the **Island** page, ensure visibility is enabled and click **Reset position** if your monitor layout or scaling changed.
+
+</details>
+
+<details>
+<summary>How do I dock the detached Bot Orb back into the Capsule, or keep it out of the way in games?</summary>
+
+Drag the Bot Orb within ~60px of the Capsule to trigger the green magnetic recall halo and snap it home, double-click the orb, or click **Recall** under **Island → Capsule Studio → Bot Orb**. With **Edge auto-peek & hide in fullscreen apps** enabled, the orb tucks neatly against screen edges and yields automatically during fullscreen videos or games.
 
 </details>
 

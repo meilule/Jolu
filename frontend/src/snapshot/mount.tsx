@@ -15,11 +15,12 @@ import { setSnapshotDock, setSnapshotStyle, setSnapshotTheme, snapshotSettings }
  * 因此它自己只用中性灰与描边，不与 `jolu-*` 设计变量争抢注意力。
  */
 
-type Mode = "panel" | "island"
+type Mode = "panel" | "island" | "orb"
 
 const MODES: { id: Mode; label: string }[] = [
   { id: "panel", label: "主面板" },
   { id: "island", label: "灵动岛" },
+  { id: "orb", label: "独立圆球" },
 ]
 
 export function mountSnapshot() {
@@ -70,7 +71,7 @@ function SnapshotApp() {
         onDock={changeDock}
       />
       <div className="mx-auto w-full max-w-[1400px] px-6 pb-10 pt-4">
-        {mode === "panel" ? <PanelStage /> : <IslandStage style={style} />}
+        {mode === "panel" ? <PanelStage /> : mode === "island" ? <IslandStage style={style} /> : <OrbStage />}
       </div>
     </div>
   )
@@ -218,6 +219,28 @@ function IslandStage({ style }: { style: "classic" | "capsule" }) {
       <div className="island-stage flex w-full justify-center">
         <div ref={host} />
       </div>
+    </div>
+  )
+}
+
+/** 独立 Bot 圆球预览舞台（脱敏示例数据 + 360° 三盘轮盘） */
+function OrbStage() {
+  const host = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    let disposed = false
+    let cleanup: (() => void) | undefined
+    void import("@/views/capsule/BotOrbWindow").then(({ BotOrbWindow }) => {
+      if (disposed || !host.current) return
+      const root = createRoot(host.current)
+      root.render(<BotOrbWindow />)
+      cleanup = () => root.unmount()
+    })
+    return () => { disposed = true; cleanup?.() }
+  }, [])
+
+  return (
+    <div className="island-stage flex w-full justify-center pt-6">
+      <div ref={host} />
     </div>
   )
 }

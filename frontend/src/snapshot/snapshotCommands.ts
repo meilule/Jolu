@@ -45,10 +45,12 @@ const state: {
   settings: AppSettings
   wiring: Record<string, boolean>
   checkin: Set<string>
+  orbActive: boolean
 } = {
   settings: demoSettings(),
   wiring: Object.fromEntries(demoGatewayStatus().wiring.map((entry) => [entry.agent, entry.wired])),
   checkin: new Set(),
+  orbActive: false,
 }
 
 export function snapshotSettings(): AppSettings {
@@ -549,6 +551,25 @@ export function routeCommand(cmd: string, args: Args): unknown {
     case "resize_island": return null
     case "set_main_context": return null
     case "main_context": return null
+    case "set_island_hit_rects":
+    case "bot_orb_move": return null
+    case "bot_orb_state": return { active: state.orbActive, owner_island: null, approaching: false }
+    case "bot_orb_detach":
+      state.orbActive = true
+      return { active: true, owner_island: null, approaching: false }
+    case "bot_orb_recall":
+      state.orbActive = false
+      return { active: false, owner_island: null, approaching: false }
+    case "bot_orb_set_approaching":
+      return { active: state.orbActive, owner_island: null, approaching: Boolean(args.approaching) }
+    case "bot_orb_stage_info":
+      return {
+        work_area: { x: 0, y: 0, width: 1920, height: 1040 },
+        window_pos: { x: 810, y: 370 },
+        stage_size: 300,
+        owner_center: { x: 960, y: 60 },
+        fullscreen_busy: false,
+      }
     case "open_main_section":
     case "open_main_session":
     case "open_main_usage":

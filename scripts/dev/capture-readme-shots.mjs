@@ -287,6 +287,15 @@ try {
         border-color: transparent !important;
         box-shadow: none !important;
       }
+      html[data-capture-transparent="1"] div:has(> div > [data-bot-orb-stage]) {
+        background: transparent !important;
+        background-image: none !important;
+        border-color: transparent !important;
+        box-shadow: none !important;
+      }
+      html[data-capture-transparent="1"] div:has(> div > [data-bot-orb-stage]) > div:not(:has([data-bot-orb-stage])) {
+        visibility: hidden !important;
+      }
       html[data-capture-transparent="1"] #root > div > header {
         visibility: hidden !important;
       }
@@ -300,11 +309,17 @@ try {
 
   await navPanel("灵动岛")
   await capturePanel("panel-island")
-  if (want("panel-island-studio")) {
+  if (want("panel-island-studio") || want("panel-island-orb")) {
     const ok = await clickText("进入胶囊设置", "[data-panel-opening]")
     if (!ok) throw new Error("找不到「进入胶囊设置」入口")
     await sleep(900)
     await capturePanel("panel-island-studio")
+    if (want("panel-island-orb")) {
+      const okOrb = await clickText("独立圆球", '[aria-label="胶囊灵动岛设置分组"]')
+      if (!okOrb) throw new Error("找不到「独立圆球」页签")
+      await sleep(900)
+      await capturePanel("panel-island-orb")
+    }
     await clickNode(`() => [...document.querySelectorAll('[data-panel-opening] button')].find((b) => b.textContent.includes("返回灵动岛") || b.textContent.trim() === "返回") ?? null`)
     await sleep(500)
   }
@@ -426,6 +441,40 @@ try {
     await captureIsland("island-capsule-expanded", "capsule", true, false)
     await captureIsland("island-capsule-dark", "capsule", false, true)
     await captureIsland("island-capsule-expanded-dark", "capsule", true, true)
+  }
+
+  if (want("island-bot-orb-wheel")) {
+    await setTheme(false)
+    await setMode("独立圆球")
+    const openedWheel = await evalJs(`(() => {
+      const stage = document.querySelector('[data-bot-orb-stage="true"]');
+      if (!stage) return false;
+      stage.scrollIntoView({ block: 'center', inline: 'center' });
+      stage.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      return true;
+    })()`)
+    if (!openedWheel) throw new Error("找不到独立圆球舞台：[data-bot-orb-stage]")
+    await sleep(800)
+    await evalJs(`document.documentElement.setAttribute("data-capture-transparent", "1")`)
+    await sleep(150)
+    const rect = await evalJs(`(() => {
+      const stage = document.querySelector('[data-bot-orb-stage="true"]');
+      if (!stage) return null;
+      const r = stage.getBoundingClientRect();
+      const pad = 12;
+      return {
+        x: Math.max(0, Math.floor(r.left - pad)),
+        y: Math.max(0, Math.floor(r.top - pad)),
+        width: Math.ceil(r.width + pad * 2),
+        height: Math.ceil(r.height + pad * 2),
+      };
+    })()`)
+    if (!rect) throw new Error("无法测量独立圆球舞台区域")
+    try {
+      await captureClip("island-bot-orb-wheel", rect, { transparent: true })
+    } finally {
+      await evalJs(`document.documentElement.removeAttribute("data-capture-transparent")`)
+    }
   }
 
   if (errors.length) {
