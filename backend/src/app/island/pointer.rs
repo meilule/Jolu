@@ -148,6 +148,13 @@ fn should_hit_test(settings: &crate::settings::Settings) -> bool {
     (settings.island_style == "capsule" && settings.island_visible) || super::bot_orb::is_active()
 }
 
+/// 经典样式且没有上报命中区的岛窗口整窗可点，是拖动的前提：
+/// 本线程若按「不在轮廓内」替它切穿透，卡片就点不到也拖不动。
+/// 圆球自己仍照常判定。
+fn leaves_window_alone(classic_islands: bool, is_orb: bool, has_region: bool) -> bool {
+    classic_islands && !is_orb && !has_region
+}
+
 /// 判定窗口当前是否应保持非穿透（接收鼠标事件）。
 ///
 /// 关键安全不变量：
@@ -218,6 +225,7 @@ pub(crate) fn start(app: tauri::AppHandle) {
             let mut last_gaze_at: Option<Instant> = None;
             let mut hit_active = false;
             let mut gaze_active = false;
+            let mut classic_islands = false;
             let mut checked: Option<Instant> = None;
             let mut states: HashMap<String, WindowPassthroughState> = HashMap::new();
 
@@ -227,9 +235,11 @@ pub(crate) fn start(app: tauri::AppHandle) {
                         let s = cfg.0.get();
                         hit_active = should_hit_test(&s);
                         gaze_active = should_sample_gaze(&s);
+                        classic_islands = s.island_style != "capsule";
                     } else {
                         hit_active = false;
                         gaze_active = false;
+                        classic_islands = false;
                     }
                     checked = Some(Instant::now());
                 }
@@ -277,6 +287,13 @@ pub(crate) fn start(app: tauri::AppHandle) {
                         let ly = (pos.1 - f64::from(origin.y)) / scale;
 
                         let region = snapshot.get(&label);
+                        if leaves_window_alone(
+                            classic_islands,
+                            super::bot_orb::is_bot_orb_label(&label),
+                            region.is_some(),
+                        ) {
+                            continue;
+                        }
                         let lbutton = left_button_down();
                         // 安全兜底：bot-orb 的 force_interactive 仅在鼠标左键物理按下拖拽期间生效，
                         // 即使前端漏掉 pointerup，松手瞬间物理键位抬起也会立刻恢复穿透，绝不锁死桌面点击。
@@ -369,6 +386,18 @@ mod tests {
         // 矩形外不命中
         assert!(!point_in_rounded_rect(99.0, 20.0, &docked_top));
         assert!(!point_in_rounded_rect(200.0, 41.0, &docked_top));
+    }
+
+    #[test]
+    fn classic_islands_without_hit_region_are_left_clickable() {
+        // 经典样式未上报命中区的岛窗口不能被本线程切成穿透，否则点不到也拖不动。
+        assert!(leaves_window_alone(true, false, false));
+        // 上报了命中区的窗口按轮廓做穿透。
+        assert!(!leaves_window_alone(true, false, true));
+        // 圆球自己照常判定。
+        assert!(!leaves_window_alone(true, true, false));
+        // 胶囊样式的窗口一直走轮廓判定。
+        assert!(!leaves_window_alone(false, false, false));
     }
 
     #[test]

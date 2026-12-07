@@ -148,3 +148,35 @@ test("月窗口：弧段环、蓝色，按窗口长度排在最外圈（4.2，�
   assert.deepEqual(quotaRings("opencode", [w("5h", 95), w("30d", 90)]).map((r) => r.window.key), ["30d", "5h"])
   assert.deepEqual(quotaRings("opencode", [w("5h", 10), w("7d", 20), w("30d", 90)]).map((r) => r.window.key), ["30d", "7d"], "仍按最紧的两个选，再按长度排")
 })
+
+test("同一档多源不会把别的档挤掉：Antigravity 两个分组的周额度 + 5 小时（m01324）", () => {
+  const antigravity = [
+    w("antigravity:Gemini Models:gemini-weekly", 7.6, "每周 · 每周"),
+    w("antigravity:Gemini Models:gemini-5h", 2.7, "5 小时 · 5 小时"),
+    w("antigravity:Claude and GPT models:3p-weekly", 50.5, "每周 · 每周"),
+    w("antigravity:Claude and GPT models:3p-5h", 0, "5 小时 · 5 小时"),
+  ]
+  const rings = quotaRings("antigravity", antigravity)
+  assert.equal(rings.length, 2, "两个环都要在")
+  assert.deepEqual(keys(rings), [
+    "antigravity:Claude and GPT models:3p-weekly",
+    "antigravity:Gemini Models:gemini-5h",
+  ], "最紧的周额度在外圈，最紧的 5 小时在内圈，不再出现两圈都是周额度")
+})
+
+test("动态 key 也能认出档位：windowKind 按后缀推断（antigravity / 网关目录）", async () => {
+  const { windowKind } = await import("./providers/registry.ts")
+  assert.equal(windowKind("antigravity:Gemini Models:gemini-5h"), "rolling-5h")
+  assert.equal(windowKind("antigravity:Claude and GPT models:3p-weekly"), "weekly-7d")
+  assert.equal(windowKind("7d"), "weekly-7d")
+  assert.equal(windowKind("gemini:gemini-3-pro"), null, "认不出来的不猜")
+})
+
+test("卡片行序：短窗口在上（quotaRowRank），未知档垫底", async () => {
+  const { quotaRowRank } = await import("./quotaRings.ts")
+  const row = (key) => w(key, 10)
+  assert.ok(quotaRowRank(row("5h")) < quotaRowRank(row("7d")))
+  assert.ok(quotaRowRank(row("7d")) < quotaRowRank(row("30d")))
+  assert.ok(quotaRowRank(row("antigravity:Gemini Models:gemini-5h")) < quotaRowRank(row("antigravity:Claude and GPT models:3p-weekly")))
+  assert.ok(quotaRowRank(row("bkt-1")) > quotaRowRank(row("7d")), "未知档排最后")
+})

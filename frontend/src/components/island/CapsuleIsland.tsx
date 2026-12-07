@@ -31,7 +31,7 @@ import { computeCapsuleWidth, measureUnzoomedWidth } from "@/lib/capsuleMeasure"
 import { quotaRowsFor } from "@/lib/authQuotaRows"
 import { capsuleQuotaChips, CHIP_NAME_MAX_WIDTH, compactQuotaNumber, type CapsuleChipWindow } from "@/lib/capsuleQuotaChips"
 import { islandBucketQuotaView } from "@/lib/islandQuotaBuckets"
-import { quotaRings } from "@/lib/quotaRings"
+import { quotaRings, quotaRowRank } from "@/lib/quotaRings"
 import { edgeCornerRadii } from "@/lib/squircle"
 import type { TheaterAction, TheaterCue } from "@/lib/islandTheater"
 import {
@@ -236,7 +236,6 @@ export function CapsuleIsland({
     approvalAlert && (approvalAlert.kind === "waiting_approval" || approvalAlert.kind === "waiting_input"),
   )
   const showQuotas = data.kind === "auth" && !data.unavailable && !suppressQuotas
-  const quotaRows = useMemo(() => quotaRowsFor(data.platform, data.quotas).slice(0, 2), [data.platform, data.quotas])
   const follow = data.relayQuota ?? null
   const ringPlatform = follow?.platform ?? data.platform
   const ringWindows = useMemo(
@@ -245,6 +244,15 @@ export function CapsuleIsland({
       : data.kind === "auth" && !data.unavailable ? quotaRings(data.platform, data.quotas) : []),
     [suppressQuotas, follow, data.kind, data.unavailable, data.platform, data.quotas],
   )
+  // 卡片行跟环走：环选中的两条窗口就是卡片的两行，短窗口在前（5h 在上、7d 在下）。
+  // 没有环可画时（额度未知 / 占位）回落到原来的占位行逻辑。
+  const quotaRows = useMemo(() => {
+    if (ringWindows.length > 0) {
+      const rows = ringWindows.map((ring) => ring.window)
+      return rows.sort((a, b) => quotaRowRank(a) - quotaRowRank(b))
+    }
+    return quotaRowsFor(data.platform, data.quotas).slice(0, 2)
+  }, [ringWindows, data.platform, data.quotas])
   const ringsFor = (aria: boolean): BotRing[] => ringWindows.map((ring) => {
     const q = ring.window
     const reset = resetText(q)

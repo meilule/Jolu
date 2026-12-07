@@ -42,6 +42,7 @@ import { checkinApi } from "@/lib/checkinApi"
 import { CHECKIN_EDITIONS } from "@/lib/dailyCheckin"
 import { gatewayApi } from "@/lib/gatewayApi"
 import { windowRingColor } from "@/lib/providers/registry"
+import { quotaRings } from "@/lib/quotaRings"
 import { LiveCountsContext } from "@/lib/liveCounts"
 import type { BotExpr, BotProp } from "@/lib/botExpression"
 import { cn } from "@/lib/utils"
@@ -765,14 +766,17 @@ export function BotOrbWindow() {
         { p: pct, geometry: "arc", color: "var(--pn-capsule-orange)", aria: `专注计时 ${formatTimerClock(timerSec)}` },
       ]
     }
-    const list = (data.quotas ?? []).slice(0, 2)
-    return list.map((q) => ({
-      p: q.usedPercent,
-      geometry: "arc",
-      color: windowRingColor(q.key, data.platform),
-      warn: q.usedPercent !== null && q.usedPercent >= 80,
-      aria: q.windowName,
-    }))
+    // 与胶囊卡片共用同一套选择逻辑（按档位去重 + 环序），球和卡片不会各画一套
+    return quotaRings(data.platform, data.quotas).map((ring) => {
+      const q = ring.window
+      return {
+        p: q.usedPercent,
+        geometry: ring.geometry,
+        color: windowRingColor(q.key, data.platform),
+        warn: q.usedPercent !== null && q.usedPercent >= 80,
+        aria: q.windowName,
+      }
+    })
   }, [timerSec, timerTotalSec, data.quotas, data.platform])
 
   const shouldPeekOffset =
