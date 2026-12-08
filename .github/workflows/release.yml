@@ -85,7 +85,7 @@ jobs:
             platform: windows-x86_64
             target: ''
             bundles: nsis
-          - os: macos-15
+          - os: macos-15-intel
             platform: macos
             target: aarch64-apple-darwin,x86_64-apple-darwin
             bundles: app,dmg
@@ -134,7 +134,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "${{ matrix.platform }}" == "macos" ]]; then
-            # 在单台 macos-15 runner 上串行构建双架构，避免同时争抢 2 台 macOS arm64 runner 触发 15 分钟排队超时
+            # 在单台 macos-15-intel runner 上串行构建双架构，避开 macOS arm64 免费池 15 分钟排队超时
             for arch_target in aarch64-apple-darwin x86_64-apple-darwin; do
               node scripts/dev/tauri.mjs build --bundles "${{ matrix.bundles }}" --target "$arch_target" --config "{\"version\":\"$VERSION\"}"
             done
