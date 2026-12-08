@@ -528,4 +528,150 @@ mod tests {
         assert_eq!(value["model"], "zcode/glm-5");
         assert!(value["messages"][0]["content"].as_str().unwrap().starts_with("你好，邮箱 "));
     }
+
+    #[test]
+    fn freeze_block_lru_caches_ge_512b_respects_gens_and_preserves_unfrozen_and_preview() {
+        let masker = Masker::with_key([53u8; 32]);
+        let mut cfg = MaskConfig {
+            secrets: true,
+            personal: false,
+            words: vec!["ProjectOrion".into(), "2025-07-04".into()],
+            words_any_case: true,
+            words_whole: true,
+            ..MaskConfig::default()
+        };
+        cfg.compile_words_for_test();
+
+        let bare = "A9b8C7d6E5f4G3h2";
+        // < 512 B：不进块缓存
+        let short_block = format!("prefix sk-ant-api03-1122334455667788 bare={bare}");
+        assert!(short_block.len() < 512);
+        let mut r_short = Report::default();
+        let _ = json::mask_text_with_freeze(&masker.store, &short_block, &cfg, &mut r_short, false, false, true, None).unwrap();
+        assert_eq!(masker.store.block_cache_len(), 0);
+
+        // >= 512 B 且 freeze == true：首次缓存，随后学习 bare 为 known，
+        // 再次脱敏同块应命中冻结 LRU 并保持 Prompt Cache 稳定性，同时保留 hits 摘要与 seen
+        let pad = " padding sentence to exceed five hundred twelve bytes cleanly;".repeat(9);
+        let long_block = format!("projectOrion on July 4, 2025 sk-proj-AABBCCDDEEFFGGHH {bare}{pad}");
+        assert!(long_block.len() >= 512);
+        let mut r1 = Report::default();
+        let mut seen1 = Vec::new();
+        let out1 = json::mask_text_with_freeze(
+            &masker.store,
+            &long_block,
+            &cfg,
+            &mut r1,
+            false,
+            false,
+            true,
+            Some(&mut seen1),
+        )
+        .unwrap()
+        .expect("应产生脱敏输出");
+        assert_eq!(masker.store.block_cache_len(), 1);
+        assert_eq!(r1.masked, 3);
+        assert_eq!(r1.hits.len(), 3);
+        assert_eq!(seen1.len(), 3);
+        assert!(out1.contains(bare), "首次尚未知晓 bare，应保持原样");
+
+        // 新轮次引入 bare，加入 store.known
+        let mut r_learn = Report::default();
+        let _ = json::mask_text_with_freeze(
+            &masker.store,
+            &format!("token={bare}"),
+            &cfg,
+            &mut r_learn,
+            false,
+            false,
+            true,
+            None,
+        )
+        .unwrap();
+
+        // preview_only == true：不读写 LRU 缓存，也不写入 store.values
+        let before_values = masker.hit_count();
+        let mut r_preview = Report::default();
+        let p_out = json::mask_text_with_freeze(
+            &masker.store,
+            &long_block,
+            &cfg,
+            &mut r_preview,
+            false,
+            true,
+            true,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(p_out, out1);
+        assert_eq!(masker.hit_count(), before_values);
+        assert_eq!(masker.store.block_cache_len(), 1);
+
+        // freeze == true 重放历史 >= 512B 块：命中 LRU，返回完全一致的结果与摘要，不被后学到的 bare 破坏前缀
+        let mut r2 = Report::default();
+        let mut seen2 = Vec::new();
+        let out2 = json::mask_text_with_freeze(
+            &masker.store,
+            &long_block,
+            &cfg,
+            &mut r2,
+            false,
+            false,
+            true,
+            Some(&mut seen2),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(out2, out1);
+        assert_eq!(r2.masked, r1.masked);
+        assert_eq!(r2.hits.len(), r1.hits.len());
+        assert_eq!(seen2, seen1);
+
+        // freeze == false：绕过冻结缓存，直接命中新学到的 bare
+        let mut r_unfrozen = Report::default();
+        let out_unfrozen = json::mask_text_with_freeze(
+            &masker.store,
+            &long_block,
+            &cfg,
+            &mut r_unfrozen,
+            false,
+            false,
+            false,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(!out_unfrozen.contains(bare), "freeze=false 必须绕过块缓存并找回新已知密钥");
+        assert_eq!(r_unfrozen.masked, 4);
+        assert_eq!(masker.store.block_cache_len(), 1);
+
+        // escaped 维度、config_gen 与 key_gen 维度各自隔离失效
+        let mut r_esc = Report::default();
+        let _ = json::mask_text_with_freeze(&masker.store, &long_block, &cfg, &mut r_esc, true, false, true, None).unwrap();
+        assert_eq!(masker.store.block_cache_len(), 2);
+
+        let mut cfg_warn = cfg.clone();
+        cfg_warn.actions.insert("API_KEY".into(), super::config::Action::Warn);
+        let mut r_warn = Report::default();
+        let out_warn = json::mask_text_with_freeze(&masker.store, &long_block, &cfg_warn, &mut r_warn, false, false, true, None)
+            .unwrap()
+            .unwrap();
+        assert!(out_warn.contains("sk-proj-AABBCCDDEEFFGGHH"));
+        assert_eq!(r_warn.warned, 1);
+        assert_eq!(masker.store.block_cache_len(), 3);
+
+        masker.store.bump_key_gen();
+        let mut r_key = Report::default();
+        let _ = json::mask_text_with_freeze(&masker.store, &long_block, &cfg, &mut r_key, false, false, true, None).unwrap();
+        assert_eq!(masker.store.block_cache_len(), 4);
+
+        // 有界容量验证：超过 BLOCK_LRU_CAP 时上限严格受控
+        let mut r_cap = Report::default();
+        for idx in 0..(super::store::BLOCK_LRU_CAP + 32) {
+            let text = format!("idx={idx:04} token=abcd1234efgh{pad}");
+            let _ = json::mask_text_with_freeze(&masker.store, &text, &cfg, &mut r_cap, false, false, true, None).unwrap();
+        }
+        assert!(masker.store.block_cache_len() <= super::store::BLOCK_LRU_CAP);
+    }
 }

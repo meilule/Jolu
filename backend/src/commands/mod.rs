@@ -23,6 +23,12 @@ pub(crate) mod system_data;
 pub(crate) mod tray_menu;
 pub(crate) mod updater;
 
+/// 阻止或解除主窗口隐藏后自动挂起（如批量签到进行中）；引用计数归零后若主窗口仍隐藏则重新计时。
+#[tauri::command]
+pub(crate) fn set_suspend_inhibit(app: tauri::AppHandle, inhibit: bool) {
+    crate::app::windows::apply_suspend_inhibit(&app, inhibit);
+}
+
 pub(crate) fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     let handler: fn(tauri::ipc::Invoke) -> bool = tauri::generate_handler![
         tray_menu::tray_summary_get, tray_menu::tray_summary_fit, usage_sessions::scan_local_sessions,
@@ -123,9 +129,11 @@ pub(crate) fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + S
         preferences::cleanup_preview, preferences::cleanup_history, panel::main_panel_ready,
         panel::startup_error, panel::retry_startup, panel::quit_startup,
         panel::take_main_intent, providers::fetch_remote_models, system_data::preview_import_file,
-        system_data::confirm_import, system_data::discard_import, updater::set_auto_check_updates,
-        updater::set_update_interval, updater::check_app_update_available, updater::download_app_update,
-        updater::cancel_app_update_download, updater::install_downloaded_update_and_restart, panel::set_default_page,
+        system_data::confirm_import, system_data::discard_import, updater::app_update_state,
+        updater::set_auto_check_updates, updater::set_update_interval,
+        updater::check_app_update_available, updater::download_app_update,
+        updater::cancel_app_update_download, updater::install_downloaded_update_and_restart,
+        set_suspend_inhibit, panel::set_default_page,
         panel::remember_page, panel::set_appearance_preferences, skills::skills_import_git,
         skills::skills_import_git_cleanup, providers::verify_custom_model, system_data::set_network,
         system_data::diagnose_network, automation::automation_skills, skills::skills_set_global_dir,

@@ -259,6 +259,7 @@ mod tests {
     ) -> (Arc<ProxyDeps>, tokio::sync::watch::Receiver<bool>) {
         let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let runtime_state = Arc::new(crate::gateway::runtime_state::GatewayRuntimeState::from_db(&db));
         let deps = Arc::new(ProxyDeps {
             client,
             db,
@@ -287,6 +288,7 @@ mod tests {
             gateway_auth_relaxed: false,
             gateway_lan_shared: false,
             request_uids: Default::default(),
+            runtime_state,
         });
         (deps, shutdown_rx)
     }

@@ -9,5 +9,6 @@ pub(crate) mod startup;
 pub mod state;
 pub(crate) mod toast_link;
 pub(crate) mod tray;
+pub(crate) mod updater;
 pub(crate) mod watcher;
 pub(crate) mod windows;

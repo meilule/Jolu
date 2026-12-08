@@ -141,31 +141,59 @@ fn segment(value: &Value, key: &str) -> Result<String, String> {
         .replace('+', "%20"))
 }
 
+fn zcode_net_mode_key() -> String {
+    match crate::net::current_mode() {
+        crate::net::NetMode::Direct => "direct".into(),
+        crate::net::NetMode::Manual(url) => format!("manual:{url}"),
+        crate::net::NetMode::System => match crate::net::system_proxy_url() {
+            Some(url) => format!("system:{url}"),
+            None => "system:none".into(),
+        },
+    }
+}
+
 /// ZCode 上游请求的公共 client（代理模式 / 测试直连的处理与 material_at 一致）。
 fn zcode_http(origin: &str) -> Result<reqwest::Client, String> {
+    if cfg!(test) && !matches!(origin, ORIGIN | ZAI_ORIGIN) {
+        return reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(std::time::Duration::from_secs(15))
+            .timeout(std::time::Duration::from_secs(30))
+            .no_proxy()
+            .build()
+            .map_err(|_| "无法创建 ZCode 授权连接".into());
+    }
+    static CLIENT_CACHE: std::sync::LazyLock<std::sync::Mutex<Option<(String, reqwest::Client)>>> =
+        std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
+    let mode_key = zcode_net_mode_key();
+    if let Ok(guard) = CLIENT_CACHE.lock() {
+        if let Some((cached_key, client)) = guard.as_ref() {
+            if cached_key == &mode_key {
+                return Ok(client.clone());
+            }
+        }
+    }
     let builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(std::time::Duration::from_secs(15))
         .timeout(std::time::Duration::from_secs(30));
-    // 测试里换掉上游域名（指向本地假服务器）时直连，避免测试代理干扰；
-    // 正式运行时 origin 一定是官方域名之一，这里不会命中。
-    let builder = if cfg!(test) && !matches!(origin, ORIGIN | ZAI_ORIGIN) {
-        builder.no_proxy()
-    } else {
-        match crate::net::current_mode() {
-            crate::net::NetMode::Direct => builder.no_proxy(),
-            crate::net::NetMode::Manual(url) => {
-                builder.proxy(reqwest::Proxy::all(url).map_err(|_| "ZCode 代理配置无效")?)
-            }
-            crate::net::NetMode::System => match crate::net::system_proxy_url() {
-                Some(url) => {
-                    builder.proxy(reqwest::Proxy::all(url).map_err(|_| "ZCode 系统代理无效")?)
-                }
-                None => builder,
-            },
+    let builder = match crate::net::current_mode() {
+        crate::net::NetMode::Direct => builder.no_proxy(),
+        crate::net::NetMode::Manual(url) => {
+            builder.proxy(reqwest::Proxy::all(url).map_err(|_| "ZCode 代理配置无效")?)
         }
+        crate::net::NetMode::System => match crate::net::system_proxy_url() {
+            Some(url) => {
+                builder.proxy(reqwest::Proxy::all(url).map_err(|_| "ZCode 系统代理无效")?)
+            }
+            None => builder,
+        },
     };
-    builder.build().map_err(|_| "无法创建 ZCode 授权连接".into())
+    let client = builder.build().map_err(|_| "无法创建 ZCode 授权连接")?;
+    if let Ok(mut guard) = CLIENT_CACHE.lock() {
+        *guard = Some((mode_key, client.clone()));
+    }
+    Ok(client)
 }
 
 /// 团队套餐坐席（magpie `zcode_team.go` 同款）：setting.json 选定的 org/project →
@@ -195,11 +223,40 @@ pub(crate) fn seat_verdict(detail: &serde_json::Value) -> Result<(), String> {
 }
 
 async fn team_credential(_deps: &Arc<ProxyDeps>, id: &str) -> Result<(String, &'static str), String> {
-    let _guard = crate::gateway::subscription::lock(id).await;
+    static TEAM_CACHE: std::sync::LazyLock<
+        std::sync::Mutex<
+            std::collections::HashMap<
+                (String, String, String, String),
+                (String, &'static str, std::time::Instant),
+            >,
+        >,
+    > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
     let home = crate::creds::home().ok_or("无法定位用户目录")?;
     let Some(selection) = crate::zcode_quota::team_selection_at(&home) else {
         return Err("ZCode 未选定团队套餐".into());
     };
+    let cache_key = (
+        selection.family.clone(),
+        selection.org.clone(),
+        selection.project.clone(),
+        selection.access_token.clone(),
+    );
+    if let Ok(guard) = TEAM_CACHE.lock() {
+        if let Some((token, base, at)) = guard.get(&cache_key) {
+            if at.elapsed() < std::time::Duration::from_secs(300) {
+                return Ok((token.clone(), *base));
+            }
+        }
+    }
+    let _guard = crate::gateway::subscription::lock(id).await;
+    if let Ok(guard) = TEAM_CACHE.lock() {
+        if let Some((token, base, at)) = guard.get(&cache_key) {
+            if at.elapsed() < std::time::Duration::from_secs(300) {
+                return Ok((token.clone(), *base));
+            }
+        }
+    }
     // 业务根与鉴权形态按家族：Z.ai 的业务令牌走 Bearer，BigModel 的裸放（magpie 同款）
     let (biz, auth_header, base) = match selection.family.as_str() {
         "bigmodel" => (
@@ -250,18 +307,51 @@ async fn team_credential(_deps: &Arc<ProxyDeps>, id: &str) -> Result<(String, &'
         .find(|k| k["name"] == "zcode-team-api-key" || k["keyType"] == 2)
         .ok_or("团队项目还没有 zcode-team-api-key：请在 ZCode 客户端里切到该套餐一次以生成；Jolu 不代建 Key")?;
     let token = segment(entry, "apiKey")?;
-    Ok((
-        url::form_urlencoded::byte_serialize(token.as_bytes()).collect::<String>().replace('+', "%20"),
-        base,
-    ))
+    let encoded = url::form_urlencoded::byte_serialize(token.as_bytes())
+        .collect::<String>()
+        .replace('+', "%20");
+    if let Ok(mut guard) = TEAM_CACHE.lock() {
+        if guard.len() > 32 {
+            guard.clear();
+        }
+        guard.insert(cache_key, (encoded.clone(), base, std::time::Instant::now()));
+    }
+    Ok((encoded, base))
 }
 
 async fn material_at(deps: &Arc<ProxyDeps>, id: &str, origin: &str) -> Result<String, String> {
+    static MATERIAL_CACHE: std::sync::LazyLock<
+        std::sync::Mutex<std::collections::HashMap<(String, String, String), (String, i64)>>,
+    > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+    let initial_secret = {
+        let conn = deps.db.lock().map_err(|_| "无法读取 ZCode 授权")?;
+        bound(&conn, id)?.0
+    };
+    let cache_key = (id.to_string(), origin.to_string(), initial_secret);
+    let now_secs = chrono::Utc::now().timestamp();
+    if let Ok(guard) = MATERIAL_CACHE.lock() {
+        if let Some((token, expires_at)) = guard.get(&cache_key) {
+            if *expires_at > now_secs + 60 {
+                return Ok(token.clone());
+            }
+        }
+    }
+
     let _guard = crate::gateway::subscription::lock(id).await;
     let (secret, session) = {
         let conn = deps.db.lock().map_err(|_| "无法读取 ZCode 授权")?;
         bound(&conn, id)?
     };
+    let cache_key = (id.to_string(), origin.to_string(), secret.clone());
+    let now_secs = chrono::Utc::now().timestamp();
+    if let Ok(guard) = MATERIAL_CACHE.lock() {
+        if let Some((token, expires_at)) = guard.get(&cache_key) {
+            if *expires_at > now_secs + 60 {
+                return Ok(token.clone());
+            }
+        }
+    }
     let client = zcode_http(origin)?;
     let request = |method, url: String| {
         client
@@ -342,12 +432,11 @@ async fn material_at(deps: &Arc<ProxyDeps>, id: &str, origin: &str) -> Result<St
             .map_err(|_| "ZCode 短期凭据签发失败")?,
     )
     .await?;
+    let expires_at = value["expiresAt"].as_f64().unwrap_or(0.0);
     if value["enable"] == false
         || value["tokenType"] != "Bearer"
         || value["expiresIn"].as_f64().is_none_or(|v| v <= 0.0)
-        || value["expiresAt"]
-            .as_f64()
-            .is_none_or(|v| v <= chrono::Utc::now().timestamp() as f64)
+        || expires_at <= chrono::Utc::now().timestamp() as f64
     {
         return Err("ZCode 项目调用权限未开启或短期凭据已过期".into());
     }
@@ -359,6 +448,12 @@ async fn material_at(deps: &Arc<ProxyDeps>, id: &str, origin: &str) -> Result<St
     let conn = deps.db.lock().map_err(|_| "无法复查 ZCode 授权")?;
     if bound(&conn, id)?.0 != secret {
         return Err("ZCode 账号授权已变化，请重试；不会使用旧账号结果".into());
+    }
+    if let Ok(mut guard) = MATERIAL_CACHE.lock() {
+        if guard.len() > 64 {
+            guard.clear();
+        }
+        guard.insert(cache_key, (token.clone(), expires_at as i64));
     }
     Ok(token)
 }

@@ -81,14 +81,21 @@ pub(crate) fn record_upstream_signal(deps: &Arc<ProxyDeps>, entry: &PoolEntry, u
         _ => None,
     };
     if let Some(next) = next_status {
-        if let Ok(conn) = deps.db.try_lock() {
-            // 402 记下当天日期：额度多按天重置，次日零点起自动恢复（route::recover_exhausted）
-            let day = (next == "exhausted").then(|| chrono::Local::now().format("%Y-%m-%d").to_string());
-            let _ = conn.execute(
-                "UPDATE connections SET status = ?2, exhausted_day = ?3 WHERE id = ?1 AND status != 'paused'",
-                rusqlite::params![entry.connection_id, next, day],
-            );
-        }
+        let connection_id = entry.connection_id.clone();
+        // 402 记下当天日期：额度多按天重置，次日零点起自动恢复（route::recover_exhausted）
+        let day = (next == "exhausted").then(|| chrono::Local::now().format("%Y-%m-%d").to_string());
+        crate::gateway::route_log::submit_db_op(&deps.db, move |conn| {
+            let changed = conn
+                .execute(
+                    "UPDATE connections SET status = ?2, exhausted_day = ?3 WHERE id = ?1 AND status != 'paused'",
+                    rusqlite::params![connection_id, next, day],
+                )
+                .unwrap_or(0);
+            if changed > 0 {
+                return Some(Box::new(crate::gateway::runtime_state::invalidate_global));
+            }
+            None
+        });
     }
 }
 
@@ -124,32 +131,36 @@ pub(crate) fn settle_gateway_timing_with_model(
         return;
     };
     let served_model = crate::proxy::extract_served_model(head);
-    let upstream = upstream_model.map(str::trim).filter(|s| !s.is_empty());
-    let applied = match deps.db.try_lock() {
-        Ok(conn) => crate::db::apply_proxy_timing_with_models(
-            &conn,
+    let upstream = upstream_model
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let connection_id = connection_id.to_string();
+    crate::gateway::route_log::submit_db_op(&deps.db, move |conn| {
+        let applied = crate::db::apply_proxy_timing_with_models(
+            conn,
             &dedup_key,
             first_token_ms,
             duration_ms,
             status_code,
-            Some(connection_id),
-            upstream,
+            Some(&connection_id),
+            upstream.as_deref(),
             served_model.as_deref(),
         )
-        .unwrap_or(0),
-        Err(_) => 0,
-    };
-    if applied == 0 {
-        crate::proxy::queue_pending_timing_with_models(
-            &dedup_key,
-            first_token_ms.unwrap_or(-1),
-            duration_ms,
-            status_code,
-            Some(connection_id),
-            upstream,
-            served_model.as_deref(),
-        );
-    }
+        .unwrap_or(0);
+        if applied == 0 {
+            crate::proxy::queue_pending_timing_with_models(
+                &dedup_key,
+                first_token_ms.unwrap_or(-1),
+                duration_ms,
+                status_code,
+                Some(&connection_id),
+                upstream.as_deref(),
+                served_model.as_deref(),
+            );
+        }
+        None
+    });
 }
 
 /// 订阅适配器的归账：没有 HTTP 响应头可提取去重键，由适配器直接给出唯一键。
@@ -162,16 +173,29 @@ pub(crate) fn settle_subscription_timing(
     duration_ms: i64,
     status_code: i64,
 ) {
-    let applied = match deps.db.try_lock() {
-        Ok(conn) => {
-            crate::db::apply_proxy_timing(&conn, dedup_key, first_token_ms, duration_ms, status_code, Some(connection_id))
-                .unwrap_or(0)
+    let connection_id = connection_id.to_string();
+    let dedup_key = dedup_key.to_string();
+    crate::gateway::route_log::submit_db_op(&deps.db, move |conn| {
+        let applied = crate::db::apply_proxy_timing(
+            conn,
+            &dedup_key,
+            first_token_ms,
+            duration_ms,
+            status_code,
+            Some(&connection_id),
+        )
+        .unwrap_or(0);
+        if applied == 0 {
+            crate::proxy::queue_pending_timing(
+                &dedup_key,
+                first_token_ms,
+                duration_ms,
+                status_code,
+                Some(&connection_id),
+            );
         }
-        Err(_) => 0,
-    };
-    if applied == 0 {
-        crate::proxy::queue_pending_timing(dedup_key, first_token_ms, duration_ms, status_code, Some(connection_id));
-    }
+        None
+    });
 }
 
 #[cfg(test)]
@@ -207,6 +231,7 @@ mod tests {
         // 上游响应头快照里带 Anthropic 的 message.id
         let head = br#"{"type":"message_start","message":{"id":"msg_gateway_1"}}"#;
         settle_gateway_timing(&deps, "c-kimi", "custom", head, 120, 3400, 200);
+        crate::gateway::route_log::flush();
 
         let conn = deps.db.lock().unwrap();
         let (first, duration, status, cid): (Option<i64>, Option<i64>, Option<i64>, Option<String>) = conn
@@ -229,6 +254,7 @@ mod tests {
         let deps = crate::proxy::test_support::bare_deps();
         let head = br#"{"type":"message_start","message":{"id":"msg_not_yet_logged"}}"#;
         settle_gateway_timing(&deps, "c-glm", "custom", head, 88, 1200, 200);
+        crate::gateway::route_log::flush();
         let conn = deps.db.lock().unwrap();
         let hits: i64 = conn
             .query_row(
@@ -254,6 +280,7 @@ mod tests {
         insert_request(&conn, "ses_claude_1");
         drop(conn);
         settle_subscription_timing(&deps, "c-claude", "ses_claude_1", 0, 4200, 200);
+        crate::gateway::route_log::flush();
         let conn = deps.db.lock().unwrap();
         let (first, duration, cid): (Option<i64>, Option<i64>, Option<String>) = conn
             .query_row(
@@ -275,6 +302,7 @@ mod tests {
         insert_request(&conn, "msg_other");
         drop(conn);
         settle_gateway_timing(&deps, "c-kimi", "custom", b"not-json-at-all", 10, 20, 200);
+        crate::gateway::route_log::flush();
         let conn = deps.db.lock().unwrap();
         assert_eq!(connection_id_of(&conn, "msg_other"), None, "无去重键时不能乱归账");
     }

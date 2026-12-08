@@ -22,7 +22,7 @@ use serde_json::{json, Value};
 use crate::library::mcp::format::is_supported_agent;
 use crate::library::mcp::on_demand;
 use crate::library::mcp::runtime::{global_runtime, HubTool, McpRuntime};
-use crate::library::mcp::{store, McpServerRecord};
+use crate::library::mcp::McpServerRecord;
 use crate::proxy::ProxyDeps;
 
 pub const HUB_BODY_LIMIT: usize = 4 * 1024 * 1024;
@@ -182,8 +182,10 @@ fn load_servers(
     agent: &str,
     project_key: Option<&str>,
 ) -> Result<Vec<McpServerRecord>, String> {
-    let conn = deps.db.lock().map_err(|_| "数据库锁不可用".to_string())?;
-    store::list_hub_servers_for(&conn, agent, project_key)
+    Ok(deps
+        .runtime_state
+        .snapshot(&deps.db)
+        .hub_servers_for(agent, project_key))
 }
 
 fn json_rpc_response(status: StatusCode, payload: Value) -> Response {

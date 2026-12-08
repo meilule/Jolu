@@ -60,7 +60,7 @@ fn effective_work_area(
 /// 调用方应在应用启动后用 [`prewarm`] 提前建好，右键时才能立刻显示。
 fn build_window(app: &tauri::AppHandle, island: bool, clone: Option<&str>) -> Result<tauri::WebviewWindow, String> {
     let query = clone.map(|id| format!("&clone={id}")).unwrap_or_default();
-    let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App(format!("index.html?window=menu&source={}{query}", if island { "island" } else { "tray" }).into()))
+    let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App(format!("menu.html?source={}{query}", if island { "island" } else { "tray" }).into()))
         .title("Jolu Menu").inner_size(292.0, 460.0)
         .decorations(false).transparent(true).shadow(false).resizable(false)
         .skip_taskbar(true).always_on_top(true).visible(false).focused(false)

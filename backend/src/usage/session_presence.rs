@@ -134,6 +134,9 @@ pub(crate) fn filter_lockless_with(usage: &mut LiveUsage, alive: Option<bool>) {
 
 pub fn live_usage(conn: &rusqlite::Connection, platform: &str, since: Option<i64>) -> rusqlite::Result<LiveUsage> {
     let mut usage = db::live_usage(conn, platform, since)?;
+    if usage.active_sessions.is_empty() {
+        return Ok(usage);
+    }
     let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from);
     if platform == "claude" {
         let root = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from)

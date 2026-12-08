@@ -1353,3 +1353,178 @@
         assert!(resp3.headers().contains_key(axum::http::header::RETRY_AFTER));
     }
 
+    #[tokio::test]
+    async fn failover_alternates_succeed_under_concurrent_db_lock_contention() {
+        let deps = crate::proxy::test_support::bare_deps();
+        let failing = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let failing_base = format!("http://{}", failing.local_addr().unwrap());
+        tokio::spawn(async move {
+            let service = axum::Router::new().fallback(|| async { axum::http::StatusCode::SERVICE_UNAVAILABLE });
+            let _ = axum::serve(failing, service).await;
+        });
+        let healthy = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let healthy_base = format!("http://{}", healthy.local_addr().unwrap());
+        tokio::spawn(async move {
+            let service = axum::Router::new().fallback(|| async {
+                (
+                    [("content-type", "application/json")],
+                    r#"{"id":"chatcmpl-lock","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"alt-ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#,
+                )
+            });
+            let _ = axum::serve(healthy, service).await;
+        });
+
+        {
+            let conn = deps.db.lock().unwrap();
+            for (id, slug, fp, base) in [
+                ("lock-primary", "lock-a", "fp-lock-a", &failing_base),
+                ("lock-alt", "lock-b", "fp-lock-b", &healthy_base),
+            ] {
+                conn.execute(
+                    "INSERT INTO connections(id,platform,kind,name,secret,base_url,protocol,status,serve_enabled,created_ms,slug,account_fp,models_json)
+                     VALUES(?1,'custom','api',?1,'fixture-token',?2,'openai','connected',1,1,?3,?4,'[\"shared-model\"]')",
+                    rusqlite::params![id, base, slug, fp],
+                )
+                .unwrap();
+            }
+        }
+        deps.runtime_state.warm(&deps.db);
+
+        // 模拟采集器或慢事务长期持有 deps.db.lock()，路由与失败转移不得卡死或丢掉备用候选
+        let _held_lock = deps.db.lock().unwrap();
+        let response = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            handle(
+                CallerProtocol::Chat,
+                deps.clone(),
+                HeaderMap::new(),
+                axum::body::Bytes::from_static(
+                    br#"{"model":"lock-a/shared-model","messages":[{"role":"user","content":"hi"}]}"#,
+                ),
+                "/v1/chat/completions",
+                None,
+            ),
+        )
+        .await
+        .expect("持锁竞争下请求不能阻塞");
+        assert_eq!(response.status(), StatusCode::OK, "主选 503 后即使数据库被锁，仍必须转移到备用来源");
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        assert!(String::from_utf8_lossy(&body).contains("alt-ok"));
+    }
+
+    #[tokio::test]
+    async fn fused_egress_stream_settles_capture_budget_and_sse_framing() {
+        let deps = crate::proxy::test_support::bare_deps();
+        let sse = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let sse_base = format!("http://{}", sse.local_addr().unwrap());
+        tokio::spawn(async move {
+            let service = axum::Router::new().fallback(|| async {
+                axum::response::Response::builder()
+                    .status(StatusCode::OK)
+                    .header("content-type", "text/event-stream")
+                    .header("x-upstream-custom", "preserved")
+                    .body(axum::body::Body::from(
+                        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_fused\",\"usage\":{\"input_tokens\":10}}}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":5}}\n\n",
+                    ))
+                    .unwrap()
+            });
+            let _ = axum::serve(sse, service).await;
+        });
+
+        {
+            let conn = deps.db.lock().unwrap();
+            crate::gateway::budget::init(&conn).unwrap();
+            conn.execute(
+                "INSERT INTO connections(id,platform,kind,name,secret,base_url,protocol,status,serve_enabled,created_ms,slug,account_fp,models_json)
+                 VALUES('fused-conn','custom','api','fused-conn','fixture-token',?1,'anthropic','connected',1,1,'fused-src','fp-fused','[\"claude-sonnet-4-5\"]')",
+                rusqlite::params![&sse_base],
+            )
+            .unwrap();
+            crate::gateway::access::client_key_issue(&conn, "fused-key", Some(100_000), None, None, None, false)
+                .unwrap();
+        }
+        deps.runtime_state.warm(&deps.db);
+
+        let mut headers = HeaderMap::new();
+        headers.insert("user-agent", axum::http::HeaderValue::from_static("claude-cli/1.0"));
+        headers.insert("x-claude-code-session-id", axum::http::HeaderValue::from_static("fused-sess-1"));
+        let req_body = axum::body::Bytes::from_static(
+            br#"{"model":"fused-src/claude-sonnet-4-5","stream":true,"messages":[{"role":"user","content":"hello fused stream"}]}"#,
+        );
+        let response = handle(
+            CallerProtocol::Anthropic,
+            deps.clone(),
+            headers.clone(),
+            req_body.clone(),
+            "/v1/messages",
+            Some("fused-key".to_string()),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().get("content-type").and_then(|v| v.to_str().ok()),
+            Some("text/event-stream")
+        );
+        assert_eq!(
+            response.headers().get("x-upstream-custom").and_then(|v| v.to_str().ok()),
+            Some("preserved")
+        );
+        assert_eq!(
+            response.headers().get("x-jolu-gateway").and_then(|v| v.to_str().ok()),
+            Some("fused-src")
+        );
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let text = String::from_utf8_lossy(&body);
+        assert!(text.contains("event: message_start") && text.contains("event: message_delta"));
+
+        // 触发一个尚未读完即被丢弃的流，确认 fused stream 的 Drop 仍把流水改判为 cancelled。
+        let dropped_resp = handle(
+            CallerProtocol::Anthropic,
+            deps.clone(),
+            headers,
+            req_body,
+            "/v1/messages",
+            None,
+        )
+        .await;
+        assert_eq!(dropped_resp.status(), StatusCode::OK);
+        drop(dropped_resp);
+
+        crate::gateway::route_log::flush();
+
+        let conn = deps.db.lock().unwrap();
+        let spent: i64 = conn
+            .query_row(
+                "SELECT COALESCE(SUM(spent), 0) FROM gateway_key_tokens WHERE name = 'fused-key'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(spent, 15, "单层融合流必须完成预算实际用量回冲");
+
+        let ok_cnt: i64 = conn
+            .query_row("SELECT COUNT(*) FROM gateway_route_log WHERE source = 'fused-src' AND result = 'ok'", [], |r| r.get(0))
+            .unwrap();
+        let cancelled_cnt: i64 = conn
+            .query_row("SELECT COUNT(*) FROM gateway_route_log WHERE source = 'fused-src' AND result = 'cancelled'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ok_cnt, 1);
+        assert_eq!(cancelled_cnt, 1);
+
+        let calibrated_cnt: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM gateway_context_snapshot WHERE session_id = 'fused-sess-1' AND input_tokens = 10 AND output_tokens = 5",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let snapshot_cnt: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM gateway_context_snapshot WHERE session_id = 'fused-sess-1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!((calibrated_cnt, snapshot_cnt), (1, 2), "fused stream 完成应写入校准用量，中断丢弃也应写回快照");
+    }
+

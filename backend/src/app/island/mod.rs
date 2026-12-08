@@ -114,6 +114,7 @@ pub(crate) fn dock_release_for(
     store.update(|settings| {
         clones::set_dock(settings, id, dock_state.clone());
     });
+    pointer::sync_window_geometry_preserving_visibility(w);
     emit_dock_changed(app, id, &dock_state);
     r
 }
@@ -129,6 +130,7 @@ pub(crate) fn dock_undock_for(app: &tauri::AppHandle, w: &WebviewWindow, id: Opt
     app.state::<Cfg>().0.update(|settings| {
         clones::set_dock(settings, id, Default::default());
     });
+    pointer::sync_window_geometry_preserving_visibility(w);
     crate::events::settings_changed(app);
     emit_dock_changed(app, id, &Default::default());
 }
@@ -185,6 +187,7 @@ pub(crate) fn apply_island_position(
     } else {
         dock_undock_for(app, &w, island);
     }
+    pointer::sync_window_geometry_preserving_visibility(&w);
     let settings = app.state::<Cfg>().0.get();
     crate::events::settings_changed(app);
     emit_dock_changed(app, island, &island_dock(&settings, island));
@@ -219,8 +222,8 @@ pub(crate) fn ensure_island_window_for(
     let settings = app.state::<Cfg>().0.get();
     let profile = clones::profile(&settings, id).ok_or("灵动岛配置不存在")?;
     let url = match id {
-        Some(id) => format!("index.html?window=island&clone={id}"),
-        None => "index.html?window=island".to_string(),
+        Some(id) => format!("island.html?clone={id}"),
+        None => "island.html".to_string(),
     };
     let is_capsule = settings.island_style == "capsule";
     let (init_w, init_h) = if is_capsule {
@@ -263,6 +266,7 @@ pub(crate) fn ensure_island_window_for(
     } else if is_capsule {
         let _ = dock::apply_stage_free(&window);
     }
+    pointer::sync_window_geometry(&window, false);
     Ok(window)
 }
 
@@ -293,6 +297,7 @@ pub(crate) fn create_island_clone(app: &tauri::AppHandle, source: Option<&str>) 
         window.show().map_err(|e| e.to_string())?;
         let _ = window.set_focus();
     }
+    pointer::sync_window_geometry(&window, next.island_visible);
     crate::events::settings_changed(app);
     let _ = app.emit(crate::events::MENU_STATE_CHANGED, ());
     Ok(())
@@ -308,13 +313,17 @@ pub(crate) fn destroy_island(app: &tauri::AppHandle, target: Option<&str>) -> Re
     let is_capsule = store.get().island_style == "capsule";
     match plan.ok_or("销毁分身失败")? {
         clones::DestroyPlan::CloseClone(id) => {
-            pointer::clear_hit_region(&clones::label(Some(&id)));
+            let dead_label = clones::label(Some(&id));
+            pointer::clear_hit_region(&dead_label);
+            pointer::clear_window_geometry(&dead_label);
             if let Some(window) = island_window(app, Some(&id)) {
                 window.destroy().map_err(|e| e.to_string())?;
             }
         }
         clones::DestroyPlan::PromoteClone { closed } => {
-            pointer::clear_hit_region(&clones::label(Some(&closed.id)));
+            let dead_label = clones::label(Some(&closed.id));
+            pointer::clear_hit_region(&dead_label);
+            pointer::clear_window_geometry(&dead_label);
             let clone_window = island_window(app, Some(&closed.id));
             if let Some(primary) = app.get_webview_window(ISLAND) {
                 if let Some(window) = &clone_window {
@@ -330,6 +339,7 @@ pub(crate) fn destroy_island(app: &tauri::AppHandle, target: Option<&str>) -> Re
                         dock::restore_dock(&primary, &closed.dock)
                     };
                 }
+                pointer::sync_window_geometry_preserving_visibility(&primary);
                 emit_dock_changed(app, None, &closed.dock);
             }
             if let Some(window) = clone_window {
@@ -392,6 +402,7 @@ pub(crate) fn setup_initial_islands(app: &tauri::AppHandle) {
         } else {
             let _ = w.hide();
         }
+        pointer::sync_window_geometry(&w, cfg.island_visible);
     }
     for clone in &cfg.island_clones {
         match ensure_island_window_for(app, Some(&clone.id)) {
@@ -399,6 +410,7 @@ pub(crate) fn setup_initial_islands(app: &tauri::AppHandle) {
                 if cfg.island_visible {
                     let _ = w.show();
                 }
+                pointer::sync_window_geometry(&w, cfg.island_visible);
             }
             Err(error) => eprintln!("[启动] 重建灵动岛分身 {} 失败: {error}", clone.id),
         }
@@ -428,10 +440,12 @@ pub(crate) fn set_island_visible(app: &tauri::AppHandle, visible: bool) -> Resul
             w.unminimize().map_err(|e| e.to_string())?;
             w.show().map_err(|e| e.to_string())?;
             let _ = w.set_focus();
+            pointer::sync_window_geometry(&w, true);
         }
     } else {
         bot_orb::on_islands_hidden(app);
         for w in island_windows(app) {
+            pointer::set_window_visible(w.label(), false);
             w.hide().map_err(|e| e.to_string())?;
         }
     }

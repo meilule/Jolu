@@ -43,6 +43,7 @@ export const EVENTS = {
   MAIN_INTENT: "main-intent",
   APP_NOTICE: "app-notice",
   UPDATE_DOWNLOAD_PROGRESS: "update-download-progress",
+  UPDATE_STATE_CHANGED: "update-state-changed",
   MENU_REOPEN: "menu-reopen",
   MENU_STATE_CHANGED: "menu-state-changed",
   TRAY_SUMMARY_OPEN: "tray-summary-open",
@@ -78,6 +79,24 @@ export interface HandoffChatEvent {
   event: ChatEventDto
 }
 
+/** 后台自更新状态快照（`update-state-changed` 事件与 `app_update_state` 命令共享） */
+export interface UpdateStateDto {
+  phase: "idle" | "checking" | "available" | "downloading" | "downloadError" | "downloaded" | "installing" | "ready"
+  info: {
+    current_version: string
+    available_version: string
+    notes: string | null
+    pub_date: string | null
+  } | null
+  progress: {
+    downloaded: number
+    total: number | null
+  }
+  prepared_version: string | null
+  error: string | null
+  error_kind: "check" | "download" | "cancel" | "install" | null
+}
+
 /** 事件名 → 载荷类型。没有载荷的事件后端发 `()`，前端收到 `null`。 */
 export interface EventPayloads {
   /** 整份设置快照，带修订号（见 `lib/settingsRevision.ts`） */
@@ -109,6 +128,7 @@ export interface EventPayloads {
   "main-intent": null
   "app-notice": null
   "update-download-progress": UpdateProgressDto
+  "update-state-changed": UpdateStateDto
   "menu-reopen": MenuSourceEvent
   "menu-state-changed": null
   "tray-summary-open": null

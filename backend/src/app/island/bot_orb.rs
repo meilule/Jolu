@@ -110,7 +110,7 @@ fn ensure_orb_window(app: &tauri::AppHandle) -> Result<WebviewWindow, String> {
     let win = WebviewWindowBuilder::new(
         app,
         BOT_ORB_LABEL,
-        WebviewUrl::App("index.html?window=bot-orb".into()),
+        WebviewUrl::App("bot-orb.html".into()),
     )
     .title("Jolu Bot")
     .inner_size(ORB_STAGE_SIZE, ORB_STAGE_SIZE)
@@ -201,6 +201,7 @@ pub(crate) fn detach(
         false,
     );
     win.show().map_err(|e| e.to_string())?;
+    pointer::sync_window_geometry(&win, true);
 
     let next = BotOrbState {
         active: true,
@@ -226,6 +227,7 @@ pub(crate) fn recall(app: &tauri::AppHandle) -> Result<BotOrbState, String> {
         *guard = next.clone();
     }
     pointer::clear_hit_region(BOT_ORB_LABEL);
+    pointer::set_window_visible(BOT_ORB_LABEL, false);
     if let Some(win) = app.get_webview_window(BOT_ORB_LABEL) {
         let _ = win.set_ignore_cursor_events(true);
         let _ = win.hide();
@@ -244,6 +246,7 @@ pub(crate) fn recall(app: &tauri::AppHandle) -> Result<BotOrbState, String> {
             let app_inner = handle.clone();
             let _ = handle.run_on_main_thread(move || {
                 if !is_active() {
+                    pointer::clear_window_geometry(BOT_ORB_LABEL);
                     if let Some(win) = app_inner.get_webview_window(BOT_ORB_LABEL) {
                         let _ = win.destroy();
                     }

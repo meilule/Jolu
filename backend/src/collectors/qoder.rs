@@ -50,6 +50,29 @@ pub struct Read {
     pub skipped: Vec<String>,
 }
 
+/// 查询满足基本条件的行数与最大 `gmt_create`，用于增量高水位与缩表重置判定。
+pub fn usage_stats(db: &Connection) -> Result<(i64, i64), String> {
+    let exists: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='chat_message')",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    if !exists {
+        return Err("Qoder 用量库结构不受支持（缺 chat_message 表）".into());
+    }
+    db.query_row(
+        "SELECT COUNT(*), COALESCE(MAX(gmt_create), 0)
+         FROM chat_message
+         WHERE role = 'assistant'
+           AND token_info IS NOT NULL AND token_info NOT IN ('', '{}')",
+        [],
+        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+    )
+    .map_err(|_| "Qoder 用量库结构不受支持".to_string())
+}
+
 /// 从只读连接读全部用量。`since_ms` 为 0 表示全量重建。
 ///
 /// 返回的 `dedup_key` 形如 `{session_id}:{message_id}`。注意它与旧的 projects 日志解析器
@@ -330,5 +353,16 @@ mod tests {
         let db = Connection::open_in_memory().unwrap();
         let error = read_usage(&db, "native:qoder:global", 0).unwrap_err();
         assert!(error.contains("chat_message"), "结构不支持要说清楚：{error}");
+    }
+
+    #[test]
+    fn usage_stats_counts_and_tracks_high_watermark() {
+        let db = ledger();
+        insert(&db, "s1", "m1", "assistant", r#"{"prompt_tokens":10,"completion_tokens":5}"#, 100);
+        insert(&db, "s1", "u1", "user", r#"{"prompt_tokens":99,"completion_tokens":0}"#, 200);
+        insert(&db, "s1", "m2", "assistant", "{}", 300);
+        assert_eq!(usage_stats(&db).unwrap(), (1, 100));
+        insert(&db, "s1", "m3", "assistant", r#"{"prompt_tokens":20,"completion_tokens":10}"#, 450);
+        assert_eq!(usage_stats(&db).unwrap(), (2, 450));
     }
 }

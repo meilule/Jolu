@@ -8,13 +8,14 @@ import { agentLabel, attemptLabels } from "@/lib/gatewayPage"
 import { modelPart, routeTypeTag } from "@/lib/gatewaySessions"
 import { connectionProviderEntry } from "@/lib/providerCatalog"
 import { useToast } from "@/components/ui/Toast"
+import { VirtualList, type VirtualListHandle } from "@/components/ui/VirtualList"
 import { AgentBadge } from "@/components/agents/AgentBadge"
 import { PrivacyRecordsDialog } from "@/components/settings/PrivacyRecordsDialog"
 import { Icon } from "@/icons"
 import { Input, Pagination, Select, StatusPill, Tag, type StatusTone } from "@/ui"
 import type { Connection } from "@/types"
 
-const PAGE_SIZE = 10
+const PAGE_SIZE = 100
 const COLUMNS = "grid grid-cols-[76px_128px_minmax(0,1.1fr)_minmax(0,1.25fr)_64px_84px_minmax(0,0.9fr)] gap-3"
 
 /**
@@ -102,8 +103,12 @@ export function RouteLogPanel({ desktop, connections, tick, initialResult = "all
   const attempts = attemptLabels(pageRows)
   const from = data && data.total > 0 ? (data.page - 1) * data.page_size + 1 : 0
   const to = data ? from + rows.length - 1 : 0
-  const byId = new Map(connections.map((c) => [c.id, c]))
-  const bySlug = new Map(connections.filter((c) => c.slug).map((c) => [c.slug as string, c]))
+  const byId = useMemo(() => new Map(connections.map((c) => [c.id, c])), [connections])
+  const bySlug = useMemo(() => new Map(connections.filter((c) => c.slug).map((c) => [c.slug as string, c])), [connections])
+  const virtualRef = useRef<VirtualListHandle>(null)
+  useEffect(() => {
+    virtualRef.current?.scrollToIndex(0, { align: "start" })
+  }, [data?.page])
   const agentOptions = useMemo(() => {
     const ids = [...new Set(pageRows.map((row) => row.agent).filter((value): value is string => Boolean(value)))]
     return [{ value: "all", label: t("全部 Agent") }, ...ids.map((id) => ({ value: id, label: agentLabel(id) }))]
@@ -161,17 +166,32 @@ export function RouteLogPanel({ desktop, connections, tick, initialResult = "all
               <div className={cn(COLUMNS, "h-8 items-center px-3 text-[12px] font-medium text-jn-text-3")}>
                 <span>{t("时间")}</span><span>Agent</span><span>{t("请求模型")}</span><span>{t("路由到")}</span><span title={t("等待上游响应头的耗时；流式请求不是首字耗时")}>{t("耗时")}</span><span>{t("结果")}</span><span>{t("说明")}</span>
               </div>
-              {rows.length === 0 && (
+              {rows.length === 0 ? (
                 <p className="px-3 py-8 text-center text-[12px] text-jn-text-3">
                   {!pageRows.length ? (desktop ? t("网关收到请求后，这里会显示时间、Agent、请求模型、路由到的来源、耗时和结果。") : t("浏览器预览不读取路由流水；请在桌面端查看真实数据。")) : t("当前页没有符合筛选条件的记录。")}
                 </p>
+              ) : (
+                <VirtualList
+                  ref={virtualRef}
+                  items={rows}
+                  getItemKey={(row, index) => row.id ?? `${row.ts}-${index}`}
+                  estimateSize={50}
+                  gap={2}
+                  overscan={6}
+                  role="list"
+                  ariaLabel={t("路由流水")}
+                  className="max-h-[520px] pr-0.5"
+                  renderItem={(row, index) => (
+                    <RouteRow
+                      row={row}
+                      striped={index % 2 === 0}
+                      attempt={typeof row.id === "number" ? attempts.get(row.id) : undefined}
+                      connection={(row.connection_id && byId.get(row.connection_id)) || (row.source ? bySlug.get(row.source) : undefined)}
+                      onOpenMaskRecord={(recId) => setMaskDialogRecordId(recId)}
+                    />
+                  )}
+                />
               )}
-              {rows.map((row, index) => (
-                <RouteRow key={row.id ?? `${row.ts}-${index}`} row={row} striped={index % 2 === 0}
-                  attempt={typeof row.id === "number" ? attempts.get(row.id) : undefined}
-                  connection={(row.connection_id && byId.get(row.connection_id)) || (row.source ? bySlug.get(row.source) : undefined)}
-                  onOpenMaskRecord={(recId) => setMaskDialogRecordId(recId)} />
-              ))}
             </div>
           </div>
         )}

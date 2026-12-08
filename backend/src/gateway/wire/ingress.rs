@@ -8,6 +8,7 @@ use axum::response::Response;
 use serde_json::Value;
 use tokio::sync::OwnedSemaphorePermit;
 
+use super::body::ParsedBody;
 use super::{error_response, error_response_with_retry, missing_model_reason, CallerProtocol};
 use crate::gateway::activity::RouteMeta;
 use crate::gateway::route;
@@ -18,8 +19,8 @@ pub(super) struct PreparedRequest {
     pub protocol: CallerProtocol,
     pub entry_label: &'static str,
     pub headers: HeaderMap,
-    pub plain_body: Bytes,
-    pub body: Bytes,
+    pub plain_parsed: ParsedBody,
+    pub parsed: ParsedBody,
     pub mask_report: crate::gateway::mask::Report,
     pub model: String,
     pub inline_effort: Option<String>,
@@ -32,15 +33,7 @@ pub(super) struct PreparedRequest {
     pub reservation: Option<crate::gateway::budget::Reservation>,
     pub budget_db: Arc<Mutex<rusqlite::Connection>>,
     pub slot: Option<OwnedSemaphorePermit>,
-}
-
-/// 从请求体提取 model 字段（任何协议都在顶层）。
-fn extract_model(body: &[u8]) -> Option<String> {
-    serde_json::from_slice::<Value>(body)
-        .ok()?
-        .get("model")?
-        .as_str()
-        .map(str::to_string)
+    pub snap: Arc<crate::gateway::runtime_state::GatewaySnapshot>,
 }
 
 fn header_value(headers: &HeaderMap, name: &str) -> Option<String> {
@@ -54,8 +47,12 @@ fn header_value(headers: &HeaderMap, name: &str) -> Option<String> {
 
 /// Anthropic 的 `metadata.user_id` 可能是整段 JSON（Claude Code 把 device_id 和
 /// session_id 塞在一起），优先取出其中的 session_id。
-fn anthropic_user_session(body: &[u8]) -> Option<String> {
-    let value: Value = serde_json::from_slice(body).ok()?;
+fn anthropic_user_session(parsed: &ParsedBody) -> Option<String> {
+    let top = parsed.top();
+    if top.valid_object && !top.has_metadata {
+        return None;
+    }
+    let value = parsed.dom()?;
     let user = value.pointer("/metadata/user_id")?.as_str()?.trim();
     if user.is_empty() {
         return None;
@@ -73,25 +70,26 @@ fn anthropic_user_session(body: &[u8]) -> Option<String> {
     Some(user.to_string())
 }
 
-fn prompt_cache_key(body: &[u8]) -> Option<String> {
-    let value: Value = serde_json::from_slice(body).ok()?;
-    value
-        .get("prompt_cache_key")?
-        .as_str()
-        .map(str::trim)
-        .filter(|key| !key.is_empty())
-        .map(str::to_string)
-}
-
 /// 提取会话亲和键。优先级：
 /// `X-Jolu-Session` → Claude 的 `metadata.user_id` → Codex `session-id` / `thread-id` /
 /// `x-client-request-id` → 通用会话头 → 请求体 `prompt_cache_key` → 调用方令牌 + slug。
+#[cfg(test)]
 pub(crate) fn session_key(protocol: CallerProtocol, headers: &HeaderMap, body: &[u8], model: &str) -> String {
+    let parsed = ParsedBody::from_bytes(Bytes::copy_from_slice(body));
+    session_key_parsed(protocol, headers, &parsed, model)
+}
+
+pub(crate) fn session_key_parsed(
+    protocol: CallerProtocol,
+    headers: &HeaderMap,
+    parsed: &ParsedBody,
+    model: &str,
+) -> String {
     if let Some(session) = header_value(headers, "x-jolu-session") {
         return format!("hdr:x-jolu-session:{session}");
     }
     if protocol == CallerProtocol::Anthropic {
-        if let Some(session) = anthropic_user_session(body) {
+        if let Some(session) = anthropic_user_session(parsed) {
             return format!("user:{session}");
         }
     }
@@ -109,7 +107,7 @@ pub(crate) fn session_key(protocol: CallerProtocol, headers: &HeaderMap, body: &
             return format!("hdr:{prefix}:{session}");
         }
     }
-    if let Some(key) = prompt_cache_key(body) {
+    if let Some(key) = parsed.prompt_cache_key() {
         return format!("body:prompt-cache:{key}");
     }
     let token = headers
@@ -133,8 +131,12 @@ fn plausible_session_id(value: &str) -> Option<String> {
 
 /// Claude Code 的 `metadata.user_id`：新版是 JSON（含 session_id），旧版是
 /// `user_<hash>_account_<uuid>_session_<uuid>`。两种都取不出会话时返回 None。
-fn claude_session_from_user_id(body: &[u8]) -> Option<String> {
-    let value: Value = serde_json::from_slice(body).ok()?;
+fn claude_session_from_user_id_parsed(parsed: &ParsedBody) -> Option<String> {
+    let top = parsed.top();
+    if top.valid_object && !top.has_metadata {
+        return None;
+    }
+    let value = parsed.dom()?;
     let user = value.pointer("/metadata/user_id")?.as_str()?.trim();
     if let Ok(inner) = serde_json::from_str::<Value>(user) {
         return inner.get("session_id").and_then(|v| v.as_str()).and_then(plausible_session_id);
@@ -143,17 +145,27 @@ fn claude_session_from_user_id(body: &[u8]) -> Option<String> {
 }
 
 /// 已验证的调用方会话（统一网关开发说明 §6.1）。只认工具原生携带、可与会话线程对应的会话 ID。
+#[cfg(test)]
 pub(crate) fn session_identity(
     agent: Option<&str>,
     headers: &HeaderMap,
     body: &[u8],
+) -> Option<crate::gateway::activity::SessionRef> {
+    let parsed = ParsedBody::from_bytes(Bytes::copy_from_slice(body));
+    session_identity_parsed(agent, headers, &parsed)
+}
+
+fn session_identity_parsed(
+    agent: Option<&str>,
+    headers: &HeaderMap,
+    parsed: &ParsedBody,
 ) -> Option<crate::gateway::activity::SessionRef> {
     let (platform, session) = match agent? {
         "claude-code" => (
             "claude",
             header_value(headers, "x-claude-code-session-id")
                 .and_then(|v| plausible_session_id(&v))
-                .or_else(|| claude_session_from_user_id(body))?,
+                .or_else(|| claude_session_from_user_id_parsed(parsed))?,
         ),
         "codex" => (
             "codex",
@@ -181,7 +193,7 @@ fn platform_of_agent(agent: Option<&str>) -> String {
     }
 }
 
-fn explicit_routed_session(headers: &HeaderMap, body: &[u8]) -> Option<String> {
+fn explicit_routed_session_parsed(headers: &HeaderMap, parsed: &ParsedBody) -> Option<String> {
     for name in [
         "x-jolu-session",
         "x-session-id",
@@ -205,10 +217,19 @@ fn explicit_routed_session(headers: &HeaderMap, body: &[u8]) -> Option<String> {
             return Some(id);
         }
     }
-    if let Some(id) = claude_session_from_user_id(body) {
+    if let Some(id) = claude_session_from_user_id_parsed(parsed) {
         return Some(id);
     }
-    let value: Value = serde_json::from_slice(body).ok()?;
+    let top = parsed.top();
+    if top.valid_object && !top.has_metadata {
+        return top
+            .session_id
+            .as_deref()
+            .and_then(plausible_session_id)
+            .or_else(|| top.conversation_id.as_deref().and_then(plausible_session_id))
+            .or_else(|| top.prompt_cache_key.as_deref().and_then(plausible_session_id));
+    }
+    let value = parsed.dom()?;
     for ptr in [
         "/metadata/session_id",
         "/metadata/conversation_id",
@@ -260,8 +281,8 @@ fn extract_content_text(val: &Value) -> Option<String> {
 }
 
 /// 从 Anthropic / OpenAI Chat / OpenAI Responses / Gemini 请求体提取首轮用户文本，用于同会话稳定归组。
-fn first_turn_fingerprint_seed(body: &[u8]) -> Option<String> {
-    let value: Value = serde_json::from_slice(body).ok()?;
+fn first_turn_fingerprint_seed_parsed(parsed: &ParsedBody) -> Option<String> {
+    let value = parsed.dom()?;
     // 1. OpenAI Chat & Anthropic Messages: `messages[]`
     if let Some(messages) = value.get("messages").and_then(Value::as_array) {
         for msg in messages {
@@ -333,17 +354,26 @@ pub(crate) fn routed_session_identity(
     headers: &HeaderMap,
     body: &[u8],
 ) -> Option<crate::gateway::activity::SessionRef> {
-    if let Some(native) = session_identity(agent, headers, body) {
+    let parsed = ParsedBody::from_bytes(Bytes::copy_from_slice(body));
+    routed_session_identity_parsed(agent, headers, &parsed)
+}
+
+pub(crate) fn routed_session_identity_parsed(
+    agent: Option<&str>,
+    headers: &HeaderMap,
+    parsed: &ParsedBody,
+) -> Option<crate::gateway::activity::SessionRef> {
+    if let Some(native) = session_identity_parsed(agent, headers, parsed) {
         return Some(native);
     }
     let platform = platform_of_agent(agent);
-    if let Some(explicit) = explicit_routed_session(headers, body) {
+    if let Some(explicit) = explicit_routed_session_parsed(headers, parsed) {
         return Some(crate::gateway::activity::SessionRef {
             platform,
             session_id: format!("gw:{explicit}"),
         });
     }
-    let seed = first_turn_fingerprint_seed(body)?;
+    let seed = first_turn_fingerprint_seed_parsed(parsed)?;
     let session_id = conversation_hash(&platform, &seed);
     Some(crate::gateway::activity::SessionRef { platform, session_id })
 }
@@ -460,25 +490,28 @@ fn refusal_response(refusal: &crate::gateway::access::RequestLimitRefusal) -> Re
     }
 }
 
-fn apply_middlewares(deps: &Arc<ProxyDeps>, mut body: Bytes) -> Result<Bytes, Response> {
-    let middleware_list = deps
-        .db
-        .lock()
-        .ok()
-        .and_then(|conn| crate::gateway::middleware::list(&conn).ok())
-        .unwrap_or_default();
-    let mut body_value = serde_json::from_slice::<Value>(&body).ok();
+fn apply_middlewares_parsed(
+    snap: &crate::gateway::runtime_state::GatewaySnapshot,
+    mut parsed: ParsedBody,
+) -> Result<ParsedBody, Response> {
+    let middleware_list = &snap.middlewares;
+    if !crate::gateway::middleware::has_active_request_middleware(middleware_list) {
+        return Ok(parsed);
+    }
+    let mut body_value = parsed.dom().map(|v| (**v).clone());
     let outcome = body_value
         .as_mut()
-        .map(|value| crate::gateway::middleware::apply_chain(&middleware_list, value));
-    if let Some(value) = body_value.as_ref() {
-        if let Ok(bytes) = serde_json::to_vec(value) {
-            body = bytes.into();
+        .map(|value| crate::gateway::middleware::apply_chain(middleware_list, value));
+    if outcome.as_ref().is_some_and(|o| o.modified) {
+        if let Some(value) = body_value {
+            if let Ok(bytes) = serde_json::to_vec(&value) {
+                parsed = ParsedBody::from_value(bytes.into(), value);
+            }
         }
     }
     if let Some(outcome) = &outcome {
         if let Some(from) = &outcome.mapped_from {
-            let to = extract_model(&body).unwrap_or_default();
+            let to = parsed.extract_model().unwrap_or_default();
             eprintln!("[中间件] model-map：{from} → {to}");
         }
         for reason in &outcome.skipped {
@@ -488,7 +521,7 @@ fn apply_middlewares(deps: &Arc<ProxyDeps>, mut body: Bytes) -> Result<Bytes, Re
             return Err(error_response(StatusCode::BAD_REQUEST, reason));
         }
     }
-    Ok(body)
+    Ok(parsed)
 }
 
 pub(super) async fn prepare(
@@ -510,69 +543,68 @@ pub(super) async fn prepare(
         CallerProtocol::Chat => "chat",
         CallerProtocol::Responses => "responses",
     };
-    let body = apply_middlewares(deps, body)?;
-    let Some(raw_model) = extract_model(&body) else {
-        return Err(error_response(StatusCode::BAD_REQUEST, missing_model_reason(&body)));
+    let snap = deps.runtime_state.snapshot(&deps.db);
+    let parsed = ParsedBody::from_bytes(body);
+    let parsed = apply_middlewares_parsed(&snap, parsed)?;
+    let Some(raw_model) = parsed.extract_model() else {
+        return Err(error_response(StatusCode::BAD_REQUEST, missing_model_reason(parsed.as_bytes())));
     };
     let (model, inline_effort) = crate::gateway::model_name::strip_markers_and_effort(&raw_model);
     // 隐私脱敏在中间件之后、上下文采集与转发之前执行，既覆盖中间件注入内容，
     // 又保留原文供「全部候选均为本地免脱敏供应商」时按需切回。
-    let mask_outcome = crate::gateway::mask::prepare_outcome(body, entry_label, agent.as_deref(), Some(&model))?;
-    let plain_body = mask_outcome.plain;
-    let body = mask_outcome.masked;
+    let mask_outcome = crate::gateway::mask::prepare_outcome_parsed(parsed, entry_label, agent.as_deref(), Some(&model))?;
+    let plain_parsed = mask_outcome.plain;
+    let parsed = mask_outcome.masked;
     let mask_report = mask_outcome.report;
 
     if let Some(name) = client_key.as_deref() {
-        if let Ok(conn) = deps.db.lock() {
-            match crate::gateway::access::check_client_key_limit_for(
-                &conn,
-                name,
-                chrono::Local::now(),
-                Some(&model),
-                true,
-            ) {
-                Ok(Some(refusal)) => return Err(refusal_response(&refusal)),
-                Err(reason) => return Err(error_response(StatusCode::SERVICE_UNAVAILABLE, &reason)),
-                Ok(None) => {}
-            }
+        if let Some(refusal) = snap.check_client_key_limit_for(
+            name,
+            chrono::Local::now(),
+            Some(&model),
+            true,
+        ) {
+            return Err(refusal_response(&refusal));
         }
     }
 
-    let cap = client_key.as_deref().and_then(|name| {
-        deps.db.lock().ok().and_then(|conn| crate::gateway::access::client_key_concurrency(&conn, name))
-    });
+    let cap = client_key.as_deref().and_then(|name| snap.client_key_concurrency(name));
     let slot = match client_key.as_deref() {
         Some(name) => crate::gateway::key_slots::acquire(name, cap).await,
         None => None,
     };
 
     let routed: crate::gateway::budget::Routed = Default::default();
-    let allowed_accounts = client_key.as_deref().and_then(|name| {
-        deps.db.lock().ok().and_then(|conn| crate::gateway::access::client_key_accounts(&conn, name))
-    });
+    let allowed_accounts = client_key.as_deref().and_then(|name| snap.client_key_accounts(name));
     let reservation = match client_key.as_deref() {
-        Some(name) => match deps.db.lock() {
-            Ok(conn) => match crate::gateway::budget::reserve(&conn, name, &body, chrono::Local::now(), routed.clone()) {
+        Some(name) => {
+            let estimate = crate::gateway::budget::estimate_parsed(&parsed);
+            match crate::gateway::budget::reserve_from_snapshot(
+                &snap,
+                name,
+                estimate,
+                chrono::Local::now(),
+                routed.clone(),
+            ) {
                 Ok(reservation) => reservation,
                 Err(refusal) => return Err(refusal_response(&refusal)),
-            },
-            Err(_) => return Err(error_response(StatusCode::SERVICE_UNAVAILABLE, "网关状态暂不可用，请稍后重试")),
-        },
+            }
+        }
         None => None,
     };
 
-    let session_ref = routed_session_identity(agent.as_deref(), &headers, &body);
+    let session_ref = routed_session_identity_parsed(agent.as_deref(), &headers, &parsed);
     crate::gateway::header_probe::record(
         agent.as_deref(),
         &headers,
-        &body,
+        parsed.as_bytes(),
         session_ref.as_ref().map(|s| (s.platform.as_str(), s.session_id.as_str())),
     );
     let capture = session_ref.as_ref().map(|s| {
-        crate::gateway::context::capture::Capture::start(
+        crate::gateway::context::capture::Capture::start_parsed(
             deps.db.clone(),
             crate::gateway::context::Protocol::of_caller(protocol),
-            body.clone(),
+            parsed.clone(),
             &s.platform,
             &s.session_id,
             request_id,
@@ -580,7 +612,7 @@ pub(super) async fn prepare(
         )
     });
 
-    let session = session_key(protocol, &headers, &body, &model);
+    let session = session_key_parsed(protocol, &headers, &parsed, &model);
     let meta = RouteMeta {
         request_uid,
         session: session_ref,
@@ -601,8 +633,8 @@ pub(super) async fn prepare(
         protocol,
         entry_label,
         headers,
-        plain_body,
-        body,
+        plain_parsed,
+        parsed,
         mask_report,
         model,
         inline_effort,
@@ -615,5 +647,6 @@ pub(super) async fn prepare(
         reservation,
         budget_db: deps.db.clone(),
         slot,
+        snap,
     })
 }

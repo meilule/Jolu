@@ -108,6 +108,11 @@ pub(crate) async fn models(deps: &Arc<ProxyDeps>, connection_id: &str) -> Result
     Ok(FALLBACK_MODELS.iter().map(|m| (*m).to_string()).collect())
 }
 
+fn is_session_fresh(session: &Session) -> bool {
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    now_ms < session.expires_at_ms - EARLY_REFRESH_MS
+}
+
 fn ensure_fresh_session(
     deps: &Arc<ProxyDeps>,
     id: &str,
@@ -119,6 +124,13 @@ fn ensure_fresh_session(
     let now_ms = chrono::Utc::now().timestamp_millis();
     if !force && now_ms < session.expires_at_ms - EARLY_REFRESH_MS {
         return Ok((sealed.to_string(), session));
+    }
+    if let Ok(conn) = deps.db.lock() {
+        if let Ok((latest_sealed, _, latest_session)) = bound(&conn, id) {
+            if latest_sealed != sealed && (!force || is_session_fresh(&latest_session)) {
+                return Ok((latest_sealed, latest_session));
+            }
+        }
     }
     match minimax::refresh_session(&session) {
         Ok(next) => {
@@ -267,15 +279,20 @@ pub(crate) async fn forward(
     let site = site_for(&edition);
     let url = format!("{}/mavis/api/v1/llm/v1/messages", site.llm);
 
-    let (d1, cid1, ed1) = (deps.clone(), entry.connection_id.clone(), edition.clone());
-    let (mut current_sealed, mut current_session) = match tokio::task::spawn_blocking(move || {
-        ensure_fresh_session(&d1, &cid1, &ed1, &sealed, session, false)
-    })
-    .await
-    {
-        Ok(Ok(pair)) => pair,
-        Ok(Err(reason)) => return error_response(StatusCode::UNAUTHORIZED, &reason),
-        Err(_) => return error_response(StatusCode::BAD_GATEWAY, "刷新 MiniMax Code 令牌异常"),
+    let (mut current_sealed, mut current_session) = if is_session_fresh(&session) {
+        (sealed, session)
+    } else {
+        let _guard = crate::gateway::subscription::lock(&entry.connection_id).await;
+        let (d1, cid1, ed1) = (deps.clone(), entry.connection_id.clone(), edition.clone());
+        match tokio::task::spawn_blocking(move || {
+            ensure_fresh_session(&d1, &cid1, &ed1, &sealed, session, false)
+        })
+        .await
+        {
+            Ok(Ok(pair)) => pair,
+            Ok(Err(reason)) => return error_response(StatusCode::UNAUTHORIZED, &reason),
+            Err(_) => return error_response(StatusCode::BAD_GATEWAY, "刷新 MiniMax Code 令牌异常"),
+        }
     };
 
     let mut resp = match deps
@@ -291,6 +308,7 @@ pub(crate) async fn forward(
     };
 
     if resp.status() == StatusCode::UNAUTHORIZED && !current_session.refresh_token.is_empty() {
+        let _guard = crate::gateway::subscription::lock(&entry.connection_id).await;
         let (d2, cid2, ed2) = (deps.clone(), entry.connection_id.clone(), edition.clone());
         if let Ok(Ok((next_sealed, next_session))) = tokio::task::spawn_blocking(move || {
             ensure_fresh_session(&d2, &cid2, &ed2, &current_sealed, current_session, true)

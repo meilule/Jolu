@@ -87,51 +87,130 @@ pub fn buckets(start: i64, end: i64) -> (&'static str, Vec<(i64, i64, String)>) 
     (if step == 1 { "day" } else { "week" }, out)
 }
 
-pub fn trend(reqs: &[Req], start: i64, end: i64) -> Trend {
-    let (bucket, ranges) = buckets(start, end);
-    let mut groups: Vec<Vec<&Req>> = vec![Vec::new(); ranges.len()];
-    for r in reqs {
-        if let Some(i) = ranges.iter().position(|(s, e, _)| r.ts >= *s && r.ts < *e) {
-            groups[i].push(r);
+#[inline]
+pub(crate) fn find_bucket_idx(ranges: &[(i64, i64, String)], ts: i64) -> Option<usize> {
+    let pos = ranges.partition_point(|(s, _, _)| *s <= ts);
+    if pos > 0 {
+        let i = pos - 1;
+        if ts >= ranges[i].0 && ts < ranges[i].1 {
+            return Some(i);
         }
     }
-    let known_or_none = |group: &[&Req], pick: &dyn Fn(&Req) -> Option<i64>| -> Option<i64> {
-        if group.is_empty() {
-            return Some(0);
+    None
+}
+
+#[derive(Default, Clone)]
+pub(crate) struct TrendBucketAccum {
+    pub requests: i64,
+    pub fresh_input_sum: i64,
+    pub fresh_input_known_count: i64,
+    pub output_sum: i64,
+    pub output_known_count: i64,
+    pub cache_read_sum: i64,
+    pub cache_read_known_count: i64,
+    pub cache_write_sum: i64,
+    pub cache_write_known_count: i64,
+    pub total_sum: i64,
+    pub total_known_count: i64,
+    pub unknown_requests: i64,
+    pub cache_hit_requests: i64,
+    pub cache_hit_read_sum: i64,
+    pub cache_hit_denom_sum: i64,
+    pub cost: f64,
+}
+
+impl TrendBucketAccum {
+    pub fn add_req(&mut self, r: &Req) {
+        self.requests += 1;
+        if let Some(v) = r.fresh_input {
+            self.fresh_input_sum += v;
+            self.fresh_input_known_count += 1;
         }
-        let (known, unknown) = known_subtotal(group.iter().copied(), pick);
-        (unknown < group.len() as i64).then_some(known)
-    };
+        if let Some(v) = r.output {
+            self.output_sum += v;
+            self.output_known_count += 1;
+        }
+        if let Some(v) = r.cache_read {
+            self.cache_read_sum += v;
+            self.cache_read_known_count += 1;
+        }
+        if let Some(v) = r.cache_write {
+            self.cache_write_sum += v;
+            self.cache_write_known_count += 1;
+        }
+        if let Some(v) = r.total {
+            self.total_sum += v;
+            self.total_known_count += 1;
+        }
+        if r.total.is_none() || r.fresh_input.is_none() {
+            self.unknown_requests += 1;
+        }
+        if let (Some(cr), Some(den)) = (r.cache_read, r.hit_denominator) {
+            self.cache_hit_requests += 1;
+            self.cache_hit_read_sum += cr;
+            self.cache_hit_denom_sum += den;
+        }
+        if let Some(c) = r.cost {
+            self.cost += c;
+        }
+    }
+
+    pub fn into_bucket(self, start: i64, end: i64, label: String) -> TrendBucket {
+        let known_or_none = |sum: i64, known: i64| -> Option<i64> {
+            if self.requests == 0 {
+                Some(0)
+            } else if known > 0 {
+                Some(sum)
+            } else {
+                None
+            }
+        };
+        let cache_hit_rate = if self.cache_hit_requests > 0
+            && self.cache_hit_denom_sum > 0
+            && self.cache_hit_read_sum <= self.cache_hit_denom_sum
+        {
+            Some(self.cache_hit_read_sum as f64 / self.cache_hit_denom_sum as f64)
+        } else {
+            None
+        };
+        TrendBucket {
+            start,
+            end,
+            label,
+            fresh_input: known_or_none(self.fresh_input_sum, self.fresh_input_known_count),
+            output: known_or_none(self.output_sum, self.output_known_count),
+            cache_read: known_or_none(self.cache_read_sum, self.cache_read_known_count),
+            cache_write: known_or_none(self.cache_write_sum, self.cache_write_known_count),
+            total: known_or_none(self.total_sum, self.total_known_count),
+            requests: self.requests,
+            unknown_requests: self.unknown_requests,
+            cache_hit_rate,
+            cost: self.cost,
+        }
+    }
+}
+
+pub(crate) fn build_trend(
+    bucket: &'static str,
+    ranges: Vec<(i64, i64, String)>,
+    accums: Vec<TrendBucketAccum>,
+) -> Trend {
     let points = ranges
         .into_iter()
-        .zip(groups)
-        .map(|((start, end, label), group)| {
-            // 按已知小计汇总分桶柱图，避免单条未知语义/缺字段记录把整根柱子抹成 None/0；
-            // 同时通过 unknown_requests 告诉界面有多少条未提供完整分项。
-            let unknown_requests = group
-                .iter()
-                .filter(|r| r.total.is_none() || r.fresh_input.is_none())
-                .count() as i64;
-            let cache_known: Vec<&Req> = group
-                .iter()
-                .copied()
-                .filter(|r| r.cache_read.is_some() && r.hit_denominator.is_some())
-                .collect();
-            TrendBucket {
-                start,
-                end,
-                label,
-                fresh_input: known_or_none(&group, &|r| r.fresh_input),
-                output: known_or_none(&group, &|r| r.output),
-                cache_read: known_or_none(&group, &|r| r.cache_read),
-                cache_write: known_or_none(&group, &|r| r.cache_write),
-                total: known_or_none(&group, &|r| r.total),
-                requests: group.len() as i64,
-                unknown_requests,
-                cache_hit_rate: hit_rate(cache_known.iter().copied()),
-                cost: cost(group.iter().copied()).amount,
-            }
-        })
+        .zip(accums)
+        .map(|((start, end, label), acc)| acc.into_bucket(start, end, label))
         .collect();
     Trend { bucket, points }
+}
+
+#[cfg(test)]
+pub fn trend(reqs: &[Req], start: i64, end: i64) -> Trend {
+    let (bucket, ranges) = buckets(start, end);
+    let mut accums = vec![TrendBucketAccum::default(); ranges.len()];
+    for r in reqs {
+        if let Some(i) = find_bucket_idx(&ranges, r.ts) {
+            accums[i].add_req(r);
+        }
+    }
+    build_trend(bucket, ranges, accums)
 }

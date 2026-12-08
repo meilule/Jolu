@@ -36,12 +36,13 @@ pub(crate) fn bound(
     Ok((secret, session))
 }
 
-async fn token(deps: &Arc<ProxyDeps>, id: &str) -> Result<String, String> {
+async fn token(deps: &Arc<ProxyDeps>, id: &str) -> Result<(String, String), String> {
     let _guard = crate::gateway::subscription::lock(id).await;
     let (secret, mut session) = {
         let conn = deps.db.lock().map_err(|_| "无法读取 Gemini 授权")?;
         bound(&conn, id)?
     };
+    let account = session.account.clone().unwrap_or_default();
     let fresh = session.credentials["access_token"]
         .as_str()
         .filter(|v| !v.is_empty())
@@ -51,7 +52,7 @@ async fn token(deps: &Arc<ProxyDeps>, id: &str) -> Result<String, String> {
                 .is_none_or(|at| at > chrono::Utc::now().timestamp_millis() + 60_000)
         });
     if let Some(value) = fresh {
-        return Ok(value.into());
+        return Ok((value.into(), account));
     }
     let refresh = session.credentials["refresh_token"]
         .as_str()
@@ -104,7 +105,7 @@ async fn token(deps: &Arc<ProxyDeps>, id: &str) -> Result<String, String> {
         &secret,
         &Credential::Cli { session },
     )?;
-    Ok(access)
+    Ok((access, account))
 }
 
 async fn read_json(mut response: reqwest::Response) -> Result<Value, String> {
@@ -134,9 +135,44 @@ async fn project(deps: &Arc<ProxyDeps>, access: &str, base: &str) -> Result<Stri
         .ok_or("此 Gemini 账号尚未就绪，请先在官方 CLI 完成开通".into())
 }
 
+static PROJECT_CACHE: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<(String, String, String), (String, std::time::Instant)>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+async fn cached_project(
+    deps: &Arc<ProxyDeps>,
+    id: &str,
+    account: &str,
+    access: &str,
+    base: &str,
+) -> Result<String, String> {
+    let key = (id.to_string(), base.to_string(), account.to_string());
+    if let Ok(guard) = PROJECT_CACHE.lock() {
+        if let Some((proj, at)) = guard.get(&key) {
+            if at.elapsed() < std::time::Duration::from_secs(1800) {
+                return Ok(proj.clone());
+            }
+        }
+    }
+    let proj = project(deps, access, base).await?;
+    if let Ok(mut guard) = PROJECT_CACHE.lock() {
+        if guard.len() > 64 {
+            guard.clear();
+        }
+        guard.insert(key, (proj.clone(), std::time::Instant::now()));
+    }
+    Ok(proj)
+}
+
+fn invalidate_project(id: &str, base: &str) {
+    if let Ok(mut guard) = PROJECT_CACHE.lock() {
+        guard.retain(|(cid, b, _), _| !(cid == id && b == base));
+    }
+}
+
 pub(crate) async fn models(deps: &Arc<ProxyDeps>, id: &str) -> Result<Vec<String>, String> {
-    let access = token(deps, id).await?;
-    let project = project(deps, &access, BASE).await?;
+    let (access, account) = token(deps, id).await?;
+    let project = cached_project(deps, id, &account, &access, BASE).await?;
     let response = deps
         .client
         .post(format!("{BASE}:retrieveUserQuota"))
@@ -226,8 +262,8 @@ async fn forward_at(
 
 /// 取授权与项目，向 Code Assist 发一次生成请求。失败时返回给调用方的错误响应。
 async fn call(deps: &Arc<ProxyDeps>, entry: &PoolEntry, model: &str, request: Value, stream: bool, base: &str) -> Result<reqwest::Response, Response> {
-    let access = token(deps, &entry.connection_id).await.map_err(|e| error_response(StatusCode::UNAUTHORIZED, &e))?;
-    let project = project(deps, &access, base).await.map_err(|e| error_response(StatusCode::BAD_GATEWAY, &e))?;
+    let (access, account) = token(deps, &entry.connection_id).await.map_err(|e| error_response(StatusCode::UNAUTHORIZED, &e))?;
+    let project = cached_project(deps, &entry.connection_id, &account, &access, base).await.map_err(|e| error_response(StatusCode::BAD_GATEWAY, &e))?;
     let url = if stream { format!("{base}:streamGenerateContent?alt=sse") } else { format!("{base}:generateContent") };
     let response = deps
         .client
@@ -238,6 +274,9 @@ async fn call(deps: &Arc<ProxyDeps>, entry: &PoolEntry, model: &str, request: Va
         .await
         .map_err(|_| error_response(StatusCode::BAD_GATEWAY, "Gemini 模型请求失败"))?;
     super::record_upstream_signal(deps, entry, &response);
+    if matches!(response.status().as_u16(), 403 | 404) {
+        invalidate_project(&entry.connection_id, base);
+    }
     if !response.status().is_success() {
         let status = StatusCode::from_u16(response.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
         let text = response.text().await.unwrap_or_default();

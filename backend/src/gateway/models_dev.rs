@@ -97,6 +97,8 @@ static BUILTIN: std::sync::LazyLock<Arc<CachedCatalog>> = std::sync::LazyLock::n
 
 /// 进程级内存目录：启动与刷新时更新，供计价引擎与统计查询免磁盘 IO 读取。
 static ACTIVE: OnceLock<RwLock<Arc<CachedCatalog>>> = OnceLock::new();
+static DIR_CACHE: std::sync::Mutex<Option<(PathBuf, std::time::Instant, Arc<CachedCatalog>)>> =
+    std::sync::Mutex::new(None);
 static LAST_MISSING_FETCH_MS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 
 fn active_slot() -> &'static RwLock<Arc<CachedCatalog>> {
@@ -106,6 +108,11 @@ fn active_slot() -> &'static RwLock<Arc<CachedCatalog>> {
 /// 内置兜底表（见 [`BUILTIN`]）。
 pub fn builtin() -> &'static CachedCatalog {
     &BUILTIN
+}
+
+/// 内置兜底表的共享引用（零克隆）。
+pub fn builtin_arc() -> Arc<CachedCatalog> {
+    Arc::clone(&BUILTIN)
 }
 
 /// 当前生效的目录快照（已加载磁盘缓存则用缓存，否则用内置快照）。
@@ -119,6 +126,9 @@ pub fn active_catalog() -> Arc<CachedCatalog> {
 fn update_active(catalog: CachedCatalog) {
     if let Ok(mut guard) = active_slot().write() {
         *guard = Arc::new(catalog);
+    }
+    if let Ok(mut guard) = DIR_CACHE.lock() {
+        *guard = None;
     }
 }
 
@@ -216,13 +226,15 @@ pub fn lookup_meta(catalog: &CachedCatalog, model: &str) -> Option<ModelMeta> {
     if let Some(meta) = catalog.models.get(wanted) {
         return Some(meta.clone());
     }
-    let lower = wanted.to_ascii_lowercase();
+    let wanted_bytes = wanted.as_bytes();
     for (id, meta) in &catalog.models {
         if id.eq_ignore_ascii_case(wanted) {
             return Some(meta.clone());
         }
-        if let Some((_, tail)) = id.rsplit_once('/') {
-            if tail.eq_ignore_ascii_case(wanted) || id.to_ascii_lowercase().ends_with(&format!("/{lower}")) {
+        let id_bytes = id.as_bytes();
+        if id_bytes.len() > wanted_bytes.len() {
+            let prefix_len = id_bytes.len() - wanted_bytes.len();
+            if id_bytes[prefix_len - 1] == b'/' && id_bytes[prefix_len..].eq_ignore_ascii_case(wanted_bytes) {
                 return Some(meta.clone());
             }
         }
@@ -242,15 +254,25 @@ pub(crate) fn cached(app: &tauri::AppHandle) -> Option<CachedCatalog> {
     Some(catalog)
 }
 
-/// 不经 AppHandle 读缓存：网关转发路径上只有数据库连接，缓存与数据库在同一个应用数据目录。
-/// 读不到（隔离目录、从没拉过）时用内置快照。
-pub(crate) fn cached_in_dir(dir: &std::path::Path) -> CachedCatalog {
-    read_cache(&dir.join("models-dev.json"))
+/// 进程内共享缓存（每 10 分钟最多重读一次磁盘；refresh 后主动失效），返回 `Arc` 避免深拷贝数千条模型。
+pub(crate) fn shared_cached_in_dir(dir: &std::path::Path) -> Arc<CachedCatalog> {
+    if let Ok(guard) = DIR_CACHE.lock() {
+        if let Some((cached_dir, at, catalog)) = guard.as_ref() {
+            if cached_dir == dir && at.elapsed() < std::time::Duration::from_secs(600) {
+                return Arc::clone(catalog);
+            }
+        }
+    }
+    let loaded = read_cache(&dir.join("models-dev.json"))
         .map(|mut c| {
             fill_missing_builtin_costs(&mut c);
-            c
+            Arc::new(c)
         })
-        .unwrap_or_else(|| builtin().clone())
+        .unwrap_or_else(builtin_arc);
+    if let Ok(mut guard) = DIR_CACHE.lock() {
+        *guard = Some((dir.to_path_buf(), std::time::Instant::now(), Arc::clone(&loaded)));
+    }
+    loaded
 }
 
 /// 立即拉取并写缓存（「刷新模型元数据」按钮用，阻塞，调用方放到后台线程）。返回（模型数，拉取时间）。

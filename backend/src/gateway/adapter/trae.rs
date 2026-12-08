@@ -61,7 +61,15 @@ pub(super) fn current(
         return Err("Trae 来源已关闭或配置变化".into());
     }
     let conn = deps.db.lock().map_err(|_| "无法复查 Trae 授权")?;
-    if !bound(&conn, &entry.connection_id).is_ok_and(|v| v.0 == secret) {
+    let stored: Option<String> = conn
+        .query_row(
+            "SELECT secret FROM connections WHERE id = ?1",
+            [&entry.connection_id],
+            |r| r.get(0),
+        )
+        .ok()
+        .flatten();
+    if stored.as_deref() != Some(secret) {
         return Err("Trae 授权变化，已丢弃旧账号回复".into());
     }
     Ok(())
@@ -103,32 +111,62 @@ async fn forward_at(
 ) -> Response {
     forward_inner(deps, entry, protocol, body, test_base, None).await
 }
+fn net_mode_cache_key() -> String {
+    match crate::net::current_mode() {
+        crate::net::NetMode::Direct => "direct".into(),
+        crate::net::NetMode::Manual(url) => format!("manual:{url}"),
+        crate::net::NetMode::System => match crate::net::system_proxy_url() {
+            Some(url) => format!("system:{url}"),
+            None => "system:none".into(),
+        },
+    }
+}
+
 fn build_trae_client(test_base: Option<&str>) -> Result<reqwest::Client, Response> {
+    if cfg!(test) && test_base.is_some() {
+        return reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(std::time::Duration::from_secs(15))
+            .timeout(std::time::Duration::from_secs(180))
+            .no_proxy()
+            .build()
+            .map_err(|_| error_response(StatusCode::BAD_GATEWAY, "无法创建 Trae 上游连接"));
+    }
+    static CLIENT_CACHE: std::sync::LazyLock<std::sync::Mutex<Option<(String, reqwest::Client)>>> =
+        std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
+    let mode_key = net_mode_cache_key();
+    if let Ok(guard) = CLIENT_CACHE.lock() {
+        if let Some((cached_key, client)) = guard.as_ref() {
+            if cached_key == &mode_key {
+                return Ok(client.clone());
+            }
+        }
+    }
     let builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(std::time::Duration::from_secs(15))
         .timeout(std::time::Duration::from_secs(180));
-    let builder = if cfg!(test) && test_base.is_some() {
-        builder.no_proxy()
-    } else {
-        match crate::net::current_mode() {
-            crate::net::NetMode::Direct => builder.no_proxy(),
-            crate::net::NetMode::Manual(url) => match reqwest::Proxy::all(url) {
+    let builder = match crate::net::current_mode() {
+        crate::net::NetMode::Direct => builder.no_proxy(),
+        crate::net::NetMode::Manual(url) => match reqwest::Proxy::all(url) {
+            Ok(proxy) => builder.proxy(proxy),
+            Err(_) => return Err(error_response(StatusCode::BAD_GATEWAY, "Trae 代理配置无效")),
+        },
+        crate::net::NetMode::System => match crate::net::system_proxy_url() {
+            Some(url) => match reqwest::Proxy::all(url) {
                 Ok(proxy) => builder.proxy(proxy),
-                Err(_) => return Err(error_response(StatusCode::BAD_GATEWAY, "Trae 代理配置无效")),
+                Err(_) => return Err(error_response(StatusCode::BAD_GATEWAY, "Trae 系统代理无效")),
             },
-            crate::net::NetMode::System => match crate::net::system_proxy_url() {
-                Some(url) => match reqwest::Proxy::all(url) {
-                    Ok(proxy) => builder.proxy(proxy),
-                    Err(_) => return Err(error_response(StatusCode::BAD_GATEWAY, "Trae 系统代理无效")),
-                },
-                None => builder,
-            },
-        }
+            None => builder,
+        },
     };
-    builder
+    let client = builder
         .build()
-        .map_err(|_| error_response(StatusCode::BAD_GATEWAY, "无法创建 Trae 上游连接"))
+        .map_err(|_| error_response(StatusCode::BAD_GATEWAY, "无法创建 Trae 上游连接"))?;
+    if let Ok(mut guard) = CLIENT_CACHE.lock() {
+        *guard = Some((mode_key, client.clone()));
+    }
+    Ok(client)
 }
 
 async fn collect_trae_stream(
@@ -174,10 +212,27 @@ async fn collect_trae_stream(
 
 async fn verify_trae_identity(
     client: &reqwest::Client,
+    connection_id: &str,
+    sealed: &str,
     identity_origin: &str,
     edition: &str,
     session: &Session,
 ) -> Result<(), Response> {
+    static IDENTITY_CACHE: std::sync::LazyLock<
+        std::sync::Mutex<std::collections::HashMap<(String, String, String), std::time::Instant>>,
+    > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    let cache_key = (
+        identity_origin.to_string(),
+        connection_id.to_string(),
+        sealed.to_string(),
+    );
+    if let Ok(guard) = IDENTITY_CACHE.lock() {
+        if let Some(at) = guard.get(&cache_key) {
+            if at.elapsed() < std::time::Duration::from_secs(300) {
+                return Ok(());
+            }
+        }
+    }
     let resp = client
         .post(format!("{identity_origin}/cloudide/api/v3/trae/GetUserInfo"))
         .header("x-cloudide-token", &session.token)
@@ -210,6 +265,12 @@ async fn verify_trae_identity(
             StatusCode::UNAUTHORIZED,
             "Trae 返回账号与所选连接不一致，已停止转发",
         ));
+    }
+    if let Ok(mut guard) = IDENTITY_CACHE.lock() {
+        if guard.len() > 64 {
+            guard.clear();
+        }
+        guard.insert(cache_key, std::time::Instant::now());
     }
     Ok(())
 }
@@ -317,7 +378,16 @@ async fn forward_inner(
     let test_base = if cfg!(test) { test_base } else { None };
     let identity_origin = test_base.unwrap_or(&session.host);
     let model_origin = test_base.unwrap_or(model_origin);
-    if let Err(resp) = verify_trae_identity(&client, identity_origin, &edition, &session).await {
+    if let Err(resp) = verify_trae_identity(
+        &client,
+        &entry.connection_id,
+        &sealed,
+        identity_origin,
+        &edition,
+        &session,
+    )
+    .await
+    {
         return resp;
     }
     let current = deps

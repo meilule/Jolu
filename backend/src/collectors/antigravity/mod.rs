@@ -164,6 +164,7 @@ fn save_stamp(conn: &Connection, key: &str, size: i64, time: i64) -> rusqlite::R
 }
 
 
+pub(crate) mod effort;
 pub(crate) mod proto;
 use proto::{parse_first_workspace_cwd, parse_step_metadata, StepMetadata};
 #[cfg(test)]
@@ -177,6 +178,7 @@ pub(crate) struct TranscriptStep {
     pub(crate) step_index: i64,
     pub(crate) model: Option<String>,
     pub(crate) status: Option<String>,
+    pub(crate) effort: Option<String>,
     pub(crate) created_at_ms: Option<i64>,
     pub(crate) input_tokens: Option<i64>,
     pub(crate) output_tokens: Option<i64>,
@@ -418,6 +420,7 @@ pub(crate) fn read_transcript_with_activity(path: &Path) -> (Vec<TranscriptStep>
                 .filter(|s| !s.is_empty())
                 .map(String::from),
             status: status.map(String::from),
+            effort: effort::extract_transcript_effort(&v),
             created_at_ms: created_ms,
             input_tokens: num("input_tokens"),
             output_tokens: num("output_tokens"),
@@ -530,6 +533,9 @@ pub(crate) fn read_conversation_db(
         let model = tr
             .and_then(|t| t.model.clone())
             .or_else(|| usage.model_enum.and_then(|code| enum_to_model.get(&code).cloned()));
+        let effort = tr
+            .and_then(|t| t.effort.clone())
+            .or_else(|| model.as_deref().and_then(effort::extract_effort_from_model));
         let dedup_key = usage
             .response_id
             .unwrap_or_else(|| format!("{conv_id}:step:{idx}"));
@@ -548,7 +554,7 @@ pub(crate) fn read_conversation_db(
                     cache_read_tokens: Some(cache_read),
                     cache_write_tokens: None,
                     total_tokens: Some(total),
-                    effort: None,
+                    effort,
                 },
                 input_semantics: "excludes_cache",
                 credits: None,
@@ -585,6 +591,10 @@ pub(crate) fn read_transcript_fallback(
         let output = tr.output_tokens.unwrap_or(0);
         let cache_read = tr.cache_read_tokens.unwrap_or(0);
         let total = input.saturating_add(output).saturating_add(cache_read);
+        let effort = tr
+            .effort
+            .clone()
+            .or_else(|| tr.model.as_deref().and_then(effort::extract_effort_from_model));
         out.push(ParsedStep {
             record: Record {
                 request: RequestRecord {
@@ -599,7 +609,7 @@ pub(crate) fn read_transcript_fallback(
                     cache_read_tokens: Some(cache_read),
                     cache_write_tokens: None,
                     total_tokens: Some(total),
-                    effort: None,
+                    effort,
                 },
                 input_semantics: "excludes_cache",
                 credits: None,
@@ -625,8 +635,11 @@ pub(crate) fn map_summary_activity(status: Option<&str>) -> &'static str {
     }
 }
 
-/// 同步 `conversation_summaries.db` 的会话标题、项目工作区路径、运行状态与子代理标记（按主库 + WAL 戳记增量跳过）。
-pub(crate) fn sync_summaries(db: &mut impl Store, root: &Root) -> Result<(), String> {
+fn sync_summaries_with(
+    db: &mut impl Store,
+    root: &Root,
+    preloaded_stamps: Option<&HashMap<String, crate::db::ScanStamp>>,
+) -> Result<(), String> {
     let summary_path = root.path.join("conversation_summaries.db");
     if !summary_path.is_file() {
         return Ok(());
@@ -634,10 +647,16 @@ pub(crate) fn sync_summaries(db: &mut impl Store, root: &Root) -> Result<(), Str
     let key = format!("ag-summary:{}", summary_path.to_string_lossy());
     let wal_key = format!("{key}-wal");
     let stamps = db_stamps(&summary_path);
-    let unchanged = db.write(|conn| {
-        crate::db::get_scan_state(conn, &key) == Some(stamps[0])
-            && crate::db::get_scan_state(conn, &wal_key) == Some(stamps[1])
-    });
+    let unchanged = match preloaded_stamps {
+        Some(map) => {
+            map.get(&key).map(|s| (s.offset, s.mtime)) == Some(stamps[0])
+                && map.get(&wal_key).map(|s| (s.offset, s.mtime)) == Some(stamps[1])
+        }
+        None => db.write(|conn| {
+            crate::db::get_scan_state(conn, &key) == Some(stamps[0])
+                && crate::db::get_scan_state(conn, &wal_key) == Some(stamps[1])
+        }),
+    };
     if unchanged {
         return Ok(());
     }
@@ -736,43 +755,73 @@ pub(crate) fn sync_summaries(db: &mut impl Store, root: &Root) -> Result<(), Str
 }
 
 /// 为当前根目录下已入库但标题仍为空的 Antigravity 会话回填首个用户提问作为标题。
+/// 对已探测过确实无有效标题的 `transcript.jsonl` 按 `(size, mtime)` 做负缓存，避免心跳无限重读。
 pub(crate) fn backfill_missing_titles(db: &mut impl Store, root: &Root) -> Result<(), String> {
     let prefix = format!("{}:", root.source_id);
     let pattern = format!("{prefix}%");
-    let missing: Vec<String> = db.write(|conn| {
-        let Ok(mut stmt) = conn.prepare(
-            "SELECT DISTINCT r.session_id FROM requests r
-             LEFT JOIN sessions s ON s.platform = r.platform AND s.session_id = r.session_id
-             WHERE r.platform = 'antigravity' AND r.session_id LIKE ?1
-               AND (s.title IS NULL OR TRIM(s.title) = '')",
-        ) else {
-            return Vec::new();
+    let miss_pattern = format!("ag-title-miss:{prefix}%");
+    let (missing, missed_stamps): (Vec<String>, HashMap<String, (i64, i64)>) = db.write(|conn| {
+        let missing: Vec<String> = conn
+            .prepare(
+                "SELECT DISTINCT r.session_id FROM requests r
+                 LEFT JOIN sessions s ON s.platform = r.platform AND s.session_id = r.session_id
+                 WHERE r.platform = 'antigravity' AND r.session_id LIKE ?1
+                   AND (s.title IS NULL OR TRIM(s.title) = '')",
+            )
+            .and_then(|mut stmt| {
+                stmt.query_map([&pattern], |r| r.get::<_, String>(0))
+                    .map(|rows| rows.filter_map(Result::ok).collect())
+            })
+            .unwrap_or_default();
+        let missed = if missing.is_empty() {
+            HashMap::new()
+        } else {
+            conn.prepare("SELECT path, offset, mtime FROM scan_state WHERE path LIKE ?1")
+                .and_then(|mut stmt| {
+                    stmt.query_map([&miss_pattern], |r| {
+                        Ok((r.get::<_, String>(0)?, (r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)))
+                    })
+                    .map(|rows| rows.filter_map(Result::ok).collect())
+                })
+                .unwrap_or_default()
         };
-        stmt.query_map([&pattern], |r| r.get::<_, String>(0))
-            .ok()
-            .map(|rows| rows.filter_map(Result::ok).collect())
-            .unwrap_or_default()
+        (missing, missed)
     });
     if missing.is_empty() {
         return Ok(());
     }
     let mut updates = Vec::new();
+    let mut new_missed = Vec::new();
     for sid in missing {
         let Some(conv_id) = sid.strip_prefix(&prefix) else {
             continue;
         };
-        if let Some(title) = existing_transcript(&root.path, conv_id).and_then(|p| read_transcript_title(&p)) {
-            updates.push((sid, title));
+        let Some(path) = existing_transcript(&root.path, conv_id) else {
+            continue;
+        };
+        let stamp = file_stamp(&path);
+        let miss_key = format!("ag-title-miss:{sid}");
+        if missed_stamps.get(&miss_key).copied() == Some(stamp) {
+            continue;
+        }
+        if let Some(title) = read_transcript_title(&path) {
+            updates.push((sid, title, miss_key));
+        } else {
+            new_missed.push((miss_key, stamp));
         }
     }
-    if updates.is_empty() {
+    if updates.is_empty() && new_missed.is_empty() {
         return Ok(());
     }
     db.write(|conn| -> Result<(), String> {
         let tx = conn.transaction().map_err(|e| e.to_string())?;
-        for (sid, title) in updates {
+        for (sid, title, miss_key) in updates {
             crate::db::upsert_session_title(&tx, "antigravity", &sid, &title)
                 .map_err(|e| e.to_string())?;
+            let _ = tx.execute("DELETE FROM scan_state WHERE path = ?1", [&miss_key]);
+        }
+        for (miss_key, (size, mtime)) in new_missed {
+            save_stamp(&tx, &miss_key, size, mtime).map_err(|e| e.to_string())?;
         }
         tx.commit().map_err(|e| e.to_string())?;
         Ok(())
@@ -784,6 +833,7 @@ pub fn scan_root(db: &mut impl Store, root: &Root) -> Result<(usize, Vec<String>
     let mut changed = 0usize;
     let mut errors = Vec::new();
     let mut handled_convs: HashSet<String> = HashSet::new();
+    let existing_stamps = db.write(|conn| crate::db::scan_stamps(conn).unwrap_or_default());
 
     // 1. 优先扫描 conversations/<conv_id>.db（含精确首字与总耗时）
     let conv_dir = root.path.join("conversations");
@@ -811,11 +861,9 @@ pub fn scan_root(db: &mut impl Store, root: &Root) -> Result<(usize, Vec<String>
             let wal_key = format!("{key}-wal");
             let tr_key = format!("{key}#tr");
 
-            let unchanged = db.write(|conn| {
-                crate::db::get_scan_state(conn, &key) == Some(stamps[0])
-                    && crate::db::get_scan_state(conn, &wal_key) == Some(stamps[1])
-                    && crate::db::get_scan_state(conn, &tr_key) == Some(tr_stamp)
-            });
+            let unchanged = existing_stamps.get(&key).map(|s| (s.offset, s.mtime)) == Some(stamps[0])
+                && existing_stamps.get(&wal_key).map(|s| (s.offset, s.mtime)) == Some(stamps[1])
+                && existing_stamps.get(&tr_key).map(|s| (s.offset, s.mtime)) == Some(tr_stamp);
             if unchanged {
                 continue;
             }
@@ -896,7 +944,7 @@ pub fn scan_root(db: &mut impl Store, root: &Root) -> Result<(usize, Vec<String>
                 }
                 let tr_stamp = file_stamp(&tr_path);
                 let key = tr_path.to_string_lossy().to_string();
-                if db.write(|conn| crate::db::get_scan_state(conn, &key) == Some(tr_stamp)) {
+                if existing_stamps.get(&key).map(|s| (s.offset, s.mtime)) == Some(tr_stamp) {
                     continue;
                 }
                 let (steps, tr_act) = read_transcript_with_activity(&tr_path);
@@ -929,11 +977,14 @@ pub fn scan_root(db: &mut impl Store, root: &Root) -> Result<(usize, Vec<String>
     }
 
     // 3. 同步会话标题与项目工作区路径，并为标题缺失的会话从 transcript.jsonl 回填标题
-    if let Err(err) = sync_summaries(db, root) {
+    if let Err(err) = sync_summaries_with(db, root, Some(&existing_stamps)) {
         errors.push(format!("conversation_summaries.db：{err}"));
     }
     if let Err(err) = backfill_missing_titles(db, root) {
         errors.push(format!("antigravity 标题回填：{err}"));
+    }
+    if let Err(err) = effort::backfill_missing_effort(db) {
+        errors.push(format!("antigravity 思考强度回填：{err}"));
     }
 
     Ok((changed, errors))

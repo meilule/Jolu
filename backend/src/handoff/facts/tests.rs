@@ -461,3 +461,19 @@
         }
         assert!(text.contains("按消息序号 #n 查阅"));
     }
+
+    #[test]
+    fn redact_handles_cjk_boundaries_without_panicking() {
+        let samples = [
+            "连接超时，请稍后重试",
+            "第3行：超时失败 sk-ant-api03-ABCDEFGHIJKLMNOPQRST",
+            "密钥：，连接超时",
+            "密钥：secret12345，连接",
+            "工具/连接.exe -u user:pass123",
+        ];
+        for text in samples {
+            let masked = redact(text);
+            assert!(masked.is_char_boundary(masked.len()));
+        }
+        assert!(!redact("密钥：secret12345，连接").contains("secret12345"));
+    }

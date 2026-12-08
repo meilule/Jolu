@@ -107,43 +107,91 @@ pub(crate) type ZcodeRow = (
     Option<i64>,
 );
 
-pub(crate) fn read_zcode_rows(source: &Source) -> Result<Vec<ZcodeRow>, String> {
+fn has_column(conn: &rusqlite::Connection, table: &str, col: &str) -> bool {
+    conn.prepare(&format!("SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = ?1"))
+        .and_then(|mut s| s.query_row([col], |r| r.get::<_, i64>(0)))
+        .map(|count| count > 0)
+        .unwrap_or(false)
+}
+
+fn load_active_sessions(
+    input: &rusqlite::Connection,
+    has_directory: bool,
+) -> Vec<(String, Option<String>, Option<String>, Option<i64>)> {
+    let grace_from = chrono::Utc::now().timestamp_millis() - ZCODE_RUNNING_GRACE_MS;
+    let dir_col = if has_directory { "directory" } else { "NULL" };
+    let Ok(mut stmt) = input.prepare(&format!(
+        "SELECT id, title, {dir_col}, time_updated FROM session WHERE time_updated >= ?1",
+    )) else {
+        return Vec::new();
+    };
+    let Ok(iter) = stmt.query_map([grace_from], |r| {
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+    }) else {
+        return Vec::new();
+    };
+    iter.flatten().collect()
+}
+
+fn migrations_done(conn: &rusqlite::Connection, keys: &[&str; 4]) -> bool {
+    keys.iter().all(|k| crate::db::get_scan_state(conn, k) == Some((1, 1)))
+}
+
+fn read_zcode_rows_since(
+    source: &Source,
+    since_ms: Option<i64>,
+    in_flight_ids: &[String],
+) -> Result<(Vec<ZcodeRow>, i64, Vec<(String, Option<String>, Option<String>, Option<i64>)>), String> {
     let input = readonly(&source.path)?;
-    // 旧版 ZCode 的 session 表可能没有 directory 列：探测后决定是否取它，
-    // 缺列时用 NULL 占位，保持列序不变（同一次查询内不能混用两种投影）。
-    let has_directory: bool = input
-        .prepare("SELECT COUNT(*) FROM pragma_table_info('session') WHERE name = 'directory'")
-        .and_then(|mut s| s.query_row([], |r| r.get::<_, i64>(0)))
-        .map(|count| count > 0)
-        .unwrap_or(false);
+    // 旧版 ZCode 库可能缺少后来新增的列：统一探测后按需投影，缺列时用 NULL 占位保持列序不变。
+    let has_directory = has_column(&input, "session", "directory");
     let directory_expr = if has_directory { "s.directory" } else { "NULL" };
-    // provider_id 是归因的关键端点事实（本机 model_usage 100% 有值）。旧版 Zcode 库可能没有
-    // 这一列：与 directory 同样的探测方式，缺列时用 NULL 占位，列序不变。
-    let has_provider: bool = input
-        .prepare("SELECT COUNT(*) FROM pragma_table_info('model_usage') WHERE name = 'provider_id'")
-        .and_then(|mut s| s.query_row([], |r| r.get::<_, i64>(0)))
-        .map(|count| count > 0)
-        .unwrap_or(false);
-    let provider_expr = if has_provider { "u.provider_id" } else { "NULL" };
-    // time_updated 是会话级运行信号（见 ZCODE_TURN_GAP_MS 的说明）：旧版库缺列时
-    // 用 NULL 占位，行为退回「只看行状态」，与 directory / provider 同一套探测方式。
-    let has_time_updated: bool = input
-        .prepare("SELECT COUNT(*) FROM pragma_table_info('session') WHERE name = 'time_updated'")
-        .and_then(|mut s| s.query_row([], |r| r.get::<_, i64>(0)))
-        .map(|count| count > 0)
-        .unwrap_or(false);
+    let provider_expr = if has_column(&input, "model_usage", "provider_id") {
+        "u.provider_id"
+    } else {
+        "NULL"
+    };
+    let has_time_updated = has_column(&input, "session", "time_updated");
     let time_updated_expr = if has_time_updated { "s.time_updated" } else { "NULL" };
+    let variant_expr = if has_column(&input, "model_usage", "variant") {
+        "u.variant"
+    } else {
+        "NULL"
+    };
+
+    let total_count: i64 = input
+        .query_row("SELECT COUNT(*) FROM model_usage", [], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+
+    let mut where_sql = String::new();
+    let mut query_params: Vec<rusqlite::types::Value> = Vec::new();
+    if let Some(since) = since_ms {
+        where_sql.push_str(" WHERE (u.started_at >= ?1 OR (u.started_at IS NULL AND u.completed_at >= ?1)");
+        query_params.push(rusqlite::types::Value::Integer(since));
+        if !in_flight_ids.is_empty() {
+            let placeholders = (0..in_flight_ids.len())
+                .map(|i| format!("?{}", i + 2))
+                .collect::<Vec<_>>()
+                .join(",");
+            where_sql.push_str(&format!(" OR u.id IN ({placeholders})"));
+            for id in in_flight_ids {
+                query_params.push(rusqlite::types::Value::Text(id.clone()));
+            }
+        }
+        where_sql.push(')');
+    }
+
     let mut stmt = input
         .prepare(&format!(
             "SELECT u.id,u.session_id,u.model_id,u.status,u.started_at,u.completed_at,
         u.input_tokens,u.output_tokens,u.cache_read_input_tokens,u.cache_creation_input_tokens,
         u.provider_total_tokens,u.computed_total_tokens,u.reasoning_tokens,u.raw_usage_json,s.title,{directory_expr},
-        {provider_expr},{time_updated_expr}
-        FROM model_usage u LEFT JOIN session s ON s.id=u.session_id",
+        {provider_expr},{time_updated_expr},{variant_expr}
+        FROM model_usage u LEFT JOIN session s ON s.id=u.session_id{where_sql}",
         ))
         .map_err(|e| e.to_string())?;
     let rows = stmt
-        .query_map([], |row| {
+        .query_map(rusqlite::params_from_iter(query_params), |row| {
             let id: String = row.get(0)?;
             let session: String = row.get(1)?;
             let status: String = row.get(3)?;
@@ -204,6 +252,10 @@ pub(crate) fn read_zcode_rows(source: &Source) -> Result<Vec<ZcodeRow>, String> 
                 .zip(started_at)
                 .and_then(|(end, start)| end.checked_sub(start))
                 .filter(|d| (10..=3_600_000).contains(d));
+            let effort = row
+                .get::<_, Option<String>>(18)?
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty());
             Ok((
                 Record {
                     request: crate::db::RequestRecord {
@@ -218,7 +270,7 @@ pub(crate) fn read_zcode_rows(source: &Source) -> Result<Vec<ZcodeRow>, String> 
                         cache_read_tokens: cache_read,
                         cache_write_tokens: cache_write,
                         total_tokens: total,
-                        effort: None,
+                        effort,
                     },
                     input_semantics: semantics,
                     credits: None,
@@ -248,24 +300,89 @@ pub(crate) fn read_zcode_rows(source: &Source) -> Result<Vec<ZcodeRow>, String> 
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(|e| e.to_string())?;
     drop(stmt);
+
+    let active_sessions = if since_ms.is_some() && has_time_updated {
+        load_active_sessions(&input, has_directory)
+    } else {
+        Vec::new()
+    };
     drop(input);
-    Ok(rows)
+    Ok((rows, total_count, active_sessions))
+}
+
+const ZCODE_INCR_LOOKBACK_MS: i64 = 3_600_000;
+
+fn is_zcode_terminal(status: &str) -> bool {
+    matches!(status, "completed" | "error" | "cancelled")
 }
 
 pub(crate) fn zcode(db: &mut impl Store, source: &Source) -> Result<usize, String> {
     let key = source.path.to_string_lossy().to_string();
     let timestamp_migration = format!("{key}#zcode-started-at-v1");
-    // 升级后重扫一次旧库，补上会话级状态时间与每条请求的源端耗时（completed_at - started_at）。
     let activity_migration = format!("{key}#zcode-activity-time-v2");
     let duration_migration = format!("{key}#zcode-duration-v1");
+    let effort_migration = format!("{key}#zcode-effort-v1");
+    let incr_key = format!("{key}#zcode-incr-v1");
     let stamps = db_stamps(&source.path)?;
-    if db.write(|conn| db_unchanged(conn, &key, stamps)
-        && crate::db::get_scan_state(conn, &timestamp_migration) == Some((1, 1))
-        && crate::db::get_scan_state(conn, &activity_migration) == Some((1, 1))
-        && crate::db::get_scan_state(conn, &duration_migration) == Some((1, 1))) {
+    let migs = [timestamp_migration.as_str(), activity_migration.as_str(), duration_migration.as_str(), effort_migration.as_str()];
+    let (unchanged, incr_checkpoint) = db.write(|conn| {
+        let effort_migrated = crate::db::get_scan_state(conn, &effort_migration) == Some((1, 1));
+        let same = db_unchanged(conn, &key, stamps) && migrations_done(conn, &migs);
+        let cp = if same || !effort_migrated { None } else { crate::db::get_scan_checkpoint(conn, &incr_key) };
+        (same, cp)
+    });
+    if unchanged {
         return Ok(0);
     }
-    let rows = read_zcode_rows(source)?;
+
+    let (prev_count, prev_watermark, prev_in_flight): (i64, i64, Vec<String>) = match incr_checkpoint {
+        Some(ref cp) if cp.mtime > 0 => {
+            let ids = cp
+                .parser_extra
+                .as_deref()
+                .and_then(|s| serde_json::from_str::<Vec<String>>(s).ok())
+                .unwrap_or_default();
+            (cp.offset, cp.mtime, ids)
+        }
+        _ => (-1, 0, Vec::new()),
+    };
+
+    let mut used_incremental = false;
+    let (rows, total_count, active_sessions) = if prev_watermark > 0 && prev_count >= 0 {
+        let lookback = prev_watermark.saturating_sub(ZCODE_INCR_LOOKBACK_MS);
+        let (inc_rows, cur_count, act_sess) =
+            read_zcode_rows_since(source, Some(lookback), &prev_in_flight)?;
+        if cur_count < prev_count {
+            // 源库发生清理/重建导致行数减少：回退全量读确保水位与在途列表精确
+            read_zcode_rows_since(source, None, &[])?
+        } else {
+            used_incremental = true;
+            (inc_rows, cur_count, act_sess)
+        }
+    } else {
+        read_zcode_rows_since(source, None, &[])?
+    };
+
+    let mut next_watermark = prev_watermark;
+    let mut in_flight_set: HashSet<String> = if used_incremental {
+        prev_in_flight.into_iter().collect()
+    } else {
+        HashSet::new()
+    };
+    for (r, status, _, _, _, _, _) in &rows {
+        if r.request.ts > next_watermark {
+            next_watermark = r.request.ts;
+        }
+        if is_zcode_terminal(status) {
+            in_flight_set.remove(&r.request.dedup_key);
+        } else {
+            in_flight_set.insert(r.request.dedup_key.clone());
+        }
+    }
+    let mut next_in_flight: Vec<String> = in_flight_set.into_iter().collect();
+    next_in_flight.sort();
+    let in_flight_json = serde_json::to_string(&next_in_flight).ok();
+
     let mut sessions: HashMap<String, (&'static str, i64, Option<String>, Option<String>, Option<i64>)> = HashMap::new();
     let now_ms = chrono::Utc::now().timestamp_millis();
     for (r, status, title, directory, _, session_updated, finished_at) in &rows {
@@ -329,10 +446,49 @@ pub(crate) fn zcode(db: &mut impl Store, source: &Source) -> Result<usize, Strin
                 .map_or(*ts, |updated| (*ts).max(updated));
             crate::db::set_session_activity(&tx, "zcode", id, state, activity_ts).map_err(|e| e.to_string())?;
         }
+        // 增量模式下对上次请求超过 1 小时但刚有新活动的会话补做 boost 检查
+        for (raw_sid, title, cwd, session_updated) in &active_sessions {
+            let sid = format!("{}:{raw_sid}", source.id);
+            if sessions.contains_key(&sid) {
+                continue;
+            }
+            if let Some(title) = title.as_deref().filter(|t| !t.trim().is_empty()) {
+                crate::db::upsert_session_title(&tx, "zcode", &sid, title).map_err(|e| e.to_string())?;
+            }
+            if let Some(cwd) = cwd.as_deref().filter(|d| !d.trim().is_empty()) {
+                crate::db::set_session_cwd(&tx, "zcode", &sid, cwd).map_err(|e| e.to_string())?;
+            }
+            if let Some(updated) = *session_updated {
+                let latest_ts: i64 = tx
+                    .query_row(
+                        "SELECT COALESCE(MAX(ts), 0) FROM requests WHERE platform = 'zcode' AND session_id = ?1",
+                        [&sid],
+                        |r| r.get(0),
+                    )
+                    .unwrap_or(0);
+                if latest_ts > 0 && zcode_boost_running("done", latest_ts, Some(updated), now_ms) == "running" {
+                    crate::db::set_session_activity(&tx, "zcode", &sid, "running", updated)
+                        .map_err(|e| e.to_string())?;
+                }
+            }
+        }
         save_db_stamps(&tx, &key, stamps).map_err(|e| e.to_string())?;
         save_stamp(&tx, &timestamp_migration, 1, 1).map_err(|e| e.to_string())?;
         save_stamp(&tx, &activity_migration, 1, 1).map_err(|e| e.to_string())?;
         save_stamp(&tx, &duration_migration, 1, 1).map_err(|e| e.to_string())?;
+        save_stamp(&tx, &effort_migration, 1, 1).map_err(|e| e.to_string())?;
+        crate::db::set_scan_checkpoint(
+            &tx,
+            &incr_key,
+            &crate::db::ScanCheckpoint {
+                offset: total_count,
+                mtime: next_watermark,
+                parser_initialized: true,
+                parser_extra: in_flight_json,
+                ..Default::default()
+            },
+        )
+        .map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
         Ok(changed)
     })
@@ -343,6 +499,11 @@ pub fn backfill_zcode_cwd(db: &mut impl Store, home: &Path) -> usize {
     if !path.exists() {
         return 0;
     }
+    let stamp_key = format!("{}#zcode-cwd-backfill-v1", path.to_string_lossy());
+    let Ok(stamps) = db_stamps(&path) else { return 0 };
+    if db.write(|conn| db_unchanged(conn, &stamp_key, stamps)) {
+        return 0;
+    }
     let Ok(input) = readonly(&path) else { return 0 };
     let has_directory: bool = input
         .prepare("SELECT COUNT(*) FROM pragma_table_info('session') WHERE name = 'directory'")
@@ -350,6 +511,8 @@ pub fn backfill_zcode_cwd(db: &mut impl Store, home: &Path) -> usize {
         .map(|count| count > 0)
         .unwrap_or(false);
     if !has_directory {
+        drop(input);
+        let _ = db.write(|conn| save_db_stamps(conn, &stamp_key, stamps));
         return 0;
     }
     let Ok(mut stmt) = input.prepare(
@@ -383,6 +546,7 @@ pub fn backfill_zcode_cwd(db: &mut impl Store, home: &Path) -> usize {
                 )
                 .unwrap_or(0);
         }
+        save_db_stamps(&tx, &stamp_key, stamps).map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
         Ok(updated)
     })

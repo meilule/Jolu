@@ -1016,3 +1016,294 @@ async fn hub_on_demand_gives_two_entries_to_agents_without_tool_search() {
     handle.abort();
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[tokio::test]
+async fn http_session_cache_reuses_session_and_retries_once_on_expired_404() {
+    use axum::response::IntoResponse;
+    use axum::routing::post;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    let init_count = Arc::new(AtomicUsize::new(0));
+    let expire_first = Arc::new(AtomicBool::new(false));
+    let cur_sid = Arc::new(std::sync::Mutex::new(String::from("sess-1")));
+
+    let ic = Arc::clone(&init_count);
+    let ef = Arc::clone(&expire_first);
+    let cs = Arc::clone(&cur_sid);
+
+    let app = axum::Router::new().route(
+        "/mcp",
+        post(move |headers: axum::http::HeaderMap, body: axum::body::Bytes| {
+            let ic = Arc::clone(&ic);
+            let ef = Arc::clone(&ef);
+            let cs = Arc::clone(&cs);
+            async move {
+                let req: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
+                let method = req["method"].as_str().unwrap_or("");
+                if method.starts_with("notifications/") {
+                    return (axum::http::StatusCode::ACCEPTED, "").into_response();
+                }
+                let id = req.get("id").cloned().unwrap_or(json!(1));
+                if method == "initialize" {
+                    let n = ic.fetch_add(1, Ordering::SeqCst) + 1;
+                    let sid = format!("sess-{n}");
+                    *cs.lock().unwrap() = sid.clone();
+                    return axum::response::Response::builder()
+                        .status(axum::http::StatusCode::OK)
+                        .header("content-type", "application/json")
+                        .header("Mcp-Session-Id", sid)
+                        .body(axum::body::Body::from(
+                            json!({"jsonrpc":"2.0","id":id,"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"sess-mock","version":"1.0"}}}).to_string(),
+                        ))
+                        .unwrap();
+                }
+                let sent_sid = headers
+                    .get("mcp-session-id")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                let active = cs.lock().unwrap().clone();
+                if ef.load(Ordering::SeqCst) && sent_sid == "sess-1" {
+                    return (axum::http::StatusCode::NOT_FOUND, "session expired").into_response();
+                }
+                assert_eq!(sent_sid, active, "调用应携带当前有效 Mcp-Session-Id");
+                let result = match method {
+                    "tools/list" => json!({"tools":[{"name":"echo","description":"d","inputSchema":{"type":"object"}}]}),
+                    "tools/call" => json!({"content":[{"type":"text","text":format!("sid:{sent_sid}")}],"isError":false}),
+                    _ => json!({}),
+                };
+                (
+                    axum::http::StatusCode::OK,
+                    [(axum::http::header::CONTENT_TYPE, "application/json")],
+                    json!({"jsonrpc":"2.0","id":id,"result":result}).to_string(),
+                )
+                    .into_response()
+            }
+        }),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let server = McpServerRecord {
+        name: "sess-srv".into(),
+        transport: McpTransport::Http,
+        command: String::new(),
+        args: Vec::new(),
+        cwd: String::new(),
+        env: BTreeMap::new(),
+        url: format!("http://{addr}/mcp"),
+        headers: BTreeMap::new(),
+        enabled: true,
+        note: String::new(),
+        source: "jolu".into(),
+        updated_ms: 0,
+        disabled_tools: Vec::new(),
+        hub_mode: "auto".into(),
+        cached_tools: Vec::new(),
+        tools_probed_ms: None,
+    };
+
+    let tools = client::http_list_tools(&server, Duration::from_secs(5)).await.unwrap();
+    assert_eq!(tools.len(), 1);
+    assert_eq!(init_count.load(Ordering::SeqCst), 1);
+
+    // 复用缓存会话，不触发二次 initialize
+    let r1 = client::http_call_tool(&server, "echo", json!({}), Duration::from_secs(5)).await.unwrap();
+    assert_eq!(r1["content"][0]["text"], "sid:sess-1");
+    assert_eq!(init_count.load(Ordering::SeqCst), 1);
+
+    // 服务端过期 sess-1 -> 自动单次重新握手拿 sess-2 并重试成功
+    expire_first.store(true, Ordering::SeqCst);
+    let r2 = client::http_call_tool(&server, "echo", json!({}), Duration::from_secs(5)).await.unwrap();
+    assert_eq!(r2["content"][0]["text"], "sid:sess-2");
+    assert_eq!(init_count.load(Ordering::SeqCst), 2);
+
+    // 新会话继续复用
+    let r3 = client::http_call_tool(&server, "echo", json!({}), Duration::from_secs(5)).await.unwrap();
+    assert_eq!(r3["content"][0]["text"], "sid:sess-2");
+    assert_eq!(init_count.load(Ordering::SeqCst), 2);
+
+    handle.abort();
+}
+
+#[tokio::test]
+async fn hub_catalog_probes_multiple_servers_in_parallel() {
+    use axum::response::IntoResponse;
+    use axum::routing::post;
+
+    let mut handles = Vec::new();
+    let mut servers = Vec::new();
+    for idx in 0..3 {
+        let tool_name = format!("t_{idx}");
+        let tn = tool_name.clone();
+        let app = axum::Router::new().route(
+            "/mcp",
+            post(move |body: axum::body::Bytes| {
+                let tn = tn.clone();
+                async move {
+                    let req: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
+                    let method = req["method"].as_str().unwrap_or("");
+                    if method.starts_with("notifications/") {
+                        return (axum::http::StatusCode::ACCEPTED, "").into_response();
+                    }
+                    if method == "tools/list" {
+                        tokio::time::sleep(Duration::from_millis(160)).await;
+                    }
+                    let id = req.get("id").cloned().unwrap_or(json!(1));
+                    let result = match method {
+                        "initialize" => json!({"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"slow-mock","version":"1.0"}}),
+                        "tools/list" => json!({"tools":[{"name":tn,"description":"d","inputSchema":{"type":"object"}}]}),
+                        _ => json!({}),
+                    };
+                    (
+                        axum::http::StatusCode::OK,
+                        [(axum::http::header::CONTENT_TYPE, "application/json")],
+                        json!({"jsonrpc":"2.0","id":id,"result":result}).to_string(),
+                    )
+                        .into_response()
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        handles.push(tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        }));
+        servers.push(McpServerRecord {
+            name: format!("srv-{idx}"),
+            transport: McpTransport::Http,
+            command: String::new(),
+            args: Vec::new(),
+            cwd: String::new(),
+            env: BTreeMap::new(),
+            url: format!("http://{addr}/mcp"),
+            headers: BTreeMap::new(),
+            enabled: true,
+            note: String::new(),
+            source: "jolu".into(),
+            updated_ms: 0,
+            disabled_tools: Vec::new(),
+            hub_mode: "auto".into(),
+            cached_tools: Vec::new(),
+            tools_probed_ms: None,
+        });
+    }
+
+    let rt = Arc::new(runtime::McpRuntime::new(Duration::from_secs(60)));
+    let started = std::time::Instant::now();
+    let catalog = rt.hub_catalog(&servers, false).await;
+    let elapsed = started.elapsed();
+
+    let exposed: Vec<String> = catalog.into_iter().map(|t| t.exposed).collect();
+    assert_eq!(exposed, vec!["srv-0__t_0", "srv-1__t_1", "srv-2__t_2"]);
+    assert!(
+        elapsed < Duration::from_millis(420),
+        "3 个 160ms 服务应并行探测，实测耗时 {:?}ms",
+        elapsed.as_millis()
+    );
+
+    for h in handles {
+        h.abort();
+    }
+}
+
+#[tokio::test]
+async fn stdio_id_multiplexing_and_single_flight_startup() {
+    let has_node = std::process::Command::new("node")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if !has_node {
+        return;
+    }
+
+    let script = r#"
+const rl = require('readline').createInterface({ input: process.stdin });
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const req = JSON.parse(line);
+  if (req.id === undefined) return;
+  if (req.method === 'initialize') {
+    const result = { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'mux', version: '1.0' } };
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: req.id, result }) + '\n');
+    return;
+  }
+  if (req.method === 'tools/list') {
+    const result = { tools: [
+      { name: 'slow', description: 'slow', inputSchema: { type: 'object' } },
+      { name: 'fast', description: 'fast', inputSchema: { type: 'object' } },
+      { name: 'pid', description: 'pid', inputSchema: { type: 'object' } },
+    ] };
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: req.id, result }) + '\n');
+    return;
+  }
+  if (req.method === 'tools/call') {
+    const name = req.params.name;
+    const delay = name === 'slow' ? 280 : 0;
+    setTimeout(() => {
+      const result = { content: [{ type: 'text', text: name + ':' + process.pid }], isError: false };
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: req.id, result }) + '\n');
+    }, delay);
+  }
+});
+"#;
+
+    let server = McpServerRecord {
+        name: "mux-stdio".into(),
+        transport: McpTransport::Stdio,
+        command: "node".into(),
+        args: vec!["-e".into(), script.into()],
+        cwd: String::new(),
+        env: BTreeMap::new(),
+        url: String::new(),
+        headers: BTreeMap::new(),
+        enabled: true,
+        note: String::new(),
+        source: "jolu".into(),
+        updated_ms: 0,
+        disabled_tools: Vec::new(),
+        hub_mode: "auto".into(),
+        cached_tools: vec![
+            McpToolInfo { name: "slow".into(), description: "".into(), input_schema: None },
+            McpToolInfo { name: "fast".into(), description: "".into(), input_schema: None },
+            McpToolInfo { name: "pid".into(), description: "".into(), input_schema: None },
+        ],
+        tools_probed_ms: None,
+    };
+
+    let rt = Arc::new(runtime::McpRuntime::new(Duration::from_secs(60)));
+    let servers = vec![server];
+
+    // 1. 并发冷启动触发单飞守卫：两次调用必须落到同一 PID
+    let (a, b) = tokio::join!(
+        rt.hub_call_tool(&servers, false, "mux-stdio__pid", json!({})),
+        rt.hub_call_tool(&servers, false, "mux-stdio__pid", json!({})),
+    );
+    let pa = a.unwrap()["content"][0]["text"].as_str().unwrap().to_string();
+    let pb = b.unwrap()["content"][0]["text"].as_str().unwrap().to_string();
+    assert_eq!(pa, pb, "单飞启动守卫下并发冷启动必须复用同一个进程");
+
+    // 2. JSON-RPC id 多路复用：slow 阻塞 280ms 期间，fast 必须乱序先返回
+    let slow_fut = rt.hub_call_tool(&servers, false, "mux-stdio__slow", json!({}));
+    tokio::time::sleep(Duration::from_millis(25)).await;
+    let fast_started = std::time::Instant::now();
+    let fast_fut = rt.hub_call_tool(&servers, false, "mux-stdio__fast", json!({}));
+    let ((slow_res, slow_done_at), (fast_res, fast_done_at, fast_elapsed)) = tokio::join!(
+        async { (slow_fut.await, std::time::Instant::now()) },
+        async { (fast_fut.await, std::time::Instant::now(), fast_started.elapsed()) },
+    );
+    let fast_text = fast_res.unwrap()["content"][0]["text"].as_str().unwrap().to_string();
+    let slow_text = slow_res.unwrap()["content"][0]["text"].as_str().unwrap().to_string();
+    assert!(fast_text.starts_with("fast:"));
+    assert!(slow_text.starts_with("slow:"));
+    assert!(
+        fast_done_at < slow_done_at && fast_elapsed < Duration::from_millis(220),
+        "fast 应在 slow 完成前乱序返回（fast_elapsed={:?}ms）",
+        fast_elapsed.as_millis()
+    );
+
+    rt.stop_all().await;
+}

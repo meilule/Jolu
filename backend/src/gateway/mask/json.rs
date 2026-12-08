@@ -6,6 +6,7 @@
 //! - 带签名思考块（`thinking`/`reasoning`/`thoughtSignature`）两阶段处理，只回填已脱敏值与已知密钥，不破坏厂商签名。
 
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use super::config::{Action, MaskConfig};
 use super::custom::{
@@ -16,7 +17,7 @@ use super::personal::collect_personal_spans;
 use super::records::{head_chars, preview, tail_chars, Hit, Report, CONTEXT_CHARS, REPORT_HITS_MAX};
 use super::rules::{apply_false_positive_filters, collect_secret_spans, floor_boundary};
 use super::shape::existing_shape_ranges;
-use super::store::MaskStore;
+use super::store::{BlockCacheKey, CachedBlock, MaskStore, BLOCK_CACHE_MIN_BYTES};
 
 const KEPT_KEYS: [&str; 31] = [
     "signature",
@@ -410,6 +411,38 @@ fn unescape_json_fragment(fragment: &str) -> String {
 
 /* ───────────────────── 单段字符串完整 5 层脱敏管线 ───────────────────── */
 
+fn apply_cached_block(
+    cached: CachedBlock,
+    report: &mut Report,
+    mut seen: Option<&mut Vec<(String, String)>>,
+) -> Option<String> {
+    report.masked += cached.masked;
+    report.warned += cached.warned;
+    for kind in cached.blocked {
+        if !report.blocked.contains(&kind) {
+            report.blocked.push(kind);
+        }
+    }
+    for hit in cached.hits {
+        if report.hits.len() >= REPORT_HITS_MAX {
+            break;
+        }
+        report.hits.push(hit);
+    }
+    if let Some(ref mut seen_list) = seen {
+        seen_list.extend(cached.seen);
+    }
+    cached.masked_text
+}
+
+fn block_text_hash(text: &str) -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update(text.as_bytes());
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&h.finalize());
+    out
+}
+
 /// 对单段文本跑完 5 层发现（自定义词 → 自定义规则 → 内置规则 → 已脱敏记忆层）并应用策略。
 pub(crate) fn mask_text_internal(
     store: &MaskStore,
@@ -420,9 +453,77 @@ pub(crate) fn mask_text_internal(
     preview_only: bool,
     seen: Option<&mut Vec<(String, String)>>,
 ) -> Result<Option<String>, ()> {
+    mask_text_with_freeze(store, text, cfg, report, escaped, preview_only, !preview_only, seen)
+}
+
+/// 同 [`mask_text_internal`]，允许显式控制 Prompt Cache `freeze`：
+/// 当 `freeze && !preview_only && text.len() >= 512` 时走有界 LRU 缓存。
+pub(crate) fn mask_text_with_freeze(
+    store: &MaskStore,
+    text: &str,
+    cfg: &MaskConfig,
+    report: &mut Report,
+    escaped: bool,
+    preview_only: bool,
+    freeze: bool,
+    mut seen: Option<&mut Vec<(String, String)>>,
+) -> Result<Option<String>, ()> {
     if text.is_empty() || !cfg.wanted() {
         return Ok(None);
     }
+    let use_block_cache = freeze && !preview_only && text.len() >= BLOCK_CACHE_MIN_BYTES;
+    if use_block_cache {
+        if !store.available() {
+            return Err(());
+        }
+        let key = BlockCacheKey {
+            config_gen: cfg.config_gen(),
+            key_gen: store.key_gen(),
+            text_hash: block_text_hash(text),
+            len: text.len(),
+            escaped,
+        };
+        if let Some(cached) = store.get_cached_block(&key) {
+            return Ok(apply_cached_block(cached, report, seen));
+        }
+        let mut local_report = Report::default();
+        let mut local_seen = Vec::new();
+        let masked_text = run_text_pipeline(
+            store,
+            text,
+            cfg,
+            &mut local_report,
+            escaped,
+            false,
+            true,
+            Some(&mut local_seen),
+        )?;
+        let cached = CachedBlock {
+            masked_text: masked_text.clone(),
+            hits: local_report.hits,
+            masked: local_report.masked,
+            warned: local_report.warned,
+            blocked: local_report.blocked,
+            seen: local_seen,
+        };
+        store.put_cached_block(key, cached.clone());
+        return Ok(apply_cached_block(cached, report, seen));
+    }
+
+    run_text_pipeline(store, text, cfg, report, escaped, preview_only, freeze, seen.as_deref_mut())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_text_pipeline(
+    store: &MaskStore,
+    text: &str,
+    cfg: &MaskConfig,
+    report: &mut Report,
+    escaped: bool,
+    preview_only: bool,
+    freeze: bool,
+    seen: Option<&mut Vec<(String, String)>>,
+) -> Result<Option<String>, ()> {
     let (scan_buf, escapes) = if escaped && text.contains('\\') {
         let (v, e) = unescaped_view(text);
         (std::borrow::Cow::Owned(v), e)
@@ -441,7 +542,7 @@ pub(crate) fn mask_text_internal(
     collect_personal_spans(scan_text, cfg, &mut spans);
     // 4. 已脱敏值记忆层（Prompt Cache 冻结）
     if !preview_only {
-        collect_sent_known_spans(scan_text, store, cfg, false, true, &mut spans);
+        collect_sent_known_spans(scan_text, store, cfg, false, freeze, &mut spans);
     }
 
     if !escapes.is_empty() {

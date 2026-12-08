@@ -28,6 +28,9 @@ import { createLazyPage } from "@/components/panel/lazyPage"
 import type { SessionTarget } from "./SessionsView"
 import type { AutomationPrefill, AutomationTarget } from "./AutomationView"
 import type { UsageRequest } from "./UsageView"
+
+let windowModulePromise: Promise<typeof import("@tauri-apps/api/window")> | null = null
+const getWindowModule = () => (windowModulePromise ??= import("@tauri-apps/api/window"))
 import type { GatewayTarget } from "./GatewayView"
 import type { PlatformId } from "@/types"
 
@@ -94,7 +97,10 @@ export function MainPanelWindow({
   // 页面包含 fixed 弹窗，避免祖先 transform 改变弹窗的定位参照。
   const pageMotion = useContentMotion(page, 220, 0, true)
   /** 设置 · 外观（画板 88）：列表密度与减少动效挂在 <html> 上；缩放由后端对 main 窗口 set_zoom */
-  const { list_density: listDensity, reduce_motion: reduceMotion } = useSettings().settings
+  const cfg = useSettings()
+  const cfgRef = useRef(cfg)
+  cfgRef.current = cfg
+  const { list_density: listDensity, reduce_motion: reduceMotion } = cfg.settings
 
   useEffect(() => {
     const root = document.documentElement
@@ -200,7 +206,7 @@ export function MainPanelWindow({
     const consumeInitial = () => void api.takeMainIntent().then(async (intent) => {
       applyIntent(intent)
       if (!initialPending.current) return
-      const settings = await api.getSettings()
+      const settings = cfgRef.current.ready ? cfgRef.current.settings : await api.getSettings()
       savedPage.current = settings.last_page
       if (!stopped && initialPending.current) setPage(resolveOpenPage(settings.default_page, settings.last_page))
     }).catch((error) => console.error("读取默认打开页面失败", error)).finally(finishInitial)
@@ -225,22 +231,30 @@ export function MainPanelWindow({
     if (!isTauri) return
     let stopped = false
     let visibilityRevision = 0
+    let resizeTimer: number | null = null
     const offs: Array<() => void> = []
     const update = async () => {
       const currentRevision = ++visibilityRevision
-      const { getCurrentWindow } = await import("@tauri-apps/api/window")
+      const { getCurrentWindow } = await getWindowModule()
       const current = getCurrentWindow()
       const [visible, minimized] = await Promise.all([current.isVisible(), current.isMinimized()])
       if (!stopped && currentRevision === visibilityRevision) setPanelActive(visible && !minimized && document.visibilityState !== "hidden")
     }
+    const scheduleUpdate = () => {
+      if (resizeTimer !== null) window.clearTimeout(resizeTimer)
+      resizeTimer = window.setTimeout(() => {
+        resizeTimer = null
+        void update()
+      }, 120)
+    }
     const onVisibility = () => void update()
     document.addEventListener("visibilitychange", onVisibility)
-    void import("@tauri-apps/api/window").then(async ({ getCurrentWindow }) => {
+    void getWindowModule().then(async ({ getCurrentWindow }) => {
       if (stopped) return
       const current = getCurrentWindow()
       const listeners = await Promise.all([
-        current.onResized(() => void update()),
-        current.onFocusChanged(() => void update()),
+        current.onResized(scheduleUpdate),
+        current.onFocusChanged(scheduleUpdate),
       ])
       if (stopped) listeners.forEach((off) => off())
       else offs.push(...listeners)
@@ -248,6 +262,7 @@ export function MainPanelWindow({
     }).catch(() => {})
     return () => {
       stopped = true
+      if (resizeTimer !== null) window.clearTimeout(resizeTimer)
       document.removeEventListener("visibilitychange", onVisibility)
       offs.forEach((off) => off())
     }

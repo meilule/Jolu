@@ -107,16 +107,31 @@ fn not_a_slug(full: &str, prefix: &str) -> bool {
     has_digit && all_hex
 }
 
+static PREFIX_KEY_RE: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
+    let mut sorted: Vec<&str> = PREFIX_KEYS.to_vec();
+    sorted.sort_by(|a, b| b.len().cmp(&a.len()));
+    let alts: Vec<String> = sorted.into_iter().map(regex::escape).collect();
+    let pat = format!("(?:{})", alts.join("|"));
+    regex::bytes::RegexBuilder::new(&pat)
+        .unicode(false)
+        .build()
+        .unwrap()
+});
+
 fn prefix_key_spans(text: &[u8], spans: &mut Vec<Span>) {
-    let mut i = 0;
-    while i < text.len() {
+    let mut scan_at = 0usize;
+    while scan_at < text.len() {
+        let Some(mat) = PREFIX_KEY_RE.find_at(text, scan_at) else {
+            break;
+        };
+        let i = mat.start();
         let boundary = i == 0 || !(text[i - 1].is_ascii_alphanumeric() || text[i - 1] == b'_');
         if !boundary {
-            i += 1;
+            scan_at = i + 1;
             continue;
         }
         let Some(prefix) = PREFIX_KEYS.iter().find(|p| text[i..].starts_with(p.as_bytes())) else {
-            i += 1;
+            scan_at = i + 1;
             continue;
         };
         let vs = i + prefix.len();
@@ -132,10 +147,10 @@ fn prefix_key_spans(text: &[u8], spans: &mut Vec<Span>) {
             if not_a_slug(full, prefix) {
                 spans.push(Span { start: i, end: ve, kind: "API_KEY".into(), by: BY_RULE });
             }
-            i = ve;
+            scan_at = ve;
             continue;
         }
-        i += prefix.len().max(1);
+        scan_at = i + prefix.len().max(1);
     }
 }
 

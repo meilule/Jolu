@@ -20,7 +20,12 @@ import { reducedMotion } from "@/lib/motion"
  */
 const pointer = { x: 0, y: 0, on: false }
 const listeners = new Set<() => void>()
+const geoDirtyListeners = new Set<() => void>()
 const notify = () => listeners.forEach((listener) => listener())
+const notifyGeoDirty = () => {
+  geoDirtyListeners.forEach((markDirty) => markDirty())
+  notify()
+}
 let installed = false
 /** 最近一次收到后端推送的时刻；推送在跑时，鼠标离开窗口不算「指针消失」 */
 let lastGlobal = 0
@@ -48,10 +53,10 @@ function install() {
   }
   document.documentElement.addEventListener("mouseleave", lost)
   window.addEventListener("blur", lost)
-  // 展开形变 / 滚动会移动脸的位置但没有 pointermove：结束时与过程中重新对准
-  window.addEventListener("resize", notify, { passive: true })
-  document.addEventListener("transitionend", notify, true)
-  document.addEventListener("scroll", notify, true)
+  // 展开形变 / 滚动会移动脸的位置但没有 pointermove：使缓存几何失效并在结束时重新对准
+  window.addEventListener("resize", notifyGeoDirty, { passive: true })
+  document.addEventListener("transitionend", notifyGeoDirty, true)
+  document.addEventListener("scroll", notifyGeoDirty, { capture: true, passive: true })
   if (isTauri) void installGlobal()
 }
 
@@ -72,7 +77,7 @@ async function installGlobal() {
   await refresh()
   // 拖动、停靠与缩放都会改变窗口原点
   void win.onMoved(() => { geoRev++; void refresh() })
-  void win.onScaleChanged(() => { geoRev++; void refresh() })
+  void win.onScaleChanged(() => { geoRev++; notifyGeoDirty(); void refresh() })
   window.addEventListener("resize", () => { geoRev++; void refresh() })
   void listenEvent(EVENTS.ISLAND_POINTER, (physical) => {
     const now = performance.now()
@@ -104,6 +109,20 @@ export interface GazeInput {
   lookAtPhysical?: { x: number; y: number } | null
 }
 
+interface FaceBox {
+  face: SVGCircleElement
+  cx: number
+  cy: number
+  width: number
+}
+
+interface CachedDomTargets {
+  face: SVGCircleElement
+  eyes: SVGGElement
+  eyePs: NodeListOf<SVGGElement>
+  glasses: SVGGElement | null
+}
+
 export function useGaze(
   faceRef: RefObject<SVGCircleElement | null>,
   eyesRef: RefObject<SVGGElement | null>,
@@ -118,10 +137,98 @@ export function useGaze(
   const prev = useRef(0)
   const kickRef = useRef<() => void>(() => {})
 
+  // 用 ResizeObserver + dirty 标记缓存脸部几何与子节点查询，避免 60fps 帧循环触发强制回流
+  const faceBoxRef = useRef<FaceBox | null>(null)
+  const boxDirtyRef = useRef(true)
+  const domCacheRef = useRef<CachedDomTargets | null>(null)
+  const domDirtyRef = useRef(true)
+
   useEffect(() => {
     install()
     let frame = 0
     let retries = 0
+    let observedFace: SVGCircleElement | null = null
+    let observedEyes: SVGGElement | null = null
+    let observedWrap: Element | null = null
+    let observedParent: Element | null = null
+    let resizeObserver: ResizeObserver | null = null
+    let mutationObserver: MutationObserver | null = null
+
+    const markGeoDirty = () => {
+      boxDirtyRef.current = true
+    }
+
+    const bindObservers = (face: SVGCircleElement, eyes: SVGGElement) => {
+      const wrap = face.closest(".cbot-wrap")
+      const parent = wrap?.parentElement ?? null
+      if (observedFace === face && observedEyes === eyes && observedWrap === wrap && observedParent === parent) {
+        return
+      }
+      resizeObserver?.disconnect()
+      mutationObserver?.disconnect()
+      observedFace = face
+      observedEyes = eyes
+      observedWrap = wrap
+      observedParent = parent
+      if (typeof ResizeObserver !== "undefined") {
+        resizeObserver = new ResizeObserver(() => {
+          boxDirtyRef.current = true
+          kick()
+        })
+        resizeObserver.observe(face)
+        if (wrap) resizeObserver.observe(wrap)
+        if (parent) resizeObserver.observe(parent)
+      }
+      if (typeof MutationObserver !== "undefined") {
+        mutationObserver = new MutationObserver(() => {
+          domDirtyRef.current = true
+          boxDirtyRef.current = true
+          kick()
+        })
+        mutationObserver.observe(eyes, { childList: true, subtree: true })
+        if (parent) mutationObserver.observe(parent, { childList: true, subtree: false })
+      }
+    }
+
+    const readCachedBox = (face: SVGCircleElement): FaceBox => {
+      const cached = faceBoxRef.current
+      if (!boxDirtyRef.current && cached && cached.face === face) {
+        return cached
+      }
+      const rect = face.getBoundingClientRect()
+      const next: FaceBox = {
+        face,
+        cx: rect.left + rect.width / 2,
+        cy: rect.top + rect.height / 2,
+        width: rect.width,
+      }
+      faceBoxRef.current = next
+      boxDirtyRef.current = false
+      return next
+    }
+
+    const readCachedTargets = (face: SVGCircleElement, eyes: SVGGElement): CachedDomTargets => {
+      const cached = domCacheRef.current
+      if (
+        !domDirtyRef.current &&
+        cached &&
+        cached.face === face &&
+        cached.eyes === eyes &&
+        (!cached.glasses || cached.glasses.isConnected)
+      ) {
+        return cached
+      }
+      const next: CachedDomTargets = {
+        face,
+        eyes,
+        eyePs: eyes.querySelectorAll<SVGGElement>(".cbot-eye-p"),
+        glasses: face.closest(".cbot-wrap")?.parentElement?.querySelector<SVGGElement>(":scope > svg [data-gaze-follow='eyes']") ?? null,
+      }
+      domCacheRef.current = next
+      domDirtyRef.current = false
+      return next
+    }
+
     const step = () => {
       frame = 0
       const face = faceRef.current, eyes = eyesRef.current
@@ -133,8 +240,10 @@ export function useGaze(
         return
       }
       retries = 0
-      const rect = face.getBoundingClientRect()
+      bindObservers(face, eyes)
+      const faceBox = readCachedBox(face)
       const reduced = reducedMotion()
+      const targets = readCachedTargets(face, eyes)
       // R2-I-06 看向主窗口：开启跟随主窗口且指针不在本岛内时，眼睛转向主窗口所在方位
       const lookOverride = !reduced && latest.current.lookAtPhysical && performance.now() - lastWindowMove >= 400
         ? {
@@ -143,14 +252,10 @@ export function useGaze(
           }
         : null
       const gazePoint = lookOverride ?? (pointer.on && !reduced ? { x: pointer.x, y: pointer.y } : null)
-      const target = gazeTarget(
-        { cx: rect.left + rect.width / 2, cy: rect.top + rect.height / 2, width: rect.width },
-        gazePoint,
-        latest.current,
-      )
+      const target = gazeTarget(faceBox, gazePoint, latest.current)
       // 球面眼睛（EyeTracker 移植）：每只眼是球面上的点，透视变形由各自 transform 承担；
       // 表情切换瞬间 .cbot-eye-p 可能还没挂上，退回整组平移的旧路径
-      const eyePs = reduced ? null : eyes.querySelectorAll<SVGGElement>(".cbot-eye-p")
+      const eyePs = reduced ? null : targets.eyePs
       const spherical = eyePs && eyePs.length === 2 && latest.current.gapPx != null
       const now = performance.now()
       const dt = prev.current ? Math.min(2.5, (now - prev.current) / 16.67) : 1
@@ -167,7 +272,7 @@ export function useGaze(
                   Math.abs(result.vel.x) < 0.0005 && Math.abs(result.vel.y) < 0.0005
       }
       if (settled) { current.current = { ...target }; vel.current = { x: 0, y: 0 } }
-      const glasses = face.closest(".cbot-wrap")?.parentElement?.querySelector<SVGGElement>(":scope > svg [data-gaze-follow='eyes']")
+      const glasses = targets.glasses
       if (spherical && eyePs) {
         const faceGeo = { gapPx: latest.current.gapPx ?? 0, cyPx: latest.current.cyPx ?? faceSize / 2, sizePx: faceSize }
         eyePs[0].setAttribute("transform", sphereEyeTransform(0, current.current, faceGeo))
@@ -187,10 +292,25 @@ export function useGaze(
     const kick = () => { if (!frame) frame = requestAnimationFrame(step) }
     kickRef.current = kick
     listeners.add(kick)
+    geoDirtyListeners.add(markGeoDirty)
+    boxDirtyRef.current = true
+    domDirtyRef.current = true
     kick()
-    return () => { listeners.delete(kick); cancelAnimationFrame(frame); prev.current = 0; kickRef.current = () => {} }
+    return () => {
+      listeners.delete(kick)
+      geoDirtyListeners.delete(markGeoDirty)
+      cancelAnimationFrame(frame)
+      resizeObserver?.disconnect()
+      mutationObserver?.disconnect()
+      prev.current = 0
+      kickRef.current = () => {}
+    }
   }, [faceRef, eyesRef, faceSize])
 
   // 每次渲染后重新对准：表情偏移、胶囊尺寸或位置可能变了
-  useEffect(() => { kickRef.current() })
+  useEffect(() => {
+    boxDirtyRef.current = true
+    domDirtyRef.current = true
+    kickRef.current()
+  })
 }

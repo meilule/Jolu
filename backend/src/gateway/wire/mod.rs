@@ -1,6 +1,7 @@
 //! 调用方协议封装：解析模型 → 路由选连接 → 协议匹配 → 适配器转发 → 按协议回封。
 //! 跨协议组合返回明确的 400（不做静默翻译，见执行文档 §5.4）。
 
+pub(crate) mod body;
 pub(crate) mod codec;
 pub(crate) mod dispatch;
 pub(crate) mod egress;
@@ -119,15 +120,15 @@ pub(crate) async fn handle(
         Ok(ctx) => ctx,
         Err(early_response) => return early_response,
     };
-    let (response, restore_record) = match select::resolve_candidates(&deps, &prepared).await {
+    let (outcome, restore_record) = match select::resolve_candidates(&deps, &prepared).await {
         Ok(mut plan) => {
             let all_unredacted = !plan.candidates.is_empty()
-                && plan.candidates.iter().all(|(entry, _)| entry.skips_redaction(&deps.db));
+                && plan.candidates.iter().all(|(entry, _)| entry.skips_redaction_cached());
             if all_unredacted {
                 // 全部候选均为用户显式豁免的本机/局域网供应商：发原文，不记脱敏记录，不回填
-                prepared.body = prepared.plain_body.clone();
-                let resp = dispatch::execute_with_failover(&deps, &prepared, plan, path_and_query).await;
-                (resp, None)
+                prepared.parsed = prepared.plain_parsed.clone();
+                let out = dispatch::execute_with_failover_fused(&deps, &prepared, plan, path_and_query).await;
+                (out, None)
             } else {
                 let rec_id = crate::gateway::mask::remember(
                     prepared.entry_label,
@@ -139,15 +140,28 @@ pub(crate) async fn handle(
                 plan.meta.masked_count = prepared.mask_report.masked as u32;
                 plan.meta.warned_count = prepared.mask_report.warned as u32;
                 plan.meta.mask_record_id = rec_id;
-                let resp = dispatch::execute_with_failover(&deps, &prepared, plan, path_and_query).await;
-                (resp, Some(rec_id))
+                let out = dispatch::execute_with_failover_fused(&deps, &prepared, plan, path_and_query).await;
+                (out, Some(rec_id))
             }
         }
-        Err(reject_response) => (reject_response, None),
+        Err(reject_response) => (
+            dispatch::DispatchOutcome {
+                response: reject_response,
+                watch: None,
+                api_usage: None,
+                caller_timing: None,
+            },
+            None,
+        ),
     };
-    let response = match restore_record {
-        Some(rec_id) => crate::gateway::mask::restore_response_with_record(response, rec_id).await,
-        None => response,
-    };
-    egress::finalize(response, prepared)
+    let dispatch::DispatchOutcome { response, watch, api_usage, caller_timing } = outcome;
+    let needs_restore = restore_record.is_some() && crate::gateway::mask::needs_response_restore();
+    if needs_restore {
+        let rec_id = restore_record.unwrap();
+        let response = egress::pre_restore_fused(response, watch, api_usage, caller_timing);
+        let response = crate::gateway::mask::restore_response_with_record(response, rec_id).await;
+        egress::finalize_fused(response, prepared, None, None, None)
+    } else {
+        egress::finalize_fused(response, prepared, watch, api_usage, caller_timing)
+    }
 }

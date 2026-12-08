@@ -77,3 +77,10 @@ test("Antigravity 使用官方 SVG 图标且 AgentBadge 映射无重复键", () 
   )
   assert.equal(new Set(platformKeys).size, platformKeys.length, "AgentBadge PLATFORM_OF 不得有重复键")
 })
+
+test("小米 MiMo 使用官网 favicon 资产，不再使用错误的双层矩形内联路径", () => {
+  assert.doesNotMatch(logoSource, /XIAOMI_MIMO_PATHS/)
+  assert.match(logoSource, /import xiaomimimoLogo from "@\/assets\/platforms\/xiaomimimo\.png"/)
+  assert.ok(objectKeys(logoSource, "IMAGE_SOURCES").includes("xiaomi"))
+  assert.ok(objectKeys(logoSource, "PLATFORM_ALIASES").includes("mimo"))
+})

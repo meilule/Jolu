@@ -12,7 +12,8 @@ use crate::{collector, Cfg, Db, DbRead};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -168,10 +169,23 @@ fn collect_and_emit(
         None => collector::scan(&mut writer),
     };
     crate::emit_collection_status(app, &scan);
-    // 本地代理的计时可能在请求记录入库前到达，扫描后按去重键补写（无队列时零开销）；
+    // 本地代理的计时可能在请求记录入库前到达，扫描后按去重键补写（已有刷盘在进行时跳过）；
     // 网关订阅先记的临时行在本机日志入库后换成本机行；Croli 桌面端会话归到 Croli 账号
+    static FLUSHING_PENDING: AtomicBool = AtomicBool::new(false);
+    struct FlushPendingGuard<'a>(&'a AtomicBool);
+    impl Drop for FlushPendingGuard<'_> {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::Release);
+        }
+    }
+    let pending_guard = FLUSHING_PENDING
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .ok()
+        .map(|_| FlushPendingGuard(&FLUSHING_PENDING));
     writer.write(|conn| {
-        crate::proxy::flush_pending(conn);
+        if let Some(_guard) = pending_guard {
+            crate::proxy::flush_pending(conn);
+        }
         crate::gateway::subscription::flush_superseded(conn);
         crate::usage::croli_client::sync(conn);
     });
@@ -483,13 +497,78 @@ fn sync_connections_and_emit(app: &AppHandle) -> Vec<PathBuf> {
     targets
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ConfigSyncStamp {
+    port: u16,
+    db_sig: (i64, i64, i64, i64, usize),
+    files: Vec<(PathBuf, bool, u64, u128)>,
+}
+
+fn file_sync_meta(path: &Path) -> (bool, u64, u128) {
+    match std::fs::metadata(path) {
+        Ok(meta) => {
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            (true, meta.len(), mtime)
+        }
+        Err(_) => (false, 0, 0),
+    }
+}
+
+fn read_config_sync_probe(app: &AppHandle) -> Option<(Vec<PathBuf>, ConfigSyncStamp)> {
+    let port = app
+        .try_state::<Cfg>()
+        .map(|c| {
+            let p = c.0.get().proxy_port;
+            if p > 0 { p } else { 12731 }
+        })
+        .unwrap_or(12731);
+    let reader = app.try_state::<DbRead>()?;
+    let home_dir = home()?;
+    let (customs, conn_sig) = reader
+        .0
+        .with(|conn| -> rusqlite::Result<_> {
+            let customs = crate::custom_agents::list(conn)?;
+            let conn_sig: (i64, i64, i64, i64) = conn.query_row(
+                "SELECT COUNT(*),
+                        COALESCE(SUM(CASE WHEN status='connected' THEN 1 ELSE 0 END), 0),
+                        COALESCE(SUM(COALESCE(last_sync_ms, 0) + created_ms), 0),
+                        COALESCE(SUM(LENGTH(COALESCE(base_url, ''))), 0)
+                 FROM connections",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )?;
+            Ok((customs, conn_sig))
+        })
+        .ok()?;
+    let targets = crate::agent_configs::watch_files(&home_dir, &customs);
+    let files = targets
+        .iter()
+        .map(|p| {
+            let (exists, len, mtime) = file_sync_meta(p);
+            (p.clone(), exists, len, mtime)
+        })
+        .collect();
+    let stamp = ConfigSyncStamp {
+        port,
+        db_sig: (conn_sig.0, conn_sig.1, conn_sig.2, conn_sig.3, customs.len()),
+        files,
+    };
+    Some((targets, stamp))
+}
+
 /// 监听全量可接线工具与自定义工具的本机配置文件（写入即检测接线漂移 + 外部切号同步）。
 /// 监听父目录（NonRecursive）并按目标文件名精确过滤，兼顾原子改名替换（tmp → rename）与新文件首次落盘。
 pub fn start_config_sync(app: AppHandle) {
     std::thread::spawn(move || {
-        let initial_targets = sync_connections_and_emit(&app);
+        let mut last_targets = sync_connections_and_emit(&app);
+        let mut last_stamp = read_config_sync_probe(&app).map(|(_, s)| s);
         let target_keys = Arc::new(Mutex::new(
-            initial_targets.iter().map(|p| normalize_watch_key(p)).collect::<HashSet<String>>(),
+            last_targets.iter().map(|p| normalize_watch_key(p)).collect::<HashSet<String>>(),
         ));
         let callback_keys = target_keys.clone();
 
@@ -540,7 +619,7 @@ pub fn start_config_sync(app: AppHandle) {
                 }
             }
         };
-        bind_dirs(&mut watcher, &mut bound_dirs, &initial_targets);
+        bind_dirs(&mut watcher, &mut bound_dirs, &last_targets);
 
         loop {
             // 15 秒兜底重绑一次新出现的工具配置目录（如用户刚装好某个 CLI 首次建目录）
@@ -550,30 +629,58 @@ pub fn start_config_sync(app: AppHandle) {
                 Err(mpsc::RecvTimeoutError::Disconnected) => return,
             };
             if woke {
-                // 去抖 500ms：CC Switch 等切换时可能连续改写多个文件，等落定后再读
+                // 去抖 180ms：CC Switch 等切换时可能连续改写多个文件，等落定后再读
                 let deadline = Instant::now() + CONFIG_SETTLE;
                 while let Some(left) = deadline.checked_duration_since(Instant::now()) {
                     if rx.recv_timeout(left).is_err() {
                         break;
                     }
                 }
+            } else if let Some((probe_targets, probe_stamp)) = read_config_sync_probe(&app) {
+                if probe_targets != last_targets {
+                    if let Ok(mut guard) = target_keys.lock() {
+                        *guard = probe_targets.iter().map(|p| normalize_watch_key(p)).collect();
+                    }
+                    bind_dirs(&mut watcher, &mut bound_dirs, &probe_targets);
+                    last_targets = probe_targets;
+                }
+                if last_stamp.as_ref() == Some(&probe_stamp) {
+                    // 文件元数据、代理端口与连接/自定义配置均未变化：跳过冗余加锁写盘。
+                    continue;
+                }
             }
             let next_targets = sync_connections_and_emit(&app);
-            if let Ok(mut guard) = target_keys.lock() {
-                *guard = next_targets.iter().map(|p| normalize_watch_key(p)).collect();
+            if next_targets != last_targets {
+                if let Ok(mut guard) = target_keys.lock() {
+                    *guard = next_targets.iter().map(|p| normalize_watch_key(p)).collect();
+                }
+                bind_dirs(&mut watcher, &mut bound_dirs, &next_targets);
+                last_targets = next_targets;
             }
-            bind_dirs(&mut watcher, &mut bound_dirs, &next_targets);
+            last_stamp = read_config_sync_probe(&app).map(|(_, s)| s);
         }
     });
 }
 
-/// 广播最新的受控 Agent Hooks 状态（4B）；无变化时不重发。
-pub(crate) fn broadcast_agent_hooks(app: &AppHandle) {
-    static LAST_EMITTED: std::sync::OnceLock<Mutex<Option<Vec<crate::agent_hooks::AgentHookAlertDto>>>> =
-        std::sync::OnceLock::new();
-    let Some(cfg) = app.try_state::<Cfg>() else { return };
+static HOOKS_WAKE: OnceLock<Mutex<Option<mpsc::SyncSender<()>>>> = OnceLock::new();
+
+fn wake_agent_hooks_watcher() {
+    if let Some(cell) = HOOKS_WAKE.get() {
+        if let Ok(guard) = cell.lock() {
+            if let Some(tx) = guard.as_ref() {
+                let _ = tx.try_send(());
+            }
+        }
+    }
+}
+
+fn broadcast_agent_hooks_inner(app: &AppHandle) -> (bool, bool) {
+    static LAST_EMITTED: OnceLock<Mutex<Option<Vec<crate::agent_hooks::AgentHookAlertDto>>>> =
+        OnceLock::new();
+    let Some(cfg) = app.try_state::<Cfg>() else { return (false, false) };
     let settings = cfg.0.get();
-    let alerts = if settings.island_linkage.agent_hooks {
+    let enabled = settings.island_linkage.agent_hooks;
+    let alerts = if enabled {
         let data_dir = cfg.0.dir().to_path_buf();
         let now_ms = chrono::Local::now().timestamp_millis();
         match app.try_state::<DbRead>() {
@@ -588,65 +695,132 @@ pub(crate) fn broadcast_agent_hooks(app: &AppHandle) {
     } else {
         Vec::new()
     };
+    let has_alerts = !alerts.is_empty();
     let cell = LAST_EMITTED.get_or_init(|| Mutex::new(None));
     let mut guard = cell.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if guard.as_ref() == Some(&alerts) {
-        return;
+        return (enabled, has_alerts);
     }
     *guard = Some(alerts.clone());
     drop(guard);
     let _ = app.emit(crate::events::AGENT_HOOK_CHANGED, &alerts);
+    (enabled, has_alerts)
+}
+
+/// 广播最新的受控 Agent Hooks 状态（4B）；无变化时不重发，开关变更或有活动提醒时唤醒监听线程。
+pub(crate) fn broadcast_agent_hooks(app: &AppHandle) {
+    static LAST_ENABLED: AtomicBool = AtomicBool::new(false);
+    let (enabled, has_alerts) = broadcast_agent_hooks_inner(app);
+    if LAST_ENABLED.swap(enabled, Ordering::AcqRel) != enabled || (enabled && has_alerts) {
+        wake_agent_hooks_watcher();
+    }
 }
 
 /// 监听 `<data_dir>/agent-hooks/` 目录（4B），状态回执落地后即时通知灵动岛。
+/// 未启用或无活动提醒时彻底挂起等待开关/文件系统唤醒，避免 5 秒周期空转。
 pub fn start_agent_hooks_sync(app: AppHandle) {
     std::thread::spawn(move || {
         let Some(cfg) = app.try_state::<Cfg>() else { return };
         let hooks_dir = crate::agent_hooks::hooks_state_dir(cfg.0.dir());
-        let _ = std::fs::create_dir_all(&hooks_dir);
-        broadcast_agent_hooks(&app);
 
         let (tx, rx) = mpsc::sync_channel::<()>(1);
+        let wake_cell = HOOKS_WAKE.get_or_init(|| Mutex::new(None));
+        if let Ok(mut guard) = wake_cell.lock() {
+            *guard = Some(tx.clone());
+        }
+        let fs_tx = tx.clone();
         let mut watcher = match notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
             if let Ok(event) = res {
                 if matches!(event.kind, EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_)) {
-                    let _ = tx.try_send(());
+                    let _ = fs_tx.try_send(());
                 }
             }
         }) {
-            Ok(w) => w,
+            Ok(w) => Some(w),
             Err(error) => {
-                eprintln!("[Agent Hooks] 无法监听回执目录，退化为心跳检查: {error}");
-                loop {
-                    std::thread::sleep(Duration::from_secs(3));
-                    broadcast_agent_hooks(&app);
-                }
+                eprintln!("[Agent Hooks] 无法监听回执目录，禁用时挂起，启用时退化为心跳检查: {error}");
+                None
             }
         };
 
         let mut watching = false;
-        if hooks_dir.exists() && watcher.watch(&hooks_dir, RecursiveMode::NonRecursive).is_ok() {
-            watching = true;
-        }
-
         loop {
-            match rx.recv_timeout(Duration::from_secs(5)) {
-                Ok(()) => {
-                    let deadline = Instant::now() + HOOK_DEBOUNCE;
-                    while let Some(left) = deadline.checked_duration_since(Instant::now()) {
-                        if rx.recv_timeout(left).is_err() {
-                            break;
-                        }
+            let (enabled, has_alerts) = broadcast_agent_hooks_inner(&app);
+            if !enabled {
+                if watching {
+                    if let Some(w) = watcher.as_mut() {
+                        let _ = w.unwatch(&hooks_dir);
                     }
+                    watching = false;
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    if !watching && hooks_dir.exists() {
-                        watching = watcher.watch(&hooks_dir, RecursiveMode::NonRecursive).is_ok();
-                    }
+                if rx.recv().is_err() {
+                    return;
                 }
-                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                continue;
             }
-            broadcast_agent_hooks(&app);
+            if !hooks_dir.exists() {
+                let _ = std::fs::create_dir_all(&hooks_dir);
+            }
+            if !watching && hooks_dir.exists() {
+                if let Some(w) = watcher.as_mut() {
+                    watching = w.watch(&hooks_dir, RecursiveMode::NonRecursive).is_ok();
+                }
+            }
+            let woke = if has_alerts || !watching {
+                match rx.recv_timeout(Duration::from_secs(if watcher.is_some() { 5 } else { 3 })) {
+                    Ok(()) => true,
+                    Err(mpsc::RecvTimeoutError::Timeout) => false,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                }
+            } else {
+                // 已绑定目录且当前无待过期提醒：完全挂起直到新文件落地或开关变更
+                match rx.recv() {
+                    Ok(()) => true,
+                    Err(_) => return,
+                }
+            };
+            if woke {
+                let deadline = Instant::now() + HOOK_DEBOUNCE;
+                while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+                    if rx.recv_timeout(left).is_err() {
+                        break;
+                    }
+                }
+            }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_sync_stamp_detects_no_change_and_file_mutation() {
+        let dir = std::env::temp_dir().join(format!("jolu-watcher-stamp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("cfg.json");
+        std::fs::write(&f, b"{}").unwrap();
+        let s1 = ConfigSyncStamp {
+            port: 12731,
+            db_sig: (1, 1, 100, 0, 0),
+            files: vec![(f.clone(), true, 2, file_sync_meta(&f).2)],
+        };
+        let s2 = ConfigSyncStamp {
+            port: 12731,
+            db_sig: (1, 1, 100, 0, 0),
+            files: vec![(f.clone(), true, 2, file_sync_meta(&f).2)],
+        };
+        assert_eq!(s1, s2);
+        std::fs::write(&f, b"{\"changed\":true}").unwrap();
+        let meta = file_sync_meta(&f);
+        let s3 = ConfigSyncStamp {
+            port: 12731,
+            db_sig: (1, 1, 100, 0, 0),
+            files: vec![(f.clone(), meta.0, meta.1, meta.2)],
+        };
+        assert_ne!(s1, s3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

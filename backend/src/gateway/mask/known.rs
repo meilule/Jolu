@@ -20,26 +20,48 @@ fn known_text_hash(sig: &str, text: &str) -> [u8; 32] {
     out
 }
 
-/// 扫描 `store.known` 在 `text` 中的出现区间（用于非冻结或首次计算）。
+fn push_literal_matches(text: &str, val: &str, kind: &str, out: &mut Vec<(usize, usize, String)>) {
+    if val.len() > text.len() {
+        return;
+    }
+    let mut from = 0;
+    while let Some(rel) = text[from..].find(val) {
+        let start = from + rel;
+        let end = start + val.len();
+        out.push((start, end, kind.to_string()));
+        from = end;
+    }
+}
+
+/// 扫描 `store.known` 在 `text` 中的出现区间（利用缓存 `RegexSet` 单次筛查后再抽取位置）。
 pub(crate) fn scan_known(text: &str, store: &MaskStore, cfg: &MaskConfig, secrets_only: bool) -> Vec<(usize, usize, String)> {
-    let entries = store.snapshot_known(secrets_only);
-    if entries.is_empty() {
+    if text.len() < super::store::MIN_KNOWN_LEN {
         return Vec::new();
     }
+    let Some(matcher) = store.known_matcher() else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
-    for (val, kind) in entries {
-        if val.len() > text.len() {
-            continue;
+    if let Some(set) = matcher.set.as_ref() {
+        let matches = set.matches(text);
+        if !matches.matched_any() {
+            return out;
         }
-        if !cfg.kind_enabled(&kind) {
-            continue;
+        for idx in matches.iter() {
+            let Some((val, kind, personal)) = matcher.entries.get(idx) else {
+                continue;
+            };
+            if (secrets_only && *personal) || !cfg.kind_enabled(kind) {
+                continue;
+            }
+            push_literal_matches(text, val, kind, &mut out);
         }
-        let mut from = 0;
-        while let Some(rel) = text[from..].find(val.as_str()) {
-            let start = from + rel;
-            let end = start + val.len();
-            out.push((start, end, kind.clone()));
-            from = end;
+    } else {
+        for (val, kind, personal) in &matcher.entries {
+            if (secrets_only && *personal) || !cfg.kind_enabled(kind) {
+                continue;
+            }
+            push_literal_matches(text, val, kind, &mut out);
         }
     }
     out

@@ -42,62 +42,59 @@ impl PoolEntry {
             .unwrap_or_else(|| format!("id:{}", self.connection_id))
     }
 
-    /// 只有 API 连接且地址在本机/局域网、并且用户在库里显式开启了 `unredacted` 时才跳过脱敏。
-    pub(crate) fn skips_redaction(&self, db: &Mutex<rusqlite::Connection>) -> bool {
-        if self.kind != "api" {
+    /// 基于快照里的 `unredacted` 标记判断是否豁免隐私脱敏（零数据库锁）。
+    pub(crate) fn skips_redaction_cached(&self) -> bool {
+        if self.kind != "api" || !self.unredacted {
             return false;
         }
         let Some(base) = self.base_url.as_deref() else {
             return false;
         };
-        if !crate::gateway::mask::is_local_or_lan_url(base) {
-            return false;
-        }
-        db.lock()
-            .ok()
-            .and_then(|conn| {
-                conn.query_row(
-                    "SELECT COALESCE(unredacted, 0) FROM connections WHERE id = ?1",
-                    [&self.connection_id],
-                    |r| r.get::<_, i64>(0),
-                )
-                .ok()
-            })
-            .is_some_and(|v| v != 0)
+        crate::gateway::mask::is_local_or_lan_url(base)
     }
 }
 
 pub(crate) trait RouteDeps {
     fn db(&self) -> &Mutex<rusqlite::Connection>;
+    fn db_arc(&self) -> Option<&Arc<Mutex<rusqlite::Connection>>> {
+        None
+    }
     fn opt_pool_index(&self) -> Option<&Mutex<PoolIndex>>;
+    fn opt_runtime_state(&self) -> Option<&crate::gateway::runtime_state::GatewayRuntimeState> {
+        None
+    }
 }
 
 /// 菜单快照不能授权调用：发出请求前复查来源，关闭、切号或换地址立即生效。
 pub(crate) fn source_is_current(deps: &impl RouteDeps, entry: &PoolEntry) -> bool {
-    let current = deps.db().lock().ok().and_then(|conn| {
-        conn.query_row(
-            "SELECT serve_enabled, platform, kind, slug, status, account_fp, secret, base_url, protocol
-             FROM connections WHERE id=?1",
-            [&entry.connection_id],
-            |r| {
-                let enabled: bool = r.get(0)?;
-                let platform: String = r.get(1)?;
-                let kind: String = r.get(2)?;
-                let slug: Option<String> = r.get(3)?;
-                let status: String = r.get(4)?;
-                let fingerprint: Option<String> = r.get(5)?;
-                let secret: Option<String> = r.get(6)?;
-                let base: Option<String> = r.get(7)?;
-                let protocol: Option<String> = r.get(8)?;
-                Ok(enabled && platform == entry.platform && kind == entry.kind
-                    && slug.as_deref() == Some(entry.slug.as_str()) && status == entry.status
-                    && fingerprint == entry.account_fp
-                    && (kind != "api" || (secret == entry.secret
-                        && base.map(|s| s.trim().trim_end_matches('/').to_owned()) == entry.base_url
-                        && connections::auth_protocol(&platform, protocol.as_deref()) == entry.protocol)))
-            },
-        ).ok()
-    }).unwrap_or(false);
+    let current = if let (Some(rt), Some(db_arc)) = (deps.opt_runtime_state(), deps.db_arc()) {
+        rt.snapshot(db_arc).source_is_current(entry)
+    } else {
+        deps.db().lock().ok().and_then(|conn| {
+            conn.query_row(
+                "SELECT serve_enabled, platform, kind, slug, status, account_fp, secret, base_url, protocol
+                 FROM connections WHERE id=?1",
+                [&entry.connection_id],
+                |r| {
+                    let enabled: bool = r.get(0)?;
+                    let platform: String = r.get(1)?;
+                    let kind: String = r.get(2)?;
+                    let slug: Option<String> = r.get(3)?;
+                    let status: String = r.get(4)?;
+                    let fingerprint: Option<String> = r.get(5)?;
+                    let secret: Option<String> = r.get(6)?;
+                    let base: Option<String> = r.get(7)?;
+                    let protocol: Option<String> = r.get(8)?;
+                    Ok(enabled && platform == entry.platform && kind == entry.kind
+                        && slug.as_deref() == Some(entry.slug.as_str()) && status == entry.status
+                        && fingerprint == entry.account_fp
+                        && (kind != "api" || (secret == entry.secret
+                            && base.map(|s| s.trim().trim_end_matches('/').to_owned()) == entry.base_url
+                            && connections::auth_protocol(&platform, protocol.as_deref()) == entry.protocol)))
+                },
+            ).ok()
+        }).unwrap_or(false)
+    };
     if !current {
         if let Some(index) = deps.opt_pool_index() {
             if let Ok(mut index) = index.lock() { index.refreshed_ms = 0; }
@@ -109,10 +106,13 @@ pub(crate) fn source_is_current(deps: &impl RouteDeps, entry: &PoolEntry) -> boo
 /// slug 索引缓存。
 pub(crate) struct PoolIndex {
     refreshed_ms: i64,
+    #[cfg_attr(not(test), allow(dead_code))]
     entries: Vec<PoolEntry>,
+    #[cfg_attr(not(test), allow(dead_code))]
     pool_slugs: std::collections::HashMap<String, String>,
 }
 
+#[cfg(test)]
 const POOL_TTL_MS: i64 = 30_000;
 
 impl PoolIndex {
@@ -126,6 +126,7 @@ impl PoolIndex {
 
     pub(crate) fn invalidate(&mut self) {
         self.refreshed_ms = 0;
+        crate::gateway::runtime_state::invalidate_global();
     }
 }
 
@@ -220,6 +221,7 @@ pub(crate) fn split_model_id(model: &str) -> Option<(&str, &str)> {
 }
 
 /// 旧 slug 的说明：命中历史记录时给出「现在叫什么 / 已删除」，而不是落到别的来源上。
+#[cfg(test)]
 pub(crate) fn historical_slug_message(conn: &rusqlite::Connection, slug: &str) -> Option<String> {
     let row: Option<(Option<String>, Option<String>)> = conn
         .query_row(
@@ -237,16 +239,6 @@ pub(crate) fn historical_slug_message(conn: &rusqlite::Connection, slug: &str) -
         Some(_) => Some(format!("来源「{slug}」已删除，请重新添加或在模型入口选择其他来源")),
         None => None,
     }
-}
-
-/// 成员已用量（路由分组 usage 策略用）：按来源 slug 数流水条数。
-/// 只数已发出的请求（rejected 是没发出去的，不算消耗）。
-pub(crate) fn member_usage(conn: &rusqlite::Connection, slug: &str) -> rusqlite::Result<i64> {
-    conn.query_row(
-        "SELECT COUNT(*) FROM gateway_route_log WHERE source = ?1 AND result = 'ok'",
-        [slug],
-        |r| r.get(0),
-    )
 }
 
 /// 会话亲和表：会话键 → 已应答的连接 id。
@@ -676,6 +668,7 @@ pub(crate) fn select_pool_candidates<'a>(
     (ready, cooling)
 }
 
+#[cfg(test)]
 pub(crate) fn pool_snapshot(
     db: &Arc<Mutex<rusqlite::Connection>>,
     index: &Mutex<PoolIndex>,
@@ -683,6 +676,7 @@ pub(crate) fn pool_snapshot(
     pool_snapshot_with_slugs(db, index).0
 }
 
+#[cfg(test)]
 pub(crate) fn pool_snapshot_with_slugs(
     db: &Arc<Mutex<rusqlite::Connection>>,
     index: &Mutex<PoolIndex>,

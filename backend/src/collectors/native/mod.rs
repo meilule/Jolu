@@ -703,21 +703,59 @@ pub(crate) fn scan_files(
 /// Zcode 每条请求自带状态：completed → done，error / cancelled → failed。
 /// 其余视为进行中，但只在宽限期内算运行中；CLI 异常退出留下的旧行不能长期显示运行。
 
+#[derive(Debug, Default, Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub(crate) struct SqliteWatermark {
+    pub watermark_ms: i64,
+    pub prev_count: i64,
+}
+
 pub(crate) fn qoder_ledger(db: &mut impl Store, home: &Path, source_id: &str) -> Result<(usize, Vec<String>), String> {
     let path = crate::qoder_usage::ledger_path(home);
     let key = path.to_string_lossy().to_string();
     let stamps = db_stamps(&path)?;
-    if db.write(|conn| db_unchanged(conn, &key, stamps)) {
+    let saved = db.write(|conn| {
+        let unchanged = db_unchanged(conn, &key, stamps);
+        let cp = crate::db::get_scan_checkpoint(conn, &key);
+        (unchanged, cp)
+    });
+    if saved.0 && saved.1.as_ref().is_some_and(|cp| cp.parser_extra.is_some()) {
         return Ok((0, Vec::new()));
     }
     // 读取第三方库不占本应用写锁
     let ledger = readonly(&path)?;
-    let read = crate::qoder_usage::read_usage(&ledger, source_id, 0)?;
+    let (cur_count, cur_max_ts) = crate::qoder_usage::usage_stats(&ledger)?;
+    let prev_wm = saved
+        .1
+        .as_ref()
+        .filter(|cp| cp.parser_initialized)
+        .and_then(|cp| cp.parser_extra.as_deref())
+        .and_then(|raw| serde_json::from_str::<SqliteWatermark>(raw).ok());
+    let since_ms = match prev_wm {
+        Some(wm) if cur_count >= wm.prev_count && cur_max_ts >= wm.watermark_ms => wm.watermark_ms,
+        _ => 0,
+    };
+    let read = crate::qoder_usage::read_usage(&ledger, source_id, since_ms)?;
     drop(ledger);
+    let next_extra = serde_json::to_string(&SqliteWatermark {
+        watermark_ms: cur_max_ts,
+        prev_count: cur_count,
+    })
+    .ok();
     let changed = db.write(|conn| -> rusqlite::Result<usize> {
         let tx = conn.transaction()?;
         let changed = source_store::write(&tx, &read.records)?;
-        save_db_stamps(&tx, &key, stamps)?;
+        crate::db::set_scan_checkpoint(
+            &tx,
+            &key,
+            &crate::db::ScanCheckpoint {
+                offset: stamps[0].0,
+                mtime: stamps[0].1,
+                parser_initialized: true,
+                parser_extra: next_extra.clone(),
+                ..Default::default()
+            },
+        )?;
+        save_stamp(&tx, &format!("{key}-wal"), stamps[1].0, stamps[1].1)?;
         tx.commit()?;
         Ok(changed)
     })
@@ -874,6 +912,11 @@ pub(crate) fn scan_sources(
     only: Option<&[PathBuf]>,
 ) -> ScanResult {
     let mut result = ScanResult::default();
+    let paused_ids: HashSet<String> = db.write(|conn| {
+        conn.prepare("SELECT id FROM connections WHERE status = 'paused'")
+            .and_then(|mut s| s.query_map([], |r| r.get::<_, String>(0)).map(|rows| rows.filter_map(Result::ok).collect()))
+            .unwrap_or_default()
+    });
     for source in sources_at(home, app) {
         if !source.available || !collects_sessions(&source) {
             continue;
@@ -884,24 +927,8 @@ pub(crate) fn scan_sources(
                 continue;
             }
         }
-        let paused: bool = db.write(|conn| {
-            conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM connections WHERE id=?1 AND status='paused')",
-                [format!("monitor:{}", source.id)],
-                |r| r.get(0),
-            )
-            .unwrap_or(false)
-        });
-        let paused = paused
-            || (source.platform == "opencode"
-                && db.write(|conn| {
-                    conn.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM connections WHERE id='monitor:native:opencode:openai' AND status='paused')",
-                        [],
-                        |r| r.get::<_, bool>(0),
-                    )
-                    .unwrap_or(false)
-                }));
+        let paused = paused_ids.contains(&format!("monitor:{}", source.id))
+            || (source.platform == "opencode" && paused_ids.contains("monitor:native:opencode:openai"));
         if paused {
             continue;
         }
@@ -910,9 +937,11 @@ pub(crate) fn scan_sources(
         };
         result.files_scanned += 1;
         let mut collected = false;
+        let mut written_rows = 0usize;
         match read {
             Ok((n, errors)) => {
                 collected = true;
+                written_rows = n;
                 result.records_inserted += n;
                 if !errors.is_empty() {
                     result.failed_sources.push(source.platform.clone());
@@ -927,7 +956,17 @@ pub(crate) fn scan_sources(
             }
         }
         if collected && source.id == "native:zcode:main" {
-            let _ = db.write(|conn| crate::catalog_backfill::backfill_after_zcode_scan(conn));
+            let cfg_path = crate::creds::zcode_data_dir(home).join("provider_config.json");
+            let cfg_stamp = stamp(&cfg_path).unwrap_or((0, 0));
+            let cfg_key = format!("{}#zcode-catalog-backfill-v1", cfg_path.to_string_lossy());
+            let should_backfill = written_rows > 0
+                || db.write(|conn| crate::db::get_scan_state(conn, &cfg_key) != Some(cfg_stamp));
+            if should_backfill {
+                let _ = db.write(|conn| {
+                    let _ = crate::catalog_backfill::backfill_after_zcode_scan(conn);
+                    let _ = save_stamp(conn, &cfg_key, cfg_stamp.0, cfg_stamp.1);
+                });
+            }
         }
         match session_metadata(db, &source, app) {
             Ok(n) => result.records_inserted += n,

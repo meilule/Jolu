@@ -340,8 +340,8 @@ pub(crate) async fn forward(
     }
     // 礼包外的模型如实交给上游判定（礼包清单见 [`gift_models`]）
     dress(&mut value, &device, session);
-    let dressed = match serde_json::to_vec(&value) {
-        Ok(bytes) => bytes,
+    let dressed: Bytes = match serde_json::to_vec(&value) {
+        Ok(bytes) => bytes.into(),
         Err(error) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, &format!("请求体着装失败：{error}")),
     };
     let mut target = entry.clone();
@@ -400,7 +400,7 @@ pub(crate) async fn forward(
                 Method::POST,
                 "/v1/messages",
                 &headers,
-                dressed.into(),
+                dressed,
             )
             .await
         }

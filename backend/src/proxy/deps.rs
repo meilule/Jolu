@@ -197,6 +197,7 @@ pub(crate) fn detached_deps(db: Arc<Mutex<rusqlite::Connection>>) -> Arc<ProxyDe
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .unwrap_or_else(|_| reqwest::Client::new());
+    let runtime_state = Arc::new(crate::gateway::runtime_state::GatewayRuntimeState::from_db(&db));
     Arc::new(ProxyDeps {
         client,
         db,
@@ -220,6 +221,7 @@ pub(crate) fn detached_deps(db: Arc<Mutex<rusqlite::Connection>>) -> Arc<ProxyDe
         gateway_auth_relaxed: true,
         gateway_lan_shared: false,
         request_uids: Default::default(),
+        runtime_state,
     })
 }
 
@@ -259,14 +261,21 @@ pub(crate) struct ProxyDeps {
     pub(crate) gateway_auth_relaxed: bool,
     pub(crate) gateway_lan_shared: bool,
     pub(crate) request_uids: crate::gateway::activity::UidBlock,
+    pub(crate) runtime_state: Arc<crate::gateway::runtime_state::GatewayRuntimeState>,
 }
 
 impl crate::gateway::route::RouteDeps for ProxyDeps {
     fn db(&self) -> &Mutex<rusqlite::Connection> {
         &self.db
     }
+    fn db_arc(&self) -> Option<&Arc<Mutex<rusqlite::Connection>>> {
+        Some(&self.db)
+    }
     fn opt_pool_index(&self) -> Option<&Mutex<crate::gateway::route::PoolIndex>> {
         self.pool_index.as_ref()
+    }
+    fn opt_runtime_state(&self) -> Option<&crate::gateway::runtime_state::GatewayRuntimeState> {
+        Some(&self.runtime_state)
     }
 }
 
@@ -274,8 +283,14 @@ impl crate::gateway::route::RouteDeps for Arc<ProxyDeps> {
     fn db(&self) -> &Mutex<rusqlite::Connection> {
         &self.db
     }
+    fn db_arc(&self) -> Option<&Arc<Mutex<rusqlite::Connection>>> {
+        Some(&self.db)
+    }
     fn opt_pool_index(&self) -> Option<&Mutex<crate::gateway::route::PoolIndex>> {
         self.pool_index.as_ref()
+    }
+    fn opt_runtime_state(&self) -> Option<&crate::gateway::runtime_state::GatewayRuntimeState> {
+        Some(&self.runtime_state)
     }
 }
 
@@ -584,9 +599,11 @@ pub(crate) mod test_support {
     pub fn bare_deps() -> Arc<ProxyDeps> {
         let db = crate::db::open(std::path::Path::new(":memory:")).unwrap();
         let (shutdown_tx, _rx) = tokio::sync::watch::channel(false);
+        let db = Arc::new(Mutex::new(db));
+        let runtime_state = Arc::new(crate::gateway::runtime_state::GatewayRuntimeState::from_db(&db));
         Arc::new(ProxyDeps {
             client: reqwest::Client::builder().no_proxy().build().unwrap(),
-            db: Arc::new(Mutex::new(db)),
+            db,
             upstreams: HashMap::new(),
             pending: Arc::new(Mutex::new(Vec::new())),
             consecutive_failures: Arc::new(AtomicU32::new(0)),
@@ -607,6 +624,7 @@ pub(crate) mod test_support {
             gateway_auth_relaxed: false,
             gateway_lan_shared: false,
             request_uids: Default::default(),
+            runtime_state,
         })
     }
 

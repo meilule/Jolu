@@ -34,12 +34,13 @@ pub(crate) fn ensure_core_tables(conn: &Connection) -> rusqlite::Result<()> {
         CREATE INDEX IF NOT EXISTS idx_requests_session ON requests(platform, session_id, ts);
 
         CREATE TABLE IF NOT EXISTS usage_events (
-            id          INTEGER PRIMARY KEY,
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
             request_id  INTEGER NOT NULL,
             platform    TEXT    NOT NULL,
             session_id  TEXT,
             ts          INTEGER NOT NULL,
             delta_total INTEGER NOT NULL,
+            delta_fresh INTEGER,
             FOREIGN KEY(request_id) REFERENCES requests(id)
         );
         CREATE INDEX IF NOT EXISTS idx_usage_events_platform_id ON usage_events(platform, id);
@@ -238,13 +239,6 @@ pub(crate) fn ensure_source_store_schema(conn: &Connection) -> rusqlite::Result<
         INSERT OR IGNORE INTO collection_policy VALUES(1,0);
         CREATE TABLE IF NOT EXISTS event_sequence(singleton INTEGER PRIMARY KEY CHECK(singleton=1), value INTEGER NOT NULL);
         INSERT OR IGNORE INTO event_sequence SELECT 1,COALESCE(MAX(id),0) FROM usage_events;
-        CREATE TRIGGER IF NOT EXISTS usage_event_sequence_insert AFTER INSERT ON usage_events
-        BEGIN
-          UPDATE usage_events SET id=max(NEW.id,(SELECT value+1 FROM event_sequence WHERE singleton=1)) WHERE id=NEW.id;
-          UPDATE event_sequence SET value=(SELECT MAX(id) FROM usage_events) WHERE singleton=1;
-        END;
-        CREATE TRIGGER IF NOT EXISTS usage_event_sequence_delete AFTER DELETE ON usage_events
-        BEGIN UPDATE event_sequence SET value=value+1 WHERE singleton=1; END;
         CREATE TRIGGER IF NOT EXISTS legacy_input_semantics AFTER INSERT ON requests
         WHEN NEW.input_semantics='unknown' AND NEW.platform IN ('claude','codex')
         BEGIN UPDATE requests SET input_semantics=CASE NEW.platform WHEN 'claude' THEN 'excludes_cache' ELSE 'includes_cache' END WHERE id=NEW.id; END;
@@ -535,14 +529,116 @@ pub(crate) fn run_column_migrations(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+const SCHEMA_VERSION: i32 = 2;
+
+fn ensure_usage_events_v2(conn: &Connection) -> rusqlite::Result<()> {
+    let table_sql: String = conn
+        .query_row(
+            "SELECT COALESCE((SELECT sql FROM sqlite_master WHERE type='table' AND name='usage_events'), '')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or_default();
+    if !table_sql.to_ascii_uppercase().contains("AUTOINCREMENT") {
+        let prev_seq: i64 = conn
+            .query_row(
+                "SELECT MAX(COALESCE((SELECT value FROM event_sequence WHERE singleton=1), 0),
+                            COALESCE((SELECT MAX(id) FROM usage_events), 0))",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        conn.execute_batch(
+            "DROP TRIGGER IF EXISTS usage_event_sequence_insert;
+             DROP TRIGGER IF EXISTS usage_event_sequence_delete;
+             ALTER TABLE usage_events RENAME TO usage_events_v1;
+             CREATE TABLE usage_events (
+                 id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                 request_id  INTEGER NOT NULL,
+                 platform    TEXT    NOT NULL,
+                 session_id  TEXT,
+                 ts          INTEGER NOT NULL,
+                 delta_total INTEGER NOT NULL,
+                 delta_fresh INTEGER,
+                 FOREIGN KEY(request_id) REFERENCES requests(id)
+             );
+             INSERT INTO usage_events(id, request_id, platform, session_id, ts, delta_total, delta_fresh)
+             SELECT e.id, e.request_id, e.platform, e.session_id, e.ts, e.delta_total, e.delta_fresh
+             FROM usage_events_v1 e
+             WHERE EXISTS (SELECT 1 FROM requests r WHERE r.id = e.request_id);
+             DROP TABLE usage_events_v1;
+             CREATE INDEX IF NOT EXISTS idx_usage_events_platform_id ON usage_events(platform, id);
+             CREATE INDEX IF NOT EXISTS idx_usage_events_session_ts ON usage_events(platform, session_id, ts);
+             CREATE INDEX IF NOT EXISTS idx_usage_events_request ON usage_events(request_id);",
+        )?;
+        conn.execute("DELETE FROM sqlite_sequence WHERE name = 'usage_events'", [])?;
+        conn.execute(
+            "INSERT INTO sqlite_sequence(name, seq) VALUES('usage_events', ?1)",
+            [prev_seq],
+        )?;
+        conn.execute(
+            "INSERT INTO event_sequence(singleton, value) VALUES(1, ?1)
+             ON CONFLICT(singleton) DO UPDATE SET value = MAX(event_sequence.value, excluded.value)",
+            [prev_seq],
+        )?;
+    }
+
+    // 正常 INSERT 靠 AUTOINCREMENT 自增，零主键重写；仅在刚发生 DELETE（游标超前于最大 id）后的下一次 INSERT 才顺延。
+    conn.execute_batch(
+        "DROP TRIGGER IF EXISTS usage_event_sequence_insert;
+         DROP TRIGGER IF EXISTS usage_event_sequence_delete;
+         CREATE TRIGGER usage_event_sequence_insert AFTER INSERT ON usage_events
+         WHEN NEW.id <= (SELECT value FROM event_sequence WHERE singleton=1)
+         BEGIN
+             UPDATE usage_events SET id = (SELECT value + 1 FROM event_sequence WHERE singleton=1) WHERE id = NEW.id;
+             UPDATE event_sequence SET value = (SELECT MAX(id) FROM usage_events) WHERE singleton=1;
+         END;
+         CREATE TRIGGER usage_event_sequence_delete AFTER DELETE ON usage_events
+         BEGIN
+             UPDATE event_sequence
+             SET value = MAX(
+                 value,
+                 COALESCE((SELECT seq FROM sqlite_sequence WHERE name='usage_events'), 0),
+                 COALESCE((SELECT MAX(id) FROM usage_events), 0)
+             ) + 1
+             WHERE singleton = 1;
+         END;",
+    )?;
+    Ok(())
+}
+
 /// 纯表结构与列迁移初始化（不含业务层数据回填/身份迁移）。
 pub(crate) fn init_tables(conn: &Connection) -> rusqlite::Result<()> {
-    ensure_core_tables(conn)?;
-    ensure_gateway_tables(conn)?;
-    ensure_source_store_schema(conn)?;
-    ensure_auth_snapshot_schema(conn)?;
-    run_column_migrations(conn)?;
-    ensure_pricing_tables(conn)?;
-    ensure_daily_checkin_schema(conn)?;
-    Ok(())
+    let version: i32 = conn
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap_or(0);
+    if version >= SCHEMA_VERSION {
+        return Ok(());
+    }
+    conn.execute_batch("SAVEPOINT jolu_schema_migrate;")?;
+    let migrate_result = (|| -> rusqlite::Result<()> {
+        ensure_core_tables(conn)?;
+        ensure_gateway_tables(conn)?;
+        ensure_source_store_schema(conn)?;
+        ensure_auth_snapshot_schema(conn)?;
+        run_column_migrations(conn)?;
+        ensure_pricing_tables(conn)?;
+        ensure_daily_checkin_schema(conn)?;
+        ensure_usage_events_v2(conn)?;
+        super::rollup::ensure_v2_materializations(conn)?;
+        conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_requests_ts_id ON requests(ts DESC, id DESC);
+             CREATE INDEX IF NOT EXISTS idx_requests_end_ts ON requests((ts + COALESCE(duration_ms, 0)) DESC);
+             CREATE INDEX IF NOT EXISTS idx_requests_platform_end_ts ON requests(platform, (ts + COALESCE(duration_ms, 0)) DESC);",
+        )?;
+        conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        Ok(())
+    })();
+    match migrate_result {
+        Ok(()) => conn.execute_batch("RELEASE SAVEPOINT jolu_schema_migrate;"),
+        Err(err) => {
+            let _ = conn.execute_batch("ROLLBACK TO SAVEPOINT jolu_schema_migrate; RELEASE SAVEPOINT jolu_schema_migrate;");
+            Err(err)
+        }
+    }
 }

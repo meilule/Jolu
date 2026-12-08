@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use rusqlite::Connection;
 
 use super::store::{self, Row, State, Usage};
-use super::{parse_checked, Protocol, Prompt};
+use super::{parse_checked, parse_checked_value, Protocol, Prompt};
 
 type Db = Arc<Mutex<Connection>>;
 
@@ -27,6 +27,7 @@ struct Shared {
     usage: Option<Usage>,
     route: Option<(String, String, String)>,
     window: Option<i64>,
+    data_dir: Option<Option<std::path::PathBuf>>,
 }
 
 /// 一次请求的采集。克隆共享同一份状态。
@@ -37,12 +38,33 @@ pub(crate) struct Capture {
 }
 
 impl Capture {
-    /// 开始采集：后台写 `analyzing` 行并解析，不等它完成。
+    /// 开始采集：后台写快照并解析，不等它完成。
     pub(crate) fn start(db: Db, protocol: Protocol, body: axum::body::Bytes, platform: &str, session_id: &str, request_id: u64, request_uid: Option<i64>) -> Capture {
+        Self::start_parsed(
+            db,
+            protocol,
+            crate::gateway::wire::body::ParsedBody::from_bytes(body),
+            platform,
+            session_id,
+            request_id,
+            request_uid,
+        )
+    }
+
+    /// 复用请求路径共享的 `ParsedBody`，避免后台解析再做一次整包 JSON 反序列化。
+    pub(crate) fn start_parsed(
+        db: Db,
+        protocol: Protocol,
+        body: crate::gateway::wire::body::ParsedBody,
+        platform: &str,
+        session_id: &str,
+        request_id: u64,
+        request_uid: Option<i64>,
+    ) -> Capture {
         let capture = Capture { shared: Arc::new(Mutex::new(Shared::default())), db };
         let worker = capture.clone();
         let (platform, session_id) = (platform.to_string(), session_id.to_string());
-        let job = move || worker.run(protocol, &body, &platform, &session_id, request_id, request_uid);
+        let job = move || worker.run_parsed(protocol, &body, &platform, &session_id, request_id, request_uid);
         // 网关在 tokio 运行时里；单元测试等没有运行时的场合直接在当前线程跑
         match tokio::runtime::Handle::try_current() {
             Ok(handle) => {
@@ -53,43 +75,80 @@ impl Capture {
         capture
     }
 
+    #[cfg(test)]
     fn run(&self, protocol: Protocol, body: &[u8], platform: &str, session_id: &str, request_id: u64, request_uid: Option<i64>) {
-        let new = store::NewSnapshot {
-            session_platform: platform,
-            session_id,
-            request_id: request_id as i64,
-            request_uid,
-            protocol: protocol.as_str(),
-            ts: chrono::Local::now().timestamp_millis(),
-        };
-        let id = match self.db.lock() {
-            Ok(conn) => store::insert(&conn, &new),
-            Err(_) => return,
-        };
-        let id = match id {
-            Ok(id) => id,
-            Err(error) => {
-                eprintln!("[上下文观察] 快照写入失败：{error}");
-                return;
-            }
-        };
-        if let Ok(mut shared) = self.shared.lock() {
-            shared.id = Some(id);
-        }
-        let (state, prompt, error) = if body.iter().all(u8::is_ascii_whitespace) {
+        let parsed = crate::gateway::wire::body::ParsedBody::from_bytes(axum::body::Bytes::copy_from_slice(body));
+        self.run_parsed(protocol, &parsed, platform, session_id, request_id, request_uid);
+    }
+
+    fn run_parsed(
+        &self,
+        protocol: Protocol,
+        body: &crate::gateway::wire::body::ParsedBody,
+        platform: &str,
+        session_id: &str,
+        request_id: u64,
+        request_uid: Option<i64>,
+    ) {
+        let (state, prompt, error) = if body.as_bytes().iter().all(u8::is_ascii_whitespace) {
             (State::NoBody, None, None)
+        } else if let Some(val) = body.dom() {
+            match parse_checked_value(protocol, val) {
+                Ok(Some(prompt)) => (State::Ready, Some(prompt), None),
+                Ok(None) => (State::Unsupported, None, None),
+                Err(reason) => (State::Failed, None, Some(reason)),
+            }
         } else {
-            match parse_checked(protocol, body) {
+            match parse_checked(protocol, body.as_bytes()) {
                 Ok(Some(prompt)) => (State::Ready, Some(prompt), None),
                 Ok(None) => (State::Unsupported, None, None),
                 Err(reason) => (State::Failed, None, Some(reason)),
             }
         };
-        let Ok(mut shared) = self.shared.lock() else { return };
-        shared.state = Some(state);
-        shared.prompt = prompt;
-        shared.error = error;
-        self.flush(&shared);
+        let ts = chrono::Local::now().timestamp_millis();
+        let platform_s = platform.to_string();
+        let session_s = session_id.to_string();
+        let proto_s = protocol.as_str();
+        let shared_arc = self.shared.clone();
+        if let Ok(mut shared) = self.shared.lock() {
+            shared.state = Some(state);
+            shared.prompt = prompt;
+            shared.error = error;
+        }
+        crate::gateway::route_log::submit_db_op(&self.db, move |conn| {
+            let new = store::NewSnapshot {
+                session_platform: &platform_s,
+                session_id: &session_s,
+                request_id: request_id as i64,
+                request_uid,
+                protocol: proto_s,
+                ts,
+            };
+            let id = match store::insert(conn, &new) {
+                Ok(id) => id,
+                Err(error) => {
+                    eprintln!("[上下文观察] 快照写入失败：{error}");
+                    return None;
+                }
+            };
+            let dir = conn
+                .path()
+                .and_then(|p| std::path::Path::new(p).parent().map(std::path::Path::to_path_buf))
+                .filter(|dir| !dir.as_os_str().is_empty());
+            let Ok(mut shared) = shared_arc.lock() else { return None };
+            shared.id = Some(id);
+            shared.data_dir = Some(dir.clone());
+            if shared.usage.is_some() && shared.window.is_none() {
+                if let Some((_, plat, model)) = shared.route.clone() {
+                    shared.window = window_of_dir(dir.as_deref(), &plat, &model);
+                }
+            }
+            let row = build_row(&shared);
+            if let Err(error) = store::update(conn, id, &row) {
+                eprintln!("[上下文观察] 快照更新失败：{error}");
+            }
+            None
+        });
     }
 
     /// 记下这次尝试的连接、平台与发给上游的模型（换候选时覆盖为最后一次）。
@@ -101,53 +160,53 @@ impl Capture {
 
     /// 上游回了用量（或确定没有）。
     pub(crate) fn finish(&self, usage: Usage) {
-        let Ok(mut shared) = self.shared.lock() else { return };
-        if shared.usage.is_some() {
+        let should_queue = {
+            let Ok(mut shared) = self.shared.lock() else { return };
+            if shared.usage.is_some() {
+                return;
+            }
+            shared.usage = Some(usage);
+            true
+        };
+        if !should_queue {
             return;
         }
-        shared.usage = Some(usage);
-        shared.window = shared.route.as_ref().and_then(|(_, platform, model)| self.window_of(platform, model));
-        self.flush(&shared);
-    }
-
-    /// 把当前状态整行写进数据库（还没拿到行 id 时不写，等 `run` 写）。
-    fn flush(&self, shared: &Shared) {
-        let Some(id) = shared.id else { return };
-        let usage = shared.usage.unwrap_or_default();
-        let prompt = shared.prompt.as_ref().map(|p| match usage.input {
-            Some(counted) if counted > 0 => p.calibrated(counted),
-            _ => p.clone(),
+        let shared_arc = self.shared.clone();
+        crate::gateway::route_log::submit_db_op(&self.db, move |conn| {
+            let Ok(mut shared) = shared_arc.lock() else { return None };
+            let Some(id) = shared.id else { return None };
+            if shared.window.is_none() {
+                if let Some((_, plat, model)) = shared.route.clone() {
+                    let dir = match shared.data_dir.as_ref() {
+                        Some(known) => known.clone(),
+                        None => conn
+                            .path()
+                            .and_then(|p| std::path::Path::new(p).parent().map(std::path::Path::to_path_buf))
+                            .filter(|d| !d.as_os_str().is_empty()),
+                    };
+                    shared.window = window_of_dir(dir.as_deref(), &plat, &model);
+                }
+            }
+            let row = build_row(&shared);
+            if let Err(error) = store::update(conn, id, &row) {
+                eprintln!("[上下文观察] 快照更新失败：{error}");
+            }
+            None
         });
-        let row = Row {
-            state: shared.state.unwrap_or(State::Analyzing),
-            connection_id: shared.route.as_ref().map(|(id, _, _)| id.clone()),
-            usage,
-            window: shared.window,
-            prompt,
-            error: shared.error.clone(),
-        };
-        let written = match self.db.lock() {
-            Ok(conn) => store::update(&conn, id, &row),
-            Err(_) => return,
-        };
-        if let Err(error) = written {
-            eprintln!("[上下文观察] 快照更新失败：{error}");
-        }
     }
 
-    /// 模型窗口：models.dev 缓存（与数据库同目录）→ 内置快照，再套来源级覆盖。查不到为 `None`。
-    fn window_of(&self, platform: &str, model: &str) -> Option<i64> {
-        let dir = self
-            .db
-            .lock()
-            .ok()
-            .and_then(|conn| conn.path().and_then(|p| std::path::Path::new(p).parent().map(std::path::Path::to_path_buf)))
-            .filter(|dir| !dir.as_os_str().is_empty());
-        let from_catalog = Some(dir.map_or_else(|| crate::gateway::models_dev::builtin().clone(), |dir| catalog_in(&dir)))
-            .and_then(|catalog| crate::gateway::models_dev::lookup_meta(&catalog, model))
-            .map(|meta| meta.context_window)
-            .filter(|w| *w > 0);
-        crate::gateway::model_overrides::lookup(platform, model).and_then(|o| o.context_window).or(from_catalog)
+    /// 从共享 `UsageMeter` 读取实测用量并校准（供融合出口流使用）。
+    pub(crate) fn finish_from_meter(&self, meter: &crate::gateway::budget::UsageMeter, success: bool) {
+        if !success {
+            self.finish(Usage::default());
+            return;
+        }
+        let (_, output) = meter.parts();
+        self.finish(Usage {
+            input: meter.total_input_incl_cache(),
+            output,
+            cache_read: meter.cache_read(),
+        });
     }
 
     /// 给响应套一层：透传字节，结束（或中断）时读出上游用量交给 [`Capture::finish`]。失败的响应记「没有用量」。
@@ -159,22 +218,33 @@ impl Capture {
     }
 }
 
-/// models.dev 缓存每 10 分钟最多重读一次（文件可能有几 MB，不能每个请求读一遍）。
-fn catalog_in(dir: &std::path::Path) -> crate::gateway::models_dev::CachedCatalog {
-    use crate::gateway::models_dev::{cached_in_dir, CachedCatalog};
-    static CACHE: Mutex<Option<(std::path::PathBuf, std::time::Instant, Arc<CachedCatalog>)>> = Mutex::new(None);
-    let mut guard = match CACHE.lock() {
-        Ok(g) => g,
-        Err(_) => return cached_in_dir(dir),
-    };
-    if let Some((cached_dir, at, catalog)) = guard.as_ref() {
-        if cached_dir == dir && at.elapsed() < std::time::Duration::from_secs(600) {
-            return (**catalog).clone();
-        }
+fn build_row(shared: &Shared) -> Row {
+    let usage = shared.usage.unwrap_or_default();
+    let prompt = shared.prompt.as_ref().map(|p| match usage.input {
+        Some(counted) if counted > 0 => p.calibrated(counted),
+        _ => p.clone(),
+    });
+    Row {
+        state: shared.state.unwrap_or(State::Analyzing),
+        connection_id: shared.route.as_ref().map(|(id, _, _)| id.clone()),
+        usage,
+        window: shared.window,
+        prompt,
+        error: shared.error.clone(),
     }
-    let catalog = Arc::new(cached_in_dir(dir));
-    *guard = Some((dir.to_path_buf(), std::time::Instant::now(), catalog.clone()));
-    (*catalog).clone()
+}
+
+fn window_of_dir(dir: Option<&std::path::Path>, platform: &str, model: &str) -> Option<i64> {
+    let catalog = dir.map_or_else(
+        crate::gateway::models_dev::builtin_arc,
+        crate::gateway::models_dev::shared_cached_in_dir,
+    );
+    let from_catalog = crate::gateway::models_dev::lookup_meta(&catalog, model)
+        .map(|meta| meta.context_window)
+        .filter(|w| *w > 0);
+    crate::gateway::model_overrides::lookup(platform, model)
+        .and_then(|o| o.context_window)
+        .or(from_catalog)
 }
 
 struct Metered {
@@ -192,12 +262,7 @@ impl Metered {
             return;
         }
         self.meter.finish();
-        let (_, output) = self.meter.parts();
-        capture.finish(Usage {
-            input: self.meter.total_input_incl_cache(),
-            output,
-            cache_read: self.meter.cache_read(),
-        });
+        capture.finish_from_meter(&self.meter, true);
     }
 }
 
@@ -251,6 +316,7 @@ mod tests {
     fn parse_then_usage_calibrates() {
         let db = fresh_db();
         let capture = Capture::start(db.clone(), Protocol::Anthropic, CLAUDE.as_bytes().to_vec().into(), "claude-code", "ses-1", 7, None);
+        crate::gateway::route_log::flush();
         let id = only_id(&db);
         let first = row(&db, id);
         assert_eq!((first.state.as_str(), first.counted, first.input_tokens, first.cache_read), ("ready", false, None, None));
@@ -259,6 +325,7 @@ mod tests {
         assert_eq!(sum, estimated);
         capture.set_route("conn-1", "claude", "claude-sonnet-4-5");
         capture.finish(Usage { input: Some(30_000), output: Some(12), cache_read: Some(20_000) });
+        crate::gateway::route_log::flush();
         let done = row(&db, id);
         assert_eq!((done.state.as_str(), done.counted), ("ready", true));
         assert_eq!((done.input_tokens, done.output_tokens, done.cache_read), (Some(30_000), Some(12), Some(20_000)));
@@ -279,6 +346,7 @@ mod tests {
         assert!(calls.iter().all(|c| !c.captured && c.lines > 0 && c.summary.starts_with("输出")), "{calls:?}");
         // 同一次请求的用量只认第一次
         capture.finish(Usage { input: Some(1), output: None, cache_read: None });
+        crate::gateway::route_log::flush();
         assert_eq!(row(&db, id).input_tokens, Some(30_000));
     }
 
@@ -289,6 +357,7 @@ mod tests {
         let capture = idle(&db);
         capture.finish(Usage { input: Some(50_000), output: Some(3), cache_read: None });
         capture.run(Protocol::Anthropic, CLAUDE.as_bytes(), "claude-code", "ses-2", 7, None);
+        crate::gateway::route_log::flush();
         let done = row(&db, only_id(&db));
         assert_eq!((done.state.as_str(), done.counted, done.input_tokens, done.cache_read), ("ready", true, Some(50_000), None));
         assert_eq!(done.parts.unwrap().iter().map(|p| p.tokens).sum::<i64>(), 50_000);
@@ -300,11 +369,13 @@ mod tests {
         let db = fresh_db();
         let capture = Capture::start(db.clone(), Protocol::Chat, b"not json".to_vec().into(), "codex", "s", 7, None);
         capture.finish(Usage::default());
+        crate::gateway::route_log::flush();
         let r = row(&db, only_id(&db));
         assert_eq!((r.state.as_str(), r.parts.is_none(), r.estimated, r.input_tokens, r.cache_read, r.window_tokens, r.counted),
                    ("unsupported", true, None, None, None, None, false));
         let db = fresh_db();
         Capture::start(db.clone(), Protocol::Chat, axum::body::Bytes::new(), "codex", "s", 7, None);
+        crate::gateway::route_log::flush();
         assert_eq!(row(&db, only_id(&db)).state, "no_body");
     }
 
@@ -319,6 +390,7 @@ mod tests {
         let response = axum::response::Response::builder().status(200).body(axum::body::Body::from(sse)).unwrap();
         let body = axum::body::to_bytes(capture.meter(response).into_body(), usize::MAX).await.unwrap();
         assert_eq!(body.len(), sse.len(), "透传不改字节");
+        crate::gateway::route_log::flush();
         let r = row(&db, only_id(&db));
         assert_eq!((r.input_tokens, r.output_tokens, r.cache_read, r.counted), (Some(1000), Some(42), Some(900), true));
 
@@ -327,6 +399,7 @@ mod tests {
         capture.run(Protocol::Anthropic, CLAUDE.as_bytes(), "claude-code", "ses-4", 7, None);
         let failed = axum::response::Response::builder().status(429).body(axum::body::Body::from("{\"usage\":{\"input_tokens\":5}}")).unwrap();
         let _ = axum::body::to_bytes(capture.meter(failed).into_body(), usize::MAX).await.unwrap();
+        crate::gateway::route_log::flush();
         let r = row(&db, only_id(&db));
         assert_eq!((r.input_tokens, r.counted), (None, false));
     }

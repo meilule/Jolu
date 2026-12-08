@@ -25,7 +25,7 @@ struct GatewayState<'a> {
 
 /// 带来源前缀的请求被「额度用尽 / 登录失效」拒绝时的替补：找到那个来源，取它的同平台替补。
 fn fallback_for_rejected(
-    deps: &Arc<ProxyDeps>,
+    snap: &crate::gateway::runtime_state::GatewaySnapshot,
     pool: &[route::PoolEntry],
     pool_slugs: &std::collections::HashMap<String, String>,
     model: &str,
@@ -34,37 +34,18 @@ fn fallback_for_rejected(
     let primary = pool.iter().find(|entry| {
         entry.slug == slug || pool_slugs.get(&entry.connection_id).is_some_and(|ps| ps == slug)
     })?;
-    let alternates = alternates_for(deps, pool, pool_slugs, primary, name);
+    let alternates = alternates_for(snap, pool, primary, name);
     (!alternates.is_empty()).then(|| alternates.into_iter().map(|alt| (alt, name.to_string())).collect())
 }
 
 /// 普通来源失败时的替补候选（最多 2 个，加主选共 3 个；见 `route::same_model_alternates`）。
 fn alternates_for(
-    deps: &Arc<ProxyDeps>,
+    snap: &crate::gateway::runtime_state::GatewaySnapshot,
     pool: &[route::PoolEntry],
-    pool_slugs: &std::collections::HashMap<String, String>,
     primary: &route::PoolEntry,
     model_name: &str,
 ) -> Vec<route::PoolEntry> {
-    let catalog = deps
-        .db
-        .try_lock()
-        .ok()
-        .and_then(|conn| crate::gateway::catalog::list(&conn).ok())
-        .unwrap_or_default();
-    let target_key = crate::gateway::model_name::model_match_key(model_name);
-    let serves = |slug: &str| {
-        let eff = pool
-            .iter()
-            .find(|e| e.slug == slug)
-            .and_then(|e| pool_slugs.get(&e.connection_id).map(String::as_str))
-            .unwrap_or(slug);
-        catalog.iter().any(|entry| {
-            (entry.slug == slug || entry.slug == eff)
-                && (entry.model == model_name
-                    || crate::gateway::model_name::model_match_key(&entry.model) == target_key)
-        })
-    };
+    let serves = |slug: &str| snap.model_serves_slug(pool, slug, model_name);
     route::same_model_alternates(pool, primary, &serves, 2)
 }
 
@@ -77,11 +58,8 @@ async fn expand_routing_group(
     group_slug: &str,
     meta: &mut RouteMeta,
 ) -> Result<(Vec<(route::PoolEntry, String)>, Option<String>), Response> {
-    let group = deps
-        .db
-        .lock()
-        .ok()
-        .and_then(|conn| crate::gateway::routing_groups::get(&conn, group_slug).ok().flatten());
+    let snap = &prepared.snap;
+    let group = snap.routing_groups.get(group_slug).cloned();
     let Some(group) = group else {
         record_route(deps, prepared.request_id, meta, None, None, Some(404), "rejected", prepared.started);
         return Err(error_response(StatusCode::NOT_FOUND, &format!("没有名为「{group_slug}」的路由分组")));
@@ -92,7 +70,7 @@ async fn expand_routing_group(
             &group.slug,
             group.intent.as_ref(),
             prepared.protocol,
-            &prepared.body,
+            prepared.parsed.bytes(),
             &prepared.session,
         )
         .await;
@@ -110,16 +88,10 @@ async fn expand_routing_group(
         pool_slugs.get(&entry.connection_id).cloned().or_else(|| Some(entry.slug.clone()))
     });
     let usage_of = |slug: &str| -> i64 {
-        deps.db
-            .try_lock()
-            .ok()
-            .map(|conn| {
-                pool.iter()
-                    .filter(|e| matches_member(e, slug))
-                    .filter_map(|e| route::member_usage(&conn, &e.slug).ok())
-                    .sum()
-            })
-            .unwrap_or(0)
+        pool.iter()
+            .filter(|e| matches_member(e, slug))
+            .filter_map(|e| snap.member_usage.get(&e.slug).copied())
+            .sum()
     };
     let (mut ordered, note) = {
         let resets_of = |slug: &str| -> Option<i64> {
@@ -190,11 +162,7 @@ async fn expand_routing_group(
         None => format!("分组 {} · 策略 {}", group.slug, group.strategy),
     });
     let (expanded, skipped) = crate::gateway::routing_groups::expand(&ordered, 0, &|slug| {
-        deps.db
-            .lock()
-            .ok()
-            .and_then(|conn| crate::gateway::routing_groups::get(&conn, slug).ok().flatten())
-            .map(|group| group.members)
+        snap.routing_groups.get(slug).map(|group| group.members.clone())
     });
     for reason in &skipped {
         eprintln!("[路由分组] 跳过成员：{reason}");
@@ -229,16 +197,12 @@ async fn expand_routing_group(
     Ok((list, group_note))
 }
 
-fn lookup_bare_in_catalog(deps: &Arc<ProxyDeps>, name: &str, agent: Option<&str>) -> Option<String> {
-    let conn = deps.db.lock().ok()?;
-    let catalog = crate::gateway::catalog::list(&conn).ok()?;
-    route::pick_bare(
-        catalog.iter().map(|entry| {
-            (entry.slug.as_str(), entry.platform.as_deref(), entry.kind.as_str(), entry.model.as_str())
-        }),
-        name,
-        agent,
-    )
+fn lookup_bare_in_catalog(
+    snap: &crate::gateway::runtime_state::GatewaySnapshot,
+    name: &str,
+    agent: Option<&str>,
+) -> Option<String> {
+    snap.lookup_bare_in_catalog(name, agent)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -281,7 +245,7 @@ fn resolve_pool_target(
             .into_iter()
             .map(|entry| (entry.clone(), bare_model.to_string()))
             .collect();
-        for alt in alternates_for(deps, pool, pool_slugs, primary, bare_model) {
+        for alt in alternates_for(&prepared.snap, pool, primary, bare_model) {
             if !out.iter().any(|(e, _)| e.connection_id == alt.connection_id) {
                 out.push((alt, bare_model.to_string()));
             }
@@ -309,7 +273,7 @@ fn resolve_pool_target(
     let first = matching[0];
     if matches!(first.status.as_str(), "exhausted" | "invalid" | "expired") {
         let prefixed = format!("{target_slug}/{bare_model}");
-        if let Some(alts) = fallback_for_rejected(deps, pool, pool_slugs, &prefixed) {
+        if let Some(alts) = fallback_for_rejected(&prepared.snap, pool, pool_slugs, &prefixed) {
             return Ok(Some(alts));
         }
     }
@@ -352,8 +316,9 @@ fn resolve_single_model(
         Some(pool_slugs.get(&entry.connection_id).cloned().unwrap_or_else(|| entry.slug.clone()))
     };
 
+    let snap = &prepared.snap;
     if !canonical.contains('/') {
-        let target_slug = lookup_bare_in_catalog(deps, canonical, meta.agent.as_deref())
+        let target_slug = lookup_bare_in_catalog(snap, canonical, meta.agent.as_deref())
             .or_else(default_pool_slug);
         if let Some(slug) = target_slug {
             if let Some(out) = resolve_pool_target(deps, prepared, pool, pool_slugs, state, meta, &slug, canonical.trim())? {
@@ -364,15 +329,17 @@ fn resolve_single_model(
         if let Some(out) = resolve_pool_target(deps, prepared, pool, pool_slugs, state, meta, slug, model_name)? {
             return Ok(out);
         }
+        if snap.disabled_slugs.contains(slug) && !snap.slug_history.contains_key(slug) {
+            record_route(deps, prepared.request_id, meta, None, None, Some(503), "rejected", prepared.started);
+            return Err(error_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "来源已关闭或配置已变化，请刷新后重试",
+            ));
+        }
         // 首段不是已知来源且不在历史改名表里时，支持 `deepseek-ai/DeepSeek-V3` 这类原生命名空间裸名
-        let is_retired_slug = deps
-            .db
-            .try_lock()
-            .ok()
-            .and_then(|conn| route::historical_slug_message(&conn, slug))
-            .is_some();
+        let is_retired_slug = snap.slug_history.contains_key(slug);
         if !is_retired_slug {
-            let owner = lookup_bare_in_catalog(deps, canonical, meta.agent.as_deref())
+            let owner = lookup_bare_in_catalog(snap, canonical, meta.agent.as_deref())
                 .or_else(default_pool_slug);
             if let Some(owner_slug) = owner {
                 if let Some(out) = resolve_pool_target(deps, prepared, pool, pool_slugs, state, meta, &owner_slug, canonical.trim())? {
@@ -384,13 +351,10 @@ fn resolve_single_model(
 
     let decision = {
         let history = |slug: &str| -> Option<String> {
-            deps.db
-                .try_lock()
-                .ok()
-                .and_then(|conn| route::historical_slug_message(&conn, slug))
+            snap.slug_history.get(slug).cloned()
         };
         let bare = |name: &str| -> Option<String> {
-            lookup_bare_in_catalog(deps, name, meta.agent.as_deref())
+            lookup_bare_in_catalog(snap, name, meta.agent.as_deref())
         };
         let mut affinity = match state.affinity.lock() {
             Ok(g) => g,
@@ -416,7 +380,7 @@ fn resolve_single_model(
         RouteDecision::Direct(entry, upstream_model) => {
             let bare = upstream_model.clone();
             let mut list = vec![(entry.clone(), upstream_model)];
-            list.extend(alternates_for(deps, pool, pool_slugs, entry, &bare).into_iter().map(|alt| (alt, bare.clone())));
+            list.extend(alternates_for(&prepared.snap, pool, entry, &bare).into_iter().map(|alt| (alt, bare.clone())));
             Ok(list)
         }
         RouteDecision::Subscription(entry) => {
@@ -424,14 +388,14 @@ fn resolve_single_model(
                 .map(|(_, name)| name.to_string())
                 .unwrap_or_else(|| prepared.model.clone());
             let mut list = vec![(entry.clone(), bare.clone())];
-            list.extend(alternates_for(deps, pool, pool_slugs, entry, &bare).into_iter().map(|alt| (alt, bare.clone())));
+            list.extend(alternates_for(&prepared.snap, pool, entry, &bare).into_iter().map(|alt| (alt, bare.clone())));
             Ok(list)
         }
         RouteDecision::Reject {
             kind: route::RejectKind::PaymentRequired | route::RejectKind::Unauthorized,
             ..
-        } if fallback_for_rejected(deps, pool, pool_slugs, &prepared.model).is_some() => {
-            Ok(fallback_for_rejected(deps, pool, pool_slugs, &prepared.model).unwrap_or_default())
+        } if fallback_for_rejected(&prepared.snap, pool, pool_slugs, &prepared.model).is_some() => {
+            Ok(fallback_for_rejected(&prepared.snap, pool, pool_slugs, &prepared.model).unwrap_or_default())
         }
         RouteDecision::Reject { kind, message, retry_after } => {
             let status = match kind {
@@ -456,22 +420,19 @@ pub(super) async fn resolve_candidates(
     prepared: &PreparedRequest,
 ) -> Result<CandidatePlan, Response> {
     let mut meta = prepared.meta.clone();
-    let (pool, pool_slugs) = {
-        let guard = match deps.pool_index() {
-            Ok(g) => g,
-            Err(_) => return Err(error_response(StatusCode::SERVICE_UNAVAILABLE, "网关状态暂不可用，请稍后重试")),
-        };
-        route::pool_snapshot_with_slugs(&deps.db, guard)
-    };
+    let (pool, pool_slugs) = (&prepared.snap.pool, &prepared.snap.pool_slugs);
+    if deps.pool_index.is_none() {
+        return Err(error_response(StatusCode::SERVICE_UNAVAILABLE, "网关状态暂不可用，请稍后重试"));
+    }
     let state = match (deps.affinity.as_ref(), deps.cooldowns.as_ref()) {
         (Some(a), Some(c)) => GatewayState { affinity: a, cooldowns: c },
         _ => return Err(error_response(StatusCode::SERVICE_UNAVAILABLE, "网关状态暂不可用，请稍后重试")),
     };
 
     let (candidates, group_note) = if let Some(group_slug) = prepared.model.strip_prefix("group/") {
-        expand_routing_group(deps, prepared, &pool, &pool_slugs, &state, group_slug, &mut meta).await?
+        expand_routing_group(deps, prepared, pool, pool_slugs, &state, group_slug, &mut meta).await?
     } else {
-        (resolve_single_model(deps, prepared, &pool, &pool_slugs, &state, &meta)?, None)
+        (resolve_single_model(deps, prepared, pool, pool_slugs, &state, &meta)?, None)
     };
 
     if candidates.is_empty() {

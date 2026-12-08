@@ -100,24 +100,15 @@ pub fn resolve_row_pricing(
     (res.cost, snap, reason, res.effective_model)
 }
 
-pub fn load(conn: &Connection, f: &StatsFilter, calls: bool, need_pricing: bool) -> rusqlite::Result<Vec<Req>> {
-    let (clause, args) = where_clause(f, calls);
-    let sql = format!(
-        "SELECT r.id, r.dedup_key, r.platform, r.model, r.ts, r.session_id,
-                r.input_tokens, r.output_tokens, r.cache_read_tokens, r.cache_write_tokens, r.total_tokens,
-                r.input_known, r.output_known, r.cache_read_known, r.cache_write_known, r.total_known,
-                r.input_semantics, r.effort, r.duration_ms, r.first_token_ms, r.status_code, r.native_outcome,
-                m.reasoning, m.tool, r.connection_id, r.provider_key,
-                r.source, r.upstream_model, r.served_model, r.cache_write_1h_tokens, m.credits,
-                r.attribution_source
-         FROM requests r LEFT JOIN request_metrics m ON m.request_id = r.id
-         WHERE {clause}
-         ORDER BY r.ts DESC, r.id DESC"
-    );
-    let snapshot = crate::attribution::Snapshot::load(conn).ok();
-    let mut resolver = crate::pricing::PriceResolver::load(conn);
-    let billing_scope = f.billing_scope.as_deref();
-    let mut stmt = conn.prepare(&sql)?;
+pub(crate) fn map_raw_reqs(
+    conn: &Connection,
+    sql: &str,
+    args: Vec<Value>,
+    eval: &mut hybrid::EvalCache,
+    need_pricing: bool,
+    billing_scope: Option<&str>,
+) -> rusqlite::Result<Vec<Req>> {
+    let mut stmt = conn.prepare(sql)?;
     let raw_rows = stmt.query_map(rusqlite::params_from_iter(args), |r| {
         let known = |i: usize| -> rusqlite::Result<bool> { Ok(r.get::<_, i64>(i)? != 0) };
         let value = |i: usize, k: usize| -> rusqlite::Result<Option<i64>> {
@@ -165,29 +156,25 @@ pub fn load(conn: &Connection, f: &StatsFilter, calls: bool, need_pricing: bool)
             attribution_source,
         ) = raw?;
 
-        let attribution = snapshot
-            .as_ref()
-            .map_or_else(crate::attribution::AttributionView::platform, |snap| {
-                snap.resolve_with_source(
-                    &platform,
-                    connection_id.as_deref(),
-                    attribution_source.as_deref(),
-                    provider_key.as_deref(),
-                    model.as_deref(),
-                )
-            });
-        // Exact 与 Mapped（唯一命中）都套用连接计费口径与倍率；Platform 档不猜测连接
-        let effective_conn_id = attribution
-            .is_connection()
-            .then(|| attribution.connection_id.as_deref())
-            .flatten();
-
-        let (billing_mode, price_multiplier) = resolver.billing_for(effective_conn_id);
+        let eid = eval.resolve_id(
+            &platform,
+            model.as_deref(),
+            upstream_model.as_deref(),
+            served_model.as_deref(),
+            connection_id.as_deref(),
+            attribution_source.as_deref(),
+            provider_key.as_deref(),
+        );
+        let entry = eval.get(eid);
+        let billing_mode = entry.spec.billing_mode;
+        let price_multiplier = entry.spec.price_multiplier;
         match billing_scope {
             Some("api") if billing_mode != crate::pricing::BillingMode::Api => continue,
             Some("subscription") if billing_mode != crate::pricing::BillingMode::Subscription => continue,
             _ => {}
         }
+        let attribution = entry.attribution.clone();
+        let effective_conn_id = entry.effective_conn_id.clone();
 
         let fresh_input = match semantics.as_str() {
             "includes_cache" => input
@@ -210,13 +197,13 @@ pub fn load(conn: &Connection, f: &StatsFilter, calls: bool, need_pricing: bool)
         let (cost, price, unpriced_reason, effective_model) = if need_pricing {
             let at = chrono::DateTime::from_timestamp_millis(ts).unwrap_or_else(chrono::Utc::now);
             resolve_row_pricing(
-                &mut resolver,
+                &mut eval.resolver,
                 &crate::pricing::PriceRequest {
                     platform: &platform,
                     model: model.as_deref(),
                     upstream_model: upstream_model.as_deref(),
                     served_model: served_model.as_deref(),
-                    connection_id: effective_conn_id,
+                    connection_id: effective_conn_id.as_deref(),
                     input_semantics: &semantics,
                     input,
                     output,
@@ -271,4 +258,32 @@ pub fn load(conn: &Connection, f: &StatsFilter, calls: bool, need_pricing: bool)
         });
     }
     Ok(out)
+}
+
+pub(crate) fn load_range(
+    conn: &Connection,
+    f: &StatsFilter,
+    calls: bool,
+    need_pricing: bool,
+    eval: &mut hybrid::EvalCache,
+) -> rusqlite::Result<Vec<Req>> {
+    let (clause, args) = where_clause(f, calls);
+    let sql = format!(
+        "SELECT r.id, r.dedup_key, r.platform, r.model, r.ts, r.session_id,
+                r.input_tokens, r.output_tokens, r.cache_read_tokens, r.cache_write_tokens, r.total_tokens,
+                r.input_known, r.output_known, r.cache_read_known, r.cache_write_known, r.total_known,
+                r.input_semantics, r.effort, r.duration_ms, r.first_token_ms, r.status_code, r.native_outcome,
+                m.reasoning, m.tool, r.connection_id, r.provider_key,
+                r.source, r.upstream_model, r.served_model, r.cache_write_1h_tokens, m.credits,
+                r.attribution_source
+         FROM requests r LEFT JOIN request_metrics m ON m.request_id = r.id
+         WHERE {clause}
+         ORDER BY r.ts DESC, r.id DESC"
+    );
+    map_raw_reqs(conn, &sql, args, eval, need_pricing, f.billing_scope.as_deref())
+}
+
+pub fn load(conn: &Connection, f: &StatsFilter, calls: bool, need_pricing: bool) -> rusqlite::Result<Vec<Req>> {
+    let mut eval = hybrid::EvalCache::load(conn);
+    load_range(conn, f, calls, need_pricing, &mut eval)
 }

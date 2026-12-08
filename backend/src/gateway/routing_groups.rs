@@ -294,6 +294,7 @@ pub(crate) fn create(
         rusqlite::params![id, slug, name.trim(), strategy, members_json, chrono::Utc::now().timestamp_millis(), intent_json],
     )
     .map_err(|error| if error.to_string().contains("UNIQUE") { format!("分组 id「{slug}」已被占用") } else { error.to_string() })?;
+    crate::gateway::runtime_state::invalidate_global();
     get(conn, slug)?.ok_or_else(|| "分组创建后读取失败".into())
 }
 
@@ -329,6 +330,7 @@ pub(crate) fn update(
         rusqlite::params![slug, name, strategy, members_json, intent_json],
     )
     .map_err(|error| error.to_string())?;
+    crate::gateway::runtime_state::invalidate_global();
     Ok(())
 }
 
@@ -338,11 +340,13 @@ pub(crate) fn set_hide_members(conn: &Connection, slug: &str, hide: bool) -> Res
         rusqlite::params![slug, hide as i64],
     )
     .map_err(|error| error.to_string())?;
+    crate::gateway::runtime_state::invalidate_global();
     Ok(())
 }
 
 pub(crate) fn delete(conn: &Connection, slug: &str) -> Result<(), String> {
     conn.execute("DELETE FROM routing_groups WHERE slug = ?1", [slug]).map_err(|error| error.to_string())?;
+    crate::gateway::runtime_state::invalidate_global();
     Ok(())
 }
 

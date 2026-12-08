@@ -38,29 +38,33 @@ use crate::session_threads::Message;
 （无）
 </summary>";
 
-    type Reply = Box<dyn Fn(&str, usize) -> Result<ExecOutput, String>>;
+    type Reply = Box<dyn Fn(&str, usize) -> Result<ExecOutput, String> + Send + Sync>;
 
     struct Fake {
-        prompts: RefCell<Vec<String>>,
+        prompts: Mutex<Vec<String>>,
         reply: Reply,
     }
 
     impl Fake {
-        fn new(reply: impl Fn(&str, usize) -> Result<ExecOutput, String> + 'static) -> Self {
-            Fake { prompts: RefCell::new(Vec::new()), reply: Box::new(reply) }
+        fn new(reply: impl Fn(&str, usize) -> Result<ExecOutput, String> + Send + Sync + 'static) -> Self {
+            Fake { prompts: Mutex::new(Vec::new()), reply: Box::new(reply) }
         }
         fn ok() -> Self {
             Fake::new(|_, _| Ok(ok(GOOD)))
         }
         fn prompts(&self) -> Vec<String> {
-            self.prompts.borrow().clone()
+            self.prompts.lock().unwrap().clone()
         }
     }
 
     impl Executor for Fake {
         fn run(&self, prompt: &str) -> Result<ExecOutput, String> {
-            let n = self.prompts.borrow().len();
-            self.prompts.borrow_mut().push(prompt.to_string());
+            let n = {
+                let mut guard = self.prompts.lock().unwrap();
+                let n = guard.len();
+                guard.push(prompt.to_string());
+                n
+            };
             (self.reply)(prompt, n)
         }
     }
@@ -911,4 +915,32 @@ use crate::session_threads::Message;
         assert!(some < none);
         assert!(some >= range_tokens(&c, 30, 39));
         assert!(some < range_tokens(&c, 30, 39) + 5_000);
+    }
+
+    #[test]
+    fn independent_segment_summaries_run_with_bounded_concurrency() {
+        use std::sync::atomic::AtomicUsize;
+        // 每段 40k token 最多放 ~19 条 2004-token 消息；70 条消息前 60 条会切成 ≥4 段独立纪要
+        let msgs = long_msgs(70);
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let max_seen = Arc::new(AtomicUsize::new(0));
+        let in_f = in_flight.clone();
+        let max_s = max_seen.clone();
+        let exec = Fake::new(move |p, _| {
+            if is_digest(p) {
+                let cur = in_f.fetch_add(1, Ordering::SeqCst) + 1;
+                max_s.fetch_max(cur, Ordering::SeqCst);
+                std::thread::sleep(std::time::Duration::from_millis(25));
+                in_f.fetch_sub(1, Ordering::SeqCst);
+            }
+            Ok(ok(GOOD))
+        });
+        let (events, emit) = collect();
+        generate(&exec, request(msgs, vec![]), &emit).expect("并行分段生成草稿");
+        let peak = max_seen.load(Ordering::SeqCst);
+        assert!(peak >= 2 && peak <= 4, "分段纪要应并发 2..=4 个（实际峰值 {peak}）");
+        let saved_segs = saved(&events.borrow());
+        assert!(saved_segs.len() >= 3);
+        // 即使并行完成，保存顺序也按段起点单调递增
+        assert!(saved_segs.windows(2).all(|w| w[0].0 < w[1].0));
     }

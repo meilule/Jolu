@@ -161,9 +161,11 @@
         assert_eq!(page.rows.len(), 2);
         assert_eq!(page.rows[0].call_id, "resp-warm");
         assert_eq!(page.rows[0].model.as_deref(), Some("gemini-4-neon-xhigh"));
+        assert_eq!(page.rows[0].effort.as_deref(), Some("xhigh"));
         assert_eq!(page.rows[0].first_token_ms, Some(10_400));
         assert_eq!(page.rows[0].duration_ms, Some(16_900));
         assert_eq!(page.rows[1].model.as_deref(), Some("gemini-4-neon-xhigh"), "同 enum 应关联模型名");
+        assert_eq!(page.rows[1].effort.as_deref(), Some("xhigh"));
         assert_eq!(page.rows[1].first_token_ms, Some(5_500));
 
         // 核对 conversation_summaries.db 同步的标题与 cwd
@@ -279,6 +281,60 @@
             .unwrap();
         assert_eq!(child_sub, 1);
 
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn missing_title_negative_cache_skips_unchanged_and_recovers_on_append() {
+        let dir = std::env::temp_dir().join(format!(
+            "jolu-antigravity-miss-cache-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        let root_dir = dir.join(".gemini").join("antigravity");
+        let log_dir = root_dir.join("brain").join("conv-no-title").join(".system_generated").join("logs");
+        std::fs::create_dir_all(&log_dir).unwrap();
+        let tr = log_dir.join("transcript.jsonl");
+        let initial = "{\"type\":\"PLANNER_RESPONSE\",\"step_index\":1,\"model\":\"gemini-4-neon-xhigh\",\"status\":\"DONE\",\"created_at\":\"2026-11-26T00:52:26+08:00\",\"input_tokens\":500,\"output_tokens\":100,\"cache_read_tokens\":0}\n";
+        std::fs::write(&tr, initial).unwrap();
+
+        let def = discover_roots(&dir)
+            .into_iter()
+            .find(|r| r.source_id == "native:antigravity:default")
+            .unwrap();
+        let mut dest = crate::db::open(Path::new(":memory:")).unwrap();
+        scan_root(&mut dest, &def).unwrap();
+
+        let miss_key = "ag-title-miss:native:antigravity:default:conv-no-title";
+        let stamp1 = crate::db::get_scan_state(&dest, miss_key);
+        assert!(stamp1.is_some(), "无标题会话应写入负缓存戳记");
+
+        // 戳记一致时不再打开重读（篡改时间戳标记也不触发，除非文件 size/mtime 真的变化）
+        let tr_stamp = file_stamp(&tr);
+        assert_eq!(stamp1, Some(tr_stamp));
+        backfill_missing_titles(&mut dest, &def).unwrap();
+        assert!(crate::db::get_scan_state(&dest, miss_key).is_some());
+
+        // 文件追加了新的 USER_INPUT 后（大小变化），自动重探并清除负缓存
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(
+            &tr,
+            format!(
+                "{}{{\"type\":\"USER_INPUT\",\"step_index\":2,\"created_at\":\"2026-11-26T00:53:00+08:00\",\"content\":\"<USER_REQUEST>\\n终于有了标题\\n</USER_REQUEST>\"}}\n",
+                initial
+            ),
+        )
+        .unwrap();
+        backfill_missing_titles(&mut dest, &def).unwrap();
+        let title: Option<String> = dest
+            .query_row(
+                "SELECT title FROM sessions WHERE platform='antigravity' AND session_id='native:antigravity:default:conv-no-title'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(title.as_deref(), Some("终于有了标题"));
+        assert!(crate::db::get_scan_state(&dest, miss_key).is_none(), "补出标题后应清理负缓存");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -453,4 +509,54 @@
             let _ = std::fs::remove_file(format!("{}-wal", tmp.display()));
             let _ = std::fs::remove_file(format!("{}-shm", tmp.display()));
         }
+    }
+
+    #[test]
+    fn extracts_effort_from_antigravity_model_suffixes() {
+        assert_eq!(effort::extract_effort_from_model("gemini-4-hydrogen-xhigh").as_deref(), Some("xhigh"));
+        assert_eq!(effort::extract_effort_from_model("gemini-4-hydrogen-tiered-high").as_deref(), Some("high"));
+        assert_eq!(effort::extract_effort_from_model("gemini-4-neon-medium").as_deref(), Some("medium"));
+        assert_eq!(effort::extract_effort_from_model("claude-opus-5-5-high").as_deref(), Some("high"));
+        assert_eq!(effort::extract_effort_from_model("gemini-4-carbon-low").as_deref(), Some("low"));
+        assert_eq!(effort::extract_effort_from_model("gemini-4-carbon-minimal").as_deref(), Some("minimal"));
+        assert_eq!(effort::extract_effort_from_model("gemini-4-carbon-max").as_deref(), Some("max"));
+        assert_eq!(effort::extract_effort_from_model("gemini-4-carbon-none").as_deref(), Some("none"));
+        assert_eq!(effort::extract_effort_from_model("gemini-4-carbon-off").as_deref(), Some("off"));
+        assert_eq!(effort::extract_effort_from_model("gemini-2.5-pro"), None);
+    }
+
+    #[test]
+    fn backfill_missing_effort_updates_once_and_stays_idempotent() {
+        let mut conn = crate::db::open(Path::new(":memory:")).unwrap();
+        conn.execute_batch(
+            "INSERT INTO requests(platform, source, dedup_key, ts, model, effort)
+             VALUES
+               ('antigravity', 'native:antigravity:default', 'k1', 1000, 'gemini-4-hydrogen-xhigh', NULL),
+               ('antigravity', 'native:antigravity:default', 'k2', 2000, 'gemini-2.5-pro', NULL),
+               ('antigravity', 'native:antigravity:default', 'k3', 3000, 'gemini-4-neon-high', 'low'),
+               ('codex', 'local-session', 'k4', 4000, 'gpt-5-high', NULL);",
+        )
+        .unwrap();
+
+        let first = effort::backfill_missing_effort(&mut conn).unwrap();
+        assert_eq!(first, 1);
+
+        let e1: Option<String> = conn.query_row("SELECT effort FROM requests WHERE dedup_key='k1'", [], |r| r.get(0)).unwrap();
+        let e2: Option<String> = conn.query_row("SELECT effort FROM requests WHERE dedup_key='k2'", [], |r| r.get(0)).unwrap();
+        let e3: Option<String> = conn.query_row("SELECT effort FROM requests WHERE dedup_key='k3'", [], |r| r.get(0)).unwrap();
+        let e4: Option<String> = conn.query_row("SELECT effort FROM requests WHERE dedup_key='k4'", [], |r| r.get(0)).unwrap();
+        assert_eq!(e1.as_deref(), Some("xhigh"));
+        assert_eq!(e2, None);
+        assert_eq!(e3.as_deref(), Some("low"), "已有 effort 不覆盖");
+        assert_eq!(e4, None, "其他平台记录不受影响");
+
+        // 再插入一条未回填的行，第二次调用必须命中 migration_log 幂等返回 0
+        conn.execute(
+            "INSERT INTO requests(platform, source, dedup_key, ts, model, effort)
+             VALUES('antigravity', 'native:antigravity:default', 'k5', 5000, 'claude-opus-5-5-high', NULL)",
+            [],
+        )
+        .unwrap();
+        let second = effort::backfill_missing_effort(&mut conn).unwrap();
+        assert_eq!(second, 0);
     }

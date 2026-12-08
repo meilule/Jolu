@@ -18,30 +18,44 @@ pub(crate) struct MaskOutcome {
     pub report: Report,
 }
 
-/// 请求侧预处理（供 `wire` / `gemini` 在选路前调用，先生成脱敏版与报告，暂不写记录）。
-/// 引擎不可用时 503 拒发，命中 `block` 时立刻写拦截记录并 400 拒发。
-pub(crate) fn prepare_outcome(
-    body: axum::body::Bytes,
+/// 基于共享 `ParsedBody` 的脱敏预处理结果：未命中的请求零额外反序列化 / 拷贝。
+pub(crate) struct MaskOutcomeParsed {
+    pub plain: crate::gateway::wire::body::ParsedBody,
+    pub masked: crate::gateway::wire::body::ParsedBody,
+    pub report: Report,
+}
+
+pub(crate) fn needs_response_restore() -> bool {
+    request_masker().is_some_and(|m| m.hit_count() > 0)
+}
+
+pub(crate) fn prepare_outcome_parsed(
+    parsed: crate::gateway::wire::body::ParsedBody,
     entry: &str,
     agent: Option<&str>,
     model: Option<&str>,
-) -> Result<MaskOutcome, Response> {
+) -> Result<MaskOutcomeParsed, Response> {
     let Some(masker) = request_masker() else {
-        return Ok(MaskOutcome {
-            masked: body.clone(),
-            plain: body,
+        return Ok(MaskOutcomeParsed {
+            masked: parsed.clone(),
+            plain: parsed,
             report: Report::default(),
         });
     };
     let cfg = config();
     let started = std::time::Instant::now();
-    let result = if masker.available() {
-        masker.mask_body_with_config(&body, &cfg)
-    } else {
+    let result = if !masker.available() {
         Err(())
+    } else if let Some(dom) = parsed.dom() {
+        let mut cloned = (**dom).clone();
+        masker
+            .mask_value_with_config(&mut cloned, &cfg)
+            .map(|(changed, report)| (changed.then_some(cloned), report))
+    } else {
+        Ok((None, Report::default()))
     };
     match result {
-        Ok((masked_opt, mut report)) => {
+        Ok((masked_val_opt, mut report)) => {
             report.took_us = started.elapsed().as_micros() as u64;
             if !report.blocked.is_empty() {
                 remember(
@@ -60,20 +74,42 @@ pub(crate) fn prepare_outcome(
                     ),
                 ));
             }
-            let masked = match masked_opt {
-                Some(bytes) => {
+            let masked = match masked_val_opt {
+                Some(val) => {
                     eprintln!("[网关] 隐私脱敏：请求体遮蔽 {} 处", report.masked);
-                    bytes
+                    let bytes = axum::body::Bytes::from(val.to_string());
+                    crate::gateway::wire::body::ParsedBody::from_value(bytes, val)
                 }
-                None => body.clone(),
+                None => parsed.clone(),
             };
-            Ok(MaskOutcome { plain: body, masked, report })
+            Ok(MaskOutcomeParsed { plain: parsed, masked, report })
         }
         Err(()) => Err(crate::gateway::wire::error_response(
             axum::http::StatusCode::SERVICE_UNAVAILABLE,
             "隐私脱敏已开启但引擎暂不可用，为避免原文离开本机已拒绝本次请求",
         )),
     }
+}
+
+/// 请求侧预处理（供测试与外部字节流入口调用）。
+/// 引擎不可用时 503 拒发，命中 `block` 时立刻写拦截记录并 400 拒发。
+pub(crate) fn prepare_outcome(
+    body: axum::body::Bytes,
+    entry: &str,
+    agent: Option<&str>,
+    model: Option<&str>,
+) -> Result<MaskOutcome, Response> {
+    let out = prepare_outcome_parsed(
+        crate::gateway::wire::body::ParsedBody::from_bytes(body),
+        entry,
+        agent,
+        model,
+    )?;
+    Ok(MaskOutcome {
+        plain: out.plain.clone_bytes(),
+        masked: out.masked.clone_bytes(),
+        report: out.report,
+    })
 }
 
 /// 兼容单步入口（测试与直接调用方用）。

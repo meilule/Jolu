@@ -144,6 +144,50 @@ fn sh(exe: &std::path::Path, script: &str) -> Result<String, String> {
 }
 
 /// 探测 WSL 与其中的 agent 安装。只读，不写任何文件。
+fn combined_agents_script() -> String {
+    WSL_AGENTS
+        .iter()
+        .map(|(agent, command, config)| {
+            format!(
+                "printf '%s\\t%s\\t%s\\n' '{agent}' \"$(command -v {command} 2>/dev/null)\" \"$([ -f \"$HOME/{config}\" ] && printf 'yes' || printf 'no')\""
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// 解析合并后的单次 `sh` 输出（每行 `agent\tpath\tyes|no`），缺行或格式异常的 agent 如实回退「未找到」。
+pub(crate) fn parse_agents_output(text: &str) -> Vec<WslAgent> {
+    let mut parsed: std::collections::HashMap<&str, (Option<String>, bool)> =
+        std::collections::HashMap::with_capacity(WSL_AGENTS.len());
+    for line in text.lines() {
+        let mut parts = line.splitn(3, '\t');
+        let Some(agent) = parts.next().map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let path = parts
+            .next()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let exists = parts.next().map(str::trim) == Some("yes");
+        parsed.insert(agent, (path, exists));
+    }
+    WSL_AGENTS
+        .iter()
+        .map(|(agent, _, config)| {
+            let (path, config_exists) = parsed.remove(agent).unwrap_or((None, false));
+            WslAgent {
+                agent: (*agent).to_string(),
+                found: path.is_some(),
+                path,
+                config_path: format!("~/{config}"),
+                config_exists,
+            }
+        })
+        .collect()
+}
+
 pub fn probe() -> WslProbe {
     let unavailable = |reason: String| WslProbe {
         available: false,
@@ -160,38 +204,12 @@ pub fn probe() -> WslProbe {
     if distros.is_empty() {
         return unavailable("WSL 里没有已安装的发行版".into());
     }
-    let agents = WSL_AGENTS
-        .iter()
-        .map(|(agent, command, config)| {
-            // 一次 sh 调用查命令与配置文件，避免逐 agent 反复起 wsl.exe
-            let script = format!(
-                "printf '%s\\n' \"$(command -v {command} 2>/dev/null)\"; \
-                 [ -f \"$HOME/{config}\" ] && printf 'yes\\n' || printf 'no\\n'"
-            );
-            match sh(&exe, &script) {
-                Ok(text) => {
-                    let mut lines = text.lines();
-                    let path = lines.next().map(str::trim).filter(|line| !line.is_empty()).map(str::to_string);
-                    let exists = lines.next().map(str::trim) == Some("yes");
-                    WslAgent {
-                        agent: (*agent).to_string(),
-                        found: path.is_some(),
-                        path,
-                        config_path: format!("~/{config}"),
-                        config_exists: exists,
-                    }
-                }
-                // 单个 agent 查不动不影响其他 agent 的结论，如实标记「没找到」
-                Err(_) => WslAgent {
-                    agent: (*agent).to_string(),
-                    found: false,
-                    path: None,
-                    config_path: format!("~/{config}"),
-                    config_exists: false,
-                },
-            }
-        })
-        .collect();
+    // 4 个 agent 共用一次 `wsl.exe sh -lc` 子进程，避免重复冷启动 WSL
+    let agents = match sh(&exe, &combined_agents_script()) {
+        Ok(text) => parse_agents_output(&text),
+        // 整批查询失败时如实标记全部「没找到」，不阻塞整体 WSL 可用性返回
+        Err(_) => parse_agents_output(""),
+    };
     WslProbe { available: true, reason: None, distros, default_distro, agents }
 }
 
@@ -257,5 +275,40 @@ mod tests {
         assert!(!probe.available);
         assert!(probe.reason.is_some(), "不可用必须给原因");
         assert!(probe.agents.is_empty());
+    }
+
+    #[test]
+    fn parses_combined_agents_output_with_mixed_and_spaced_paths() {
+        let raw = "claude-code\t/home/user/.local/bin/claude\tyes\r\ncodex\t\tno\r\ngemini\t/usr/bin/gemini\tno\r\nopencode\t/mnt/c/Program Files/opencode/opencode.exe\tyes\r\n";
+        let agents = parse_agents_output(raw);
+        assert_eq!(agents.len(), 4);
+        assert_eq!(agents[0].agent, "claude-code");
+        assert!(agents[0].found);
+        assert_eq!(agents[0].path.as_deref(), Some("/home/user/.local/bin/claude"));
+        assert!(agents[0].config_exists);
+        assert_eq!(agents[1].agent, "codex");
+        assert!(!agents[1].found);
+        assert_eq!(agents[1].path, None);
+        assert!(!agents[1].config_exists);
+        assert_eq!(agents[2].agent, "gemini");
+        assert!(agents[2].found);
+        assert!(!agents[2].config_exists);
+        assert_eq!(agents[3].agent, "opencode");
+        assert!(agents[3].found);
+        assert_eq!(agents[3].path.as_deref(), Some("/mnt/c/Program Files/opencode/opencode.exe"));
+        assert!(agents[3].config_exists);
+        assert_eq!(agents[3].config_path, "~/.config/opencode/opencode.json");
+    }
+
+    #[test]
+    fn parses_empty_or_partial_agents_output_cleanly() {
+        let agents = parse_agents_output("gemini\t/usr/local/bin/gemini\tyes\n");
+        assert_eq!(agents.len(), 4);
+        assert!(!agents[0].found);
+        assert!(!agents[1].found);
+        assert!(agents[2].found);
+        assert_eq!(agents[2].path.as_deref(), Some("/usr/local/bin/gemini"));
+        assert!(agents[2].config_exists);
+        assert!(!agents[3].found);
     }
 }

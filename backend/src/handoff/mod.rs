@@ -20,10 +20,12 @@ pub(crate) use executor::{codex_mcp_audit, codex_mcp_disable_args, run_args, Cli
 #[cfg(all(debug_assertions, feature = "handoff-eval"))]
 pub(crate) use executor::eval_executor;
 pub use pipeline::{
-    check_file_name, check_output, covered_range, generate, generate_forked, refine,
+    check_file_name, check_output, covered_range, refine,
     render_local_export, render_markdown, suggested_file_name, unknown_paths, ChatEvent, Draft,
     GenerateRequest, PreviousHandoff, RenderMeta,
 };
+#[cfg(any(test, all(debug_assertions, feature = "handoff-eval")))]
+pub use pipeline::generate;
 pub(crate) use pipeline::{check_digest, check_refs, estimate_generate, snapshot_hash, step};
 pub use prompts::{
     DIGEST_PROMPT, FORK_PROMPT, NO_TOOLS_PREAMBLE, NO_TOOLS_REMINDER, REFINE_PROMPT,
@@ -42,9 +44,10 @@ pub(crate) use store::{insert_handoff, NewHandoff};
 pub(crate) use executor::{is_context_exceeded, map_stop, register_pid, scan_stream, CLAUDE_ISOLATION_SETTINGS};
 #[cfg(test)]
 pub(crate) use pipeline::{
-    covered_text, first_next_step, format_ms, has_ref, has_tool_call, native_row, next_step_refs,
-    normalize_path, path_candidates, platform_name, quote_block, ranges_text, split_sections,
-    summary_body, unknown_in, user_numbers, Attempt, Usage, LOCAL_CLIP, LOCAL_RECENT, TOOL_MARKERS,
+    covered_text, first_next_step, format_ms, generate_forked, has_ref, has_tool_call, native_row,
+    next_step_refs, normalize_path, path_candidates, platform_name, quote_block, ranges_text,
+    split_sections, summary_body, unknown_in, user_numbers, Attempt, Usage, LOCAL_CLIP,
+    LOCAL_RECENT, TOOL_MARKERS,
 };
 #[cfg(test)]
 pub(crate) use prompts::{digest_label, digests_block, fill, focus_text, target_text};

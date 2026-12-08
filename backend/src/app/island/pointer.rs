@@ -12,7 +12,7 @@
 //! 只发坐标与命中判定，不记录、不落盘。
 
 use std::collections::HashMap;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use serde::Deserialize;
@@ -58,6 +58,140 @@ struct WindowHitRegion {
 
 static HIT_REGIONS: LazyLock<Mutex<HashMap<String, WindowHitRegion>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+static HIT_REGIONS_REV: AtomicU64 = AtomicU64::new(0);
+
+/// 缓存可见灵动岛与独立圆球窗口的物理左上角坐标、DPI 缩放与显隐状态，
+/// 由 `WindowEvent::Moved` / `Resized` / `ScaleFactorChanged` 与窗口宿主同步更新，
+/// 避免 60Hz 指针轮询每次都跨越线程查询 Win32 窗口几何（且绝不使用 SetWindowRgn，保留透明柔影）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct WindowGeometry {
+    pub origin_x: i32,
+    pub origin_y: i32,
+    pub scale: f64,
+    pub visible: bool,
+}
+
+static WINDOW_GEOMETRY: LazyLock<Mutex<HashMap<String, WindowGeometry>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+static WINDOW_GEOMETRY_REV: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn set_window_geometry(
+    label: &str,
+    origin_x: i32,
+    origin_y: i32,
+    scale: f64,
+    visible: bool,
+) {
+    if !scale.is_finite() || scale <= 0.0 {
+        return;
+    }
+    let next = WindowGeometry {
+        origin_x,
+        origin_y,
+        scale,
+        visible,
+    };
+    if let Ok(mut map) = WINDOW_GEOMETRY.lock() {
+        if map.get(label) != Some(&next) {
+            map.insert(label.to_string(), next);
+            WINDOW_GEOMETRY_REV.fetch_add(1, Ordering::Release);
+        }
+    }
+}
+
+pub(crate) fn update_window_position(label: &str, origin_x: i32, origin_y: i32) -> bool {
+    let Ok(mut map) = WINDOW_GEOMETRY.lock() else {
+        return false;
+    };
+    let Some(entry) = map.get_mut(label) else {
+        return false;
+    };
+    if entry.scale <= 0.0 {
+        return false;
+    }
+    if entry.origin_x != origin_x || entry.origin_y != origin_y {
+        entry.origin_x = origin_x;
+        entry.origin_y = origin_y;
+        WINDOW_GEOMETRY_REV.fetch_add(1, Ordering::Release);
+    }
+    true
+}
+
+pub(crate) fn set_window_visible(label: &str, visible: bool) {
+    if let Ok(mut map) = WINDOW_GEOMETRY.lock() {
+        if let Some(entry) = map.get_mut(label) {
+            if entry.visible != visible {
+                entry.visible = visible;
+                WINDOW_GEOMETRY_REV.fetch_add(1, Ordering::Release);
+            }
+        }
+    }
+}
+
+pub(crate) fn clear_window_geometry(label: &str) {
+    if let Ok(mut map) = WINDOW_GEOMETRY.lock() {
+        if map.remove(label).is_some() {
+            WINDOW_GEOMETRY_REV.fetch_add(1, Ordering::Release);
+        }
+    }
+}
+
+fn cached_visible_or(label: &str, fallback: impl FnOnce() -> bool) -> bool {
+    WINDOW_GEOMETRY
+        .lock()
+        .ok()
+        .and_then(|map| map.get(label).map(|g| g.visible))
+        .unwrap_or_else(fallback)
+}
+
+pub(crate) fn sync_window_geometry(window: &tauri::WebviewWindow, visible: bool) {
+    if let (Ok(pos), Ok(scale)) = (window.outer_position(), window.scale_factor()) {
+        set_window_geometry(window.label(), pos.x, pos.y, scale, visible);
+    }
+}
+
+pub(crate) fn sync_window_geometry_preserving_visibility(window: &tauri::WebviewWindow) {
+    let visible = cached_visible_or(window.label(), || window.is_visible().unwrap_or(false));
+    sync_window_geometry(window, visible);
+}
+
+pub(crate) fn on_window_moved(window: &tauri::Window, origin_x: i32, origin_y: i32) {
+    if update_window_position(window.label(), origin_x, origin_y) {
+        return;
+    }
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let visible = window.is_visible().unwrap_or(false);
+    set_window_geometry(window.label(), origin_x, origin_y, scale, visible);
+}
+
+pub(crate) fn on_window_resized_or_scaled(window: &tauri::Window, scale_override: Option<f64>) {
+    let Ok(pos) = window.outer_position() else {
+        return;
+    };
+    let Some(scale) = scale_override
+        .filter(|s| s.is_finite() && *s > 0.0)
+        .or_else(|| window.scale_factor().ok().filter(|s| s.is_finite() && *s > 0.0))
+    else {
+        return;
+    };
+    let visible = cached_visible_or(window.label(), || window.is_visible().unwrap_or(false));
+    set_window_geometry(window.label(), pos.x, pos.y, scale, visible);
+}
+
+fn seed_missing_windows(app: &tauri::AppHandle, seed_islands: bool, seed_orb: bool) {
+    if seed_islands {
+        for win in super::island_windows(app) {
+            if let Ok(true) = win.is_visible() {
+                sync_window_geometry(&win, true);
+            }
+        }
+    }
+    if seed_orb {
+        if let Some(orb) = super::bot_orb::visible_window(app) {
+            sync_window_geometry(&orb, true);
+        }
+    }
+}
 
 pub(crate) fn set_hit_region(label: &str, rects: Vec<HitRect>, force_interactive: bool) {
     let valid = rects
@@ -73,12 +207,15 @@ pub(crate) fn set_hit_region(label: &str, rects: Vec<HitRect>, force_interactive
         .collect();
     if let Ok(mut map) = HIT_REGIONS.lock() {
         map.insert(label.to_string(), WindowHitRegion { rects: valid, force_interactive });
+        HIT_REGIONS_REV.fetch_add(1, Ordering::Release);
     }
 }
 
 pub(crate) fn clear_hit_region(label: &str) {
     if let Ok(mut map) = HIT_REGIONS.lock() {
-        map.remove(label);
+        if map.remove(label).is_some() {
+            HIT_REGIONS_REV.fetch_add(1, Ordering::Release);
+        }
     }
 }
 
@@ -208,6 +345,34 @@ struct WindowPassthroughState {
     fallback_reasserted: bool,
 }
 
+struct HitTestTickState {
+    cached_rev: u64,
+    cached_regions: HashMap<String, WindowHitRegion>,
+    states: HashMap<String, WindowPassthroughState>,
+    last_hit_pos: Option<(f64, f64)>,
+    last_lbutton: bool,
+    last_dragging: bool,
+    prev_classic_islands: bool,
+    last_win_count: usize,
+    last_any_near: bool,
+}
+
+impl Default for HitTestTickState {
+    fn default() -> Self {
+        Self {
+            cached_rev: u64::MAX,
+            cached_regions: HashMap::new(),
+            states: HashMap::new(),
+            last_hit_pos: None,
+            last_lbutton: false,
+            last_dragging: false,
+            prev_classic_islands: false,
+            last_win_count: usize::MAX,
+            last_any_near: false,
+        }
+    }
+}
+
 fn apply_ignore_cursor(app: &tauri::AppHandle, label: String, ignore: bool) {
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
@@ -215,6 +380,107 @@ fn apply_ignore_cursor(app: &tauri::AppHandle, label: String, ignore: bool) {
             let _ = win.set_ignore_cursor_events(ignore);
         }
     });
+}
+
+/// 仅在命中区、窗口几何或指针/按键/窗口/兜底定时器状态变化时重算穿透，并返回本 tick 是否接近交互区。
+#[allow(clippy::too_many_arguments)]
+fn sync_passthrough_for_cursor(
+    app: &tauri::AppHandle,
+    pos: (f64, f64),
+    now: Instant,
+    geo_dirty: bool,
+    dragging: bool,
+    classic_islands: bool,
+    cached_active: &[(String, WindowGeometry)],
+    hit: &mut HitTestTickState,
+) -> bool {
+    let rev = HIT_REGIONS_REV.load(Ordering::Acquire);
+    let rev_changed = rev != hit.cached_rev;
+    if rev_changed {
+        if let Ok(map) = HIT_REGIONS.lock() {
+            hit.cached_regions = map.clone();
+        }
+        hit.cached_rev = rev;
+    }
+    let lbutton = left_button_down();
+    let win_count = cached_active.len();
+    let has_pending_fallback = hit
+        .states
+        .values()
+        .any(|s| s.ignoring && s.outside_since.is_some() && !s.fallback_reasserted);
+    let need_hit_test = rev_changed
+        || geo_dirty
+        || Some(pos) != hit.last_hit_pos
+        || lbutton != hit.last_lbutton
+        || dragging != hit.last_dragging
+        || dragging
+        || classic_islands != hit.prev_classic_islands
+        || win_count != hit.last_win_count
+        || has_pending_fallback;
+
+    if !need_hit_test {
+        return hit.last_any_near;
+    }
+
+    let mut any_near = dragging;
+    for (label, geo) in cached_active {
+        let lx = (pos.0 - f64::from(geo.origin_x)) / geo.scale;
+        let ly = (pos.1 - f64::from(geo.origin_y)) / geo.scale;
+
+        let region = hit.cached_regions.get(label);
+        if leaves_window_alone(
+            classic_islands,
+            super::bot_orb::is_bot_orb_label(label),
+            region.is_some(),
+        ) {
+            continue;
+        }
+        // 安全兜底：bot-orb 的 force_interactive 仅在鼠标左键物理按下拖拽期间生效，
+        // 即使前端漏掉 pointerup，松手瞬间物理键位抬起也会立刻恢复穿透，绝不锁死桌面点击。
+        let forced = region.is_some_and(|r| {
+            r.force_interactive && (!super::bot_orb::is_bot_orb_label(label) || lbutton)
+        });
+        let in_region = region.is_some_and(|r| point_in_region(lx, ly, r));
+        let prev_interactive = hit.states.get(label).is_some_and(|s| !s.ignoring);
+        let inside = should_stay_interactive(prev_interactive, lbutton, dragging, forced, in_region);
+        let near = inside
+            || region.is_some_and(|r| point_near_region(lx, ly, r, NEAR_MARGIN_LOGICAL));
+        if near {
+            any_near = true;
+        }
+
+        let want_ignore = !inside;
+        let entry = hit.states.entry(label.clone()).or_insert(WindowPassthroughState {
+            ignoring: true,
+            outside_since: None,
+            fallback_reasserted: false,
+        });
+
+        if entry.ignoring != want_ignore {
+            entry.ignoring = want_ignore;
+            entry.outside_since = if want_ignore { Some(now) } else { None };
+            entry.fallback_reasserted = false;
+            apply_ignore_cursor(app, label.clone(), want_ignore);
+        } else if want_ignore {
+            // 离开轮廓 ≥ 200ms 兜底再发一次穿透，防止极端竞态下穿透状态卡住
+            if let Some(since) = entry.outside_since {
+                if !entry.fallback_reasserted && now.duration_since(since) >= FALLBACK_PASSTHROUGH_MS {
+                    entry.fallback_reasserted = true;
+                    apply_ignore_cursor(app, label.clone(), true);
+                }
+            }
+        }
+    }
+
+    hit.states
+        .retain(|label, _| cached_active.iter().any(|(active_label, _)| active_label == label));
+    hit.last_hit_pos = Some(pos);
+    hit.last_lbutton = lbutton;
+    hit.last_dragging = dragging;
+    hit.prev_classic_islands = classic_islands;
+    hit.last_win_count = win_count;
+    hit.last_any_near = any_near;
+    any_near
 }
 
 pub(crate) fn start(app: tauri::AppHandle) {
@@ -226,8 +492,14 @@ pub(crate) fn start(app: tauri::AppHandle) {
             let mut hit_active = false;
             let mut gaze_active = false;
             let mut classic_islands = false;
+            let mut island_visible = false;
             let mut checked: Option<Instant> = None;
-            let mut states: HashMap<String, WindowPassthroughState> = HashMap::new();
+            let mut cached_geo_rev: u64 = u64::MAX;
+            let mut cached_geometry: HashMap<String, WindowGeometry> = HashMap::new();
+            let mut cached_active: Vec<(String, WindowGeometry)> = Vec::new();
+            let mut prev_island_visible = false;
+            let mut prev_orb_active = false;
+            let mut hit = HitTestTickState::default();
 
             loop {
                 if checked.map_or(true, |at| at.elapsed() >= SETTINGS_RECHECK) {
@@ -236,17 +508,22 @@ pub(crate) fn start(app: tauri::AppHandle) {
                         hit_active = should_hit_test(&s);
                         gaze_active = should_sample_gaze(&s);
                         classic_islands = s.island_style != "capsule";
+                        island_visible = s.island_visible;
                     } else {
                         hit_active = false;
                         gaze_active = false;
                         classic_islands = false;
+                        island_visible = false;
                     }
                     checked = Some(Instant::now());
                 }
 
                 if !hit_active {
                     last_gaze = None;
-                    states.clear();
+                    hit.last_hit_pos = None;
+                    hit.last_win_count = usize::MAX;
+                    hit.last_any_near = false;
+                    hit.states.clear();
                     std::thread::sleep(IDLE_INTERVAL);
                     continue;
                 }
@@ -254,9 +531,65 @@ pub(crate) fn start(app: tauri::AppHandle) {
                 let dragging = crate::dock::DRAGGING.load(Ordering::Relaxed);
                 let mut any_near = dragging;
                 let now = Instant::now();
+                let orb_active = super::bot_orb::is_active();
 
-                if let Some(pos) = cursor(&app) {
-                    // 1. 眼睛跟随推送（约 30Hz）
+                let geo_rev = WINDOW_GEOMETRY_REV.load(Ordering::Acquire);
+                let mut geo_dirty = geo_rev != cached_geo_rev
+                    || island_visible != prev_island_visible
+                    || orb_active != prev_orb_active;
+                if geo_rev != cached_geo_rev {
+                    if let Ok(map) = WINDOW_GEOMETRY.lock() {
+                        cached_geometry = map.clone();
+                    }
+                    cached_geo_rev = geo_rev;
+                }
+
+                let has_visible_island = island_visible
+                    && cached_geometry
+                        .iter()
+                        .any(|(label, geo)| super::clones::is_island_label(label) && geo.visible && geo.scale > 0.0);
+                let has_visible_orb = orb_active
+                    && cached_geometry
+                        .get(super::bot_orb::BOT_ORB_LABEL)
+                        .is_some_and(|geo| geo.visible && geo.scale > 0.0);
+                if (island_visible && !has_visible_island) || (orb_active && !has_visible_orb) {
+                    seed_missing_windows(&app, island_visible && !has_visible_island, orb_active && !has_visible_orb);
+                    let next_geo_rev = WINDOW_GEOMETRY_REV.load(Ordering::Acquire);
+                    if next_geo_rev != cached_geo_rev {
+                        if let Ok(map) = WINDOW_GEOMETRY.lock() {
+                            cached_geometry = map.clone();
+                        }
+                        cached_geo_rev = next_geo_rev;
+                        geo_dirty = true;
+                    }
+                }
+
+                if geo_dirty {
+                    cached_active.clear();
+                    cached_active.extend(
+                        cached_geometry
+                            .iter()
+                            .filter(|(label, geo)| {
+                                geo.visible
+                                    && geo.scale > 0.0
+                                    && ((island_visible && super::clones::is_island_label(label))
+                                        || (orb_active && super::bot_orb::is_bot_orb_label(label)))
+                            })
+                            .map(|(label, geo)| (label.clone(), *geo)),
+                    );
+                    prev_island_visible = island_visible;
+                    prev_orb_active = orb_active;
+                }
+
+                if cached_active.is_empty() {
+                    if !hit.states.is_empty() {
+                        hit.states.clear();
+                    }
+                    hit.last_hit_pos = None;
+                    hit.last_win_count = 0;
+                    hit.last_any_near = dragging;
+                } else if let Some(pos) = cursor(&app) {
+                    // 1. 眼睛跟随推送（约 30Hz），只定投给当前可见的灵动岛与圆球窗口
                     if gaze_active
                         && !dragging
                         && moved(last_gaze, pos)
@@ -264,73 +597,23 @@ pub(crate) fn start(app: tauri::AppHandle) {
                     {
                         last_gaze = Some(pos);
                         last_gaze_at = Some(now);
-                        let _ = app.emit(EVENT, Pointer { x: pos.0, y: pos.1 });
-                    }
-
-                    // 2. 逐个灵动岛窗口做轮廓命中检测与穿透切换
-                    let snapshot: HashMap<String, WindowHitRegion> = HIT_REGIONS
-                        .lock()
-                        .map(|m| m.clone())
-                        .unwrap_or_default();
-                    let mut windows = super::island_windows(&app);
-                    if let Some(orb) = super::bot_orb::visible_window(&app) {
-                        windows.push(orb);
-                    }
-                    let mut alive_labels = Vec::with_capacity(windows.len());
-
-                    for win in windows {
-                        let label = win.label().to_string();
-                        alive_labels.push(label.clone());
-                        let (Ok(origin), Ok(scale)) = (win.outer_position(), win.scale_factor()) else { continue };
-                        if scale <= 0.0 { continue; }
-                        let lx = (pos.0 - f64::from(origin.x)) / scale;
-                        let ly = (pos.1 - f64::from(origin.y)) / scale;
-
-                        let region = snapshot.get(&label);
-                        if leaves_window_alone(
-                            classic_islands,
-                            super::bot_orb::is_bot_orb_label(&label),
-                            region.is_some(),
-                        ) {
-                            continue;
-                        }
-                        let lbutton = left_button_down();
-                        // 安全兜底：bot-orb 的 force_interactive 仅在鼠标左键物理按下拖拽期间生效，
-                        // 即使前端漏掉 pointerup，松手瞬间物理键位抬起也会立刻恢复穿透，绝不锁死桌面点击。
-                        let forced = region.is_some_and(|r| {
-                            r.force_interactive && (!super::bot_orb::is_bot_orb_label(&label) || lbutton)
-                        });
-                        let in_region = region.is_some_and(|r| point_in_region(lx, ly, r));
-                        let prev_interactive = states.get(&label).is_some_and(|s| !s.ignoring);
-                        let inside = should_stay_interactive(prev_interactive, lbutton, dragging, forced, in_region);
-                        let near = inside
-                            || region.is_some_and(|r| point_near_region(lx, ly, r, NEAR_MARGIN_LOGICAL));
-                        if near { any_near = true; }
-
-                        let want_ignore = !inside;
-                        let entry = states.entry(label.clone()).or_insert(WindowPassthroughState {
-                            ignoring: true,
-                            outside_since: None,
-                            fallback_reasserted: false,
-                        });
-
-                        if entry.ignoring != want_ignore {
-                            entry.ignoring = want_ignore;
-                            entry.outside_since = if want_ignore { Some(now) } else { None };
-                            entry.fallback_reasserted = false;
-                            apply_ignore_cursor(&app, label, want_ignore);
-                        } else if want_ignore {
-                            // 离开轮廓 ≥ 200ms 兜底再发一次穿透，防止极端竞态下穿透状态卡住
-                            if let Some(since) = entry.outside_since {
-                                if !entry.fallback_reasserted && now.duration_since(since) >= FALLBACK_PASSTHROUGH_MS {
-                                    entry.fallback_reasserted = true;
-                                    apply_ignore_cursor(&app, label, true);
-                                }
-                            }
+                        let payload = Pointer { x: pos.0, y: pos.1 };
+                        for (label, _) in &cached_active {
+                            let _ = app.emit_to(label, EVENT, payload);
                         }
                     }
 
-                    states.retain(|label, _| alive_labels.contains(label));
+                    // 2. 命中穿透状态更新
+                    any_near = sync_passthrough_for_cursor(
+                        &app,
+                        pos,
+                        now,
+                        geo_dirty,
+                        dragging,
+                        classic_islands,
+                        &cached_active,
+                        &mut hit,
+                    );
                 }
 
                 std::thread::sleep(if any_near { NEAR_INTERVAL } else { FAR_INTERVAL });
@@ -409,6 +692,31 @@ mod tests {
         assert!(point_near_region(60.0, 20.0, &region, NEAR_MARGIN_LOGICAL));
         assert!(!point_near_region(59.0, 20.0, &region, NEAR_MARGIN_LOGICAL));
         assert!(point_near_region(160.0, 100.0, &region, NEAR_MARGIN_LOGICAL));
+        // 距轮廓超过 40px 后降回 4Hz，不命中任何圆角轮廓外扩边距。
         assert!(!point_near_region(160.0, 101.0, &region, NEAR_MARGIN_LOGICAL));
+    }
+
+    #[test]
+    fn window_geometry_cache_updates_position_visibility_and_invalid_scale() {
+        let label = "test-island-geo-cache";
+        clear_window_geometry(label);
+        assert!(!update_window_position(label, 10, 20));
+        set_window_geometry(label, 100, 200, 0.0, true);
+        assert!(!update_window_position(label, 10, 20), "无效缩放不得入缓存");
+        set_window_geometry(label, 100, 200, 1.5, true);
+        assert!(update_window_position(label, 300, 400));
+        set_window_visible(label, false);
+        let guard = WINDOW_GEOMETRY.lock().unwrap();
+        assert_eq!(
+            guard.get(label).copied(),
+            Some(WindowGeometry {
+                origin_x: 300,
+                origin_y: 400,
+                scale: 1.5,
+                visible: false,
+            })
+        );
+        drop(guard);
+        clear_window_geometry(label);
     }
 }

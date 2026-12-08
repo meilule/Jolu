@@ -1,9 +1,25 @@
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::Value as Json;
 use crate::sessions::types::{Message, MessagePage, TokenUsage, ToolCall};
 use super::{clip, output_text, session_cost, tool_paths, tool_summary, Limits, VIEW};
+
+type ChildStamp = Option<(u64, u64, Option<(u64, u64)>)>;
+static ZCODE_CHILD_CACHE: LazyLock<Mutex<(Option<PathBuf>, ChildStamp, Option<HashSet<String>>)>> =
+    LazyLock::new(Default::default);
+
+fn file_stamp(path: &Path) -> Option<(u64, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    let mtime = meta
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_nanos() as u64;
+    Some((mtime, meta.len()))
+}
 
 /* ------------------------------ ZCode 库型来源 ------------------------------ */
 
@@ -46,11 +62,24 @@ pub(crate) fn zcode_schema_ok(conn: &Connection) -> bool {
 /// 因为它的正文只是父会话里一次 Agent 调用的展开，父会话正文已包含该调用的结果。
 /// 子会话自己的正文仍可按 id 只读查询（例如从别处拿到 id），只是不会出现在列表里。
 pub(crate) fn zcode_child_sessions() -> Option<HashSet<String>> {
-    let conn = open_zcode_db()?;
+    let path = zcode_db_path().filter(|p| p.is_file())?;
+    let wal_path = PathBuf::from(format!("{}-wal", path.to_string_lossy()));
+    let stamp = file_stamp(&path).map(|(m, l)| (m, l, file_stamp(&wal_path)));
+    if let Ok(guard) = ZCODE_CHILD_CACHE.lock() {
+        if guard.0.as_ref() == Some(&path) && guard.1 == stamp {
+            return guard.2.clone();
+        }
+    }
+    let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX).ok()?;
+    let _ = conn.busy_timeout(std::time::Duration::from_millis(ZCODE_BUSY_MS));
     let mut stmt = conn.prepare("SELECT id FROM session WHERE parent_id IS NOT NULL AND parent_id <> ''").ok()?;
     let rows = stmt.query_map([], |r| r.get::<_, String>(0)).ok()?;
     let out: HashSet<String> = rows.filter_map(Result::ok).collect();
-    (!out.is_empty()).then_some(out)
+    let result = (!out.is_empty()).then_some(out);
+    if let Ok(mut guard) = ZCODE_CHILD_CACHE.lock() {
+        *guard = (Some(path), stamp, result.clone());
+    }
+    result
 }
 
 /// Jolu 的请求表把 ZCode 会话记成 `{来源 id}:{原始会话 id}`，例如

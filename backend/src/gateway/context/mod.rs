@@ -81,17 +81,27 @@ pub fn parse_checked(protocol: Protocol, body: &[u8]) -> Result<Option<Prompt>, 
     catch_unwind(AssertUnwindSafe(|| parse_unguarded(protocol, body))).map_err(|_| "解析请求体时出错".to_string())
 }
 
+/// 同 [`parse_checked`]，直接消费共享的 `serde_json::Value`，避免重复反序列化请求体。
+pub fn parse_checked_value(protocol: Protocol, req: &serde_json::Value) -> Result<Option<Prompt>, String> {
+    catch_unwind(AssertUnwindSafe(|| parse_value_unguarded(protocol, req)))
+        .map_err(|_| "解析请求体时出错".to_string())
+}
+
 fn parse_unguarded(protocol: Protocol, body: &[u8]) -> Option<Prompt> {
     let req: serde_json::Value = serde_json::from_slice(body).ok()?;
+    parse_value_unguarded(protocol, &req)
+}
+
+fn parse_value_unguarded(protocol: Protocol, req: &serde_json::Value) -> Option<Prompt> {
     if !req.is_object() {
         return None;
     }
     let mut b = parts::Builder::new();
     let ok = match protocol {
-        Protocol::Anthropic => anthropic::parse(&mut b, &req),
-        Protocol::Chat => chat::parse(&mut b, &req),
-        Protocol::Responses => responses::parse(&mut b, &req),
-        Protocol::Gemini => gemini::parse(&mut b, &req),
+        Protocol::Anthropic => anthropic::parse(&mut b, req),
+        Protocol::Chat => chat::parse(&mut b, req),
+        Protocol::Responses => responses::parse(&mut b, req),
+        Protocol::Gemini => gemini::parse(&mut b, req),
     };
     ok.then(|| b.finish())
 }

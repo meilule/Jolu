@@ -1,8 +1,9 @@
 import * as Menu from "@radix-ui/react-dropdown-menu"
-import { useEffect, useRef, useState, type ReactNode } from "react"
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { useI18n } from "@/i18n"
 import { useContentMotion } from "@/lib/motion"
 import { LoadingSurface } from "@/components/ui/LoadingSurface"
+import { VirtualList } from "@/components/ui/VirtualList"
 import { cn } from "@/lib/utils"
 import { useGlidePill } from "@/motion"
 import { api, isTauri, type MessageDto, type MessagePageDto, type SessionItemDto } from "@/lib/api"
@@ -104,6 +105,10 @@ export function SessionDetail({ session, connections, onDrillUsage, onContinue, 
     </Button>
   )
 
+  const pageOffset = page?.offset ?? 0
+  const getMessageKey = useCallback((_message: MessageDto, index: number) => pageOffset + index, [pageOffset])
+  const estimateMessageSize = useCallback((message: MessageDto) => (message.role === "user" ? 104 : 184), [])
+
   return (
     <section className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 rounded-jn-card border border-jn-line bg-jn-surface p-5 shadow-jn-surface">
       <div className="flex items-start gap-2.5">
@@ -145,33 +150,54 @@ export function SessionDetail({ session, connections, onDrillUsage, onContinue, 
         />
       </div>
 
-      <div ref={bodyMotion} className="-mr-2 min-h-0 flex-1 overflow-y-auto border-t border-jn-line pt-3 pr-2">
+      <div ref={bodyMotion} className="-mr-2 flex min-h-0 flex-1 flex-col border-t border-jn-line pt-3 pr-2">
         {tab === "messages" ? (
           error ? (
-            <StateBox title={t("会话源暂时不可读")} note={t("读取失败不代表会话结束；旧记录保留。")} action={<Button kind="soft" size="sm" icon="retry" onClick={load}>{t("重新读取")}</Button>} detail={error} />
-          ) : !page ? (
-            <LoadingSurface layout="messages" label={t("正在读取消息")} />
-          ) : !page.available ? (
-            <StateBox
-              title={t("这个来源未保留消息正文")}
-              note={t("会话标题和 Token 仍可查看。不会将统计记录拼成对话内容。")}
-              action={<Button kind="soft" size="sm" icon="next" onClick={() => setTab("info")}>{t("查看会话信息")}</Button>}
-            />
-          ) : (
-            <div className="flex flex-col gap-3">
-              {page.note && <p className="rounded-[12px] bg-jn-well px-3 py-2 text-[11.5px] leading-relaxed text-jn-text-3">{page.note}</p>}
-              {page.offset > 0 && (
-                <button type="button" onClick={loadEarlier} disabled={loadingMore} className="jn-interactive flex h-7 items-center justify-center gap-1.5 self-center rounded-full bg-jn-well px-3 text-[11.5px] font-medium text-jn-text-2 outline-none hover:bg-jn-track hover:text-jn-text">
-                  <Icon name="chevronsUp" size="xs" />
-                  {loadingMore ? t("正在读取…") : t("加载更早的 {count} 条消息", { count: page.offset })}
-                </button>
-              )}
-              {messages.map((m, index) => <MessageView key={index} message={m} platform={platform} name={name} />)}
-              {!messages.length && <span className="text-xs text-jn-text-3">{t("源文件里没有可显示的消息")}</span>}
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              <StateBox title={t("会话源暂时不可读")} note={t("读取失败不代表会话结束；旧记录保留。")} action={<Button kind="soft" size="sm" icon="retry" onClick={load}>{t("重新读取")}</Button>} detail={error} />
             </div>
+          ) : !page ? (
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              <LoadingSurface layout="messages" label={t("正在读取消息")} />
+            </div>
+          ) : !page.available ? (
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              <StateBox
+                title={t("这个来源未保留消息正文")}
+                note={t("会话标题和 Token 仍可查看。不会将统计记录拼成对话内容。")}
+                action={<Button kind="soft" size="sm" icon="next" onClick={() => setTab("info")}>{t("查看会话信息")}</Button>}
+              />
+            </div>
+          ) : (
+            <VirtualList
+              items={messages}
+              getItemKey={getMessageKey}
+              estimateSize={estimateMessageSize}
+              gap={12}
+              overscan={5}
+              anchorOnPrepend
+              className="min-h-0 flex-1"
+              header={
+                (page.note || page.offset > 0) ? (
+                  <div className={cn("flex flex-col gap-3", messages.length > 0 && "mb-3")}>
+                    {page.note && <p className="rounded-[12px] bg-jn-well px-3 py-2 text-[11.5px] leading-relaxed text-jn-text-3">{page.note}</p>}
+                    {page.offset > 0 && (
+                      <button type="button" onClick={loadEarlier} disabled={loadingMore} className="jn-interactive flex h-7 items-center justify-center gap-1.5 self-center rounded-full bg-jn-well px-3 text-[11.5px] font-medium text-jn-text-2 outline-none hover:bg-jn-track hover:text-jn-text">
+                        <Icon name="chevronsUp" size="xs" />
+                        {loadingMore ? t("正在读取…") : t("加载更早的 {count} 条消息", { count: page.offset })}
+                      </button>
+                    )}
+                  </div>
+                ) : undefined
+              }
+              footer={!messages.length ? <span className="text-xs text-jn-text-3">{t("源文件里没有可显示的消息")}</span> : undefined}
+              renderItem={(m) => <MessageView message={m} platform={platform} name={name} />}
+            />
           )
         ) : (
-          <InfoPanel session={session} page={page} accountText={account ? accountLabel(account) : t("未归属 · 本机记录未提供账号身份")} onCopy={copy} onDrillUsage={onDrillUsage} />
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            <InfoPanel session={session} page={page} accountText={account ? accountLabel(account) : t("未归属 · 本机记录未提供账号身份")} onCopy={copy} onDrillUsage={onDrillUsage} />
+          </div>
         )}
       </div>
 

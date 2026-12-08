@@ -17,10 +17,35 @@
 
 use serde_json::Value;
 
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    let Some((&first, rest)) = needle.split_first() else {
+        return true;
+    };
+    let end = match haystack.len().checked_sub(needle.len()) {
+        Some(diff) => diff + 1,
+        None => return false,
+    };
+    let mut i = 0;
+    while i < end {
+        let Some(rel) = haystack[i..end].iter().position(|&b| b == first) else {
+            return false;
+        };
+        let pos = i + rel;
+        if haystack[pos + 1..pos + needle.len()] == *rest {
+            return true;
+        }
+        i = pos + 1;
+    }
+    false
+}
+
 /// 请求体可能带内联字节时才解析（避免对每个请求做一次完整的 JSON 往返）。
+/// 精确匹配协议字段标记，避免代码/文本讨论 `"base64"` 词样时误触发全量 DOM 解析。
 fn might_carry_bytes(body: &[u8]) -> bool {
-    let text = String::from_utf8_lossy(body);
-    text.contains("base64") || text.contains("inlineData") || text.contains("inline_data")
+    contains_bytes(body, b";base64,")
+        || (contains_bytes(body, b"\"type\"") && contains_bytes(body, b"\"base64\""))
+        || contains_bytes(body, b"\"inlineData\"")
+        || contains_bytes(body, b"\"inline_data\"")
 }
 
 /// 一段 base64 若是 URL 安全或无填充的，返回标准写法；已标准、混用两套字母表、或不是 base64 时返回 None。
@@ -148,5 +173,7 @@ mod tests {
         assert_eq!(standardize_body(standard_body.clone()), standard_body, "已标准的请求体逐字节不变");
         let plain = axum::body::Bytes::from(r#"{"model":"m","messages":[]}"#);
         assert_eq!(standardize_body(plain.clone()), plain);
+        let code_discussion = br#"{"model":"m","messages":[{"role":"user","content":"how to decode base64 in rust"}]}"#;
+        assert!(!might_carry_bytes(code_discussion), "代码讨论中出现 base64 字样不应触发整包 DOM 解析");
     }
 }

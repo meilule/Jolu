@@ -1,0 +1,481 @@
+@import "tailwindcss" source(none);
+
+/* 只扫描轻量独立窗口实际用到的模块，确保不会带入主面板样式或体积 */
+@source "../entries";
+@source "../views/IslandWindow.tsx";
+@source "../views/ContextMenuWindow.tsx";
+@source "../views/TraySummaryWindow.tsx";
+@source "../views/capsule";
+@source "../views/classic";
+@source "../components/island/*.tsx";
+@source "../components/island/*.ts";
+@source "../components/island/*.css";
+@source "../components/tray";
+@source "../components/brand";
+@source "../components/ui/ConfirmDialog.tsx";
+@source "../components/ui/primitives.tsx";
+@source "../components/providers/ZcodeBucketQuota.tsx";
+@source "../ui";
+@source "../lib";
+@source "../hooks";
+@source "../../island.html";
+@source "../../bot-orb.html";
+@source "../../menu.html";
+@source "../../tray-summary.html";
+
+@import "../theme/tokens.css";
+@import "../theme/motion.css";
+@import "../theme/states.css";
+
+@font-face {
+  font-family: "Inter";
+  src: url("/fonts/Inter-Variable.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("/fonts/JetBrainsMono-Variable.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 100 800;
+  font-display: swap;
+}
+
+@custom-variant dark (&:is(.dark *));
+
+:root {
+  --bg: #ffffff;
+  --surface: #ffffff;
+  --surface-2: #f4f4f5;
+  --surface-3: #f2f2f3;
+  --hover: #fafafa;
+  --text-primary: #111111;
+  --text-secondary: #8a8a8a;
+  --text-tertiary: #ababab;
+  --border: #e4e4e7;
+  --border-strong: #d6d6d6;
+  --track: #e9ebef;
+  --shadow-color: #0000000f;
+  --success: #06c167;
+  --success-soft: #e6f7ee;
+  --success-text: #06834a;
+  --warn: #d98500;
+  --warn-soft: #fdf3e3;
+  --danger: #dc2626;
+  --danger-soft: #fdecec;
+  --accent-blue: #2563eb;
+  --accent-blue-soft: #eaf0fe;
+  --purple-soft: #f1ecfe;
+  --purple-text: #6d40e0;
+  --neutral-soft: #f0f0f1;
+  --logo-claude: #d97757;
+  --logo-codex: #0d0d0d;
+  --logo-gemini: #1a73e8;
+  --logo-grok: #111111;
+  --logo-deepseek: #4d6bfe;
+  --logo-kimi: #0d0d0d;
+  --logo-minimax: #e73562;
+  --logo-qwen: #615ced;
+  --logo-openrouter: #94a3b8;
+  --logo-groq: #f55036;
+  --logo-stepfun: #005aff;
+  --logo-together: #6366f1;
+  --logo-fireworks: #5019c5;
+  --logo-siliconflow: #6e29f6;
+  --refresh-shimmer: rgba(15, 15, 20, 0.13);
+  --jolu-bg: #ffffff;
+  --jolu-side: #ffffff;
+  --jolu-stage: #f4f4f5;
+  --jolu-text: #111111;
+  --jolu-muted: #727277;
+  --jolu-border: #e4e4e7;
+  --jolu-accent: #06c167;
+  --jolu-on: #087a45;
+  --jolu-selected: #e7f7ee;
+  --jolu-track: #eaeaec;
+  --jolu-pressed: #cdeedd;
+  --jolu-danger: #c43c35;
+  --jolu-danger-soft: #fdedec;
+  --jolu-danger-pressed: #f9d8d5;
+  --jolu-danger-solid: #c43c35;
+  --jolu-status-success-bg: #06c1671a;
+  --jolu-status-error-bg: #c43c351a;
+  --jolu-table-divider: #1111110a;
+  --jolu-table-active: #06c1670b;
+  --jolu-cc-surface: #ffffff;
+  --jolu-cc-border: #e4e4e7;
+  --jolu-cc-shadow: #00000018;
+  --jolu-cc-control-shadow: #0000000d;
+  --jolu-cc-popup-shadow: #00000026;
+  --jolu-cc-track: #f4f4f5;
+  --jolu-cc-pressed: #eaeaec;
+  --jolu-cc-inset: #00000012;
+  --jolu-gateway-blue: #3986e8;
+  --jolu-gateway-purple: #8b69db;
+  --jolu-gateway-amber: #c99237;
+  --jolu-gateway-glow-green: #06c16744;
+  --jolu-gateway-glow-blue: #3986e844;
+  --jolu-gateway-glow-purple: #8b69db33;
+  --jolu-gateway-glow-amber: #c9923733;
+  --jolu-gateway-blue-soft: #edf4fe;
+  --jolu-gateway-purple-soft: #f4f0fc;
+  --jolu-gateway-amber-soft: #fcf5e9;
+  --motion-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --motion-switch: 180ms;
+}
+
+.dark {
+  --bg: #0d0d0d;
+  --surface: #181818;
+  --surface-2: #1f1f1f;
+  --surface-3: #242424;
+  --hover: #202020;
+  --text-primary: #f5f5f5;
+  --text-secondary: #8e8e8e;
+  --text-tertiary: #6b6b6b;
+  --border: #292929;
+  --border-strong: #3a3a3a;
+  --track: #303030;
+  --shadow-color: #00000059;
+  --success: #28d07e;
+  --success-soft: #12301f;
+  --success-text: #3adb8b;
+  --warn: #f0a93b;
+  --warn-soft: #3a2a0f;
+  --danger: #f26d6d;
+  --danger-soft: #3a1a1a;
+  --accent-blue: #4f86f7;
+  --accent-blue-soft: #16263f;
+  --purple-soft: #2a2140;
+  --purple-text: #b9a0ff;
+  --neutral-soft: #262626;
+  --logo-claude: #e08a6d;
+  --logo-codex: #f0f0f0;
+  --logo-gemini: #7ca9f5;
+  --logo-grok: #f0f0f0;
+  --logo-deepseek: #4d6bfe;
+  --logo-kimi: #f0f0f0;
+  --logo-minimax: #e73562;
+  --logo-qwen: #615ced;
+  --logo-openrouter: #94a3b8;
+  --logo-groq: #f55036;
+  --logo-stepfun: #005aff;
+  --logo-together: #6366f1;
+  --logo-fireworks: #5019c5;
+  --logo-siliconflow: #6e29f6;
+  --refresh-shimmer: rgba(255, 255, 255, 0.11);
+  --jolu-bg: #0d0d0d;
+  --jolu-side: #141414;
+  --jolu-stage: #181818;
+  --jolu-text: #f4f4f5;
+  --jolu-muted: #929298;
+  --jolu-border: #2a2a2d;
+  --jolu-accent: #28d07e;
+  --jolu-on: #65e4a1;
+  --jolu-selected: #183126;
+  --jolu-track: #323235;
+  --jolu-pressed: #244b36;
+  --jolu-danger: #ff8b83;
+  --jolu-danger-soft: #3a2023;
+  --jolu-danger-pressed: #51282d;
+  --jolu-danger-solid: #bd3c36;
+  --jolu-status-success-bg: #28d07e24;
+  --jolu-status-error-bg: #ff8b8324;
+  --jolu-table-divider: #ffffff0d;
+  --jolu-table-active: #28d07e12;
+  --jolu-cc-surface: #181818;
+  --jolu-cc-border: #2a2a2d;
+  --jolu-cc-shadow: #00000059;
+  --jolu-cc-control-shadow: #00000033;
+  --jolu-cc-popup-shadow: #00000080;
+  --jolu-cc-track: #242424;
+  --jolu-cc-pressed: #323235;
+  --jolu-cc-inset: #00000040;
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-surface-3: var(--surface-3);
+  --color-hover: var(--hover);
+  --color-text-primary: var(--text-primary);
+  --color-text-secondary: var(--text-secondary);
+  --color-text-tertiary: var(--text-tertiary);
+  --color-border-base: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-track: var(--track);
+  --color-success: var(--success);
+  --color-success-soft: var(--success-soft);
+  --color-success-text: var(--success-text);
+  --color-warn: var(--warn);
+  --color-warn-soft: var(--warn-soft);
+  --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
+  --color-accent-blue: var(--accent-blue);
+  --color-accent-blue-soft: var(--accent-blue-soft);
+  --color-purple-soft: var(--purple-soft);
+  --color-purple-text: var(--purple-text);
+  --color-neutral-soft: var(--neutral-soft);
+  --color-logo-claude: var(--logo-claude);
+  --color-logo-codex: var(--logo-codex);
+  --color-logo-gemini: var(--logo-gemini);
+  --color-logo-grok: var(--logo-grok);
+  --color-logo-deepseek: var(--logo-deepseek);
+  --color-logo-kimi: var(--logo-kimi);
+  --color-logo-minimax: var(--logo-minimax);
+  --color-logo-qwen: var(--logo-qwen);
+  --color-logo-openrouter: var(--logo-openrouter);
+  --color-logo-groq: var(--logo-groq);
+  --color-logo-stepfun: var(--logo-stepfun);
+  --color-logo-together: var(--logo-together);
+  --color-logo-fireworks: var(--logo-fireworks);
+  --color-logo-siliconflow: var(--logo-siliconflow);
+  --color-jolu-cc-surface: var(--jolu-cc-surface);
+  --color-jolu-cc-track: var(--jolu-cc-track);
+  --color-jolu-cc-pressed: var(--jolu-cc-pressed);
+  --color-jolu-bg: var(--jolu-bg);
+  --color-jolu-side: var(--jolu-side);
+  --color-jolu-stage: var(--jolu-stage);
+  --color-jolu-gateway-blue: var(--jolu-gateway-blue);
+  --color-jolu-gateway-purple: var(--jolu-gateway-purple);
+  --color-jolu-gateway-amber: var(--jolu-gateway-amber);
+  --color-jolu-gateway-blue-soft: var(--jolu-gateway-blue-soft);
+  --color-jolu-gateway-purple-soft: var(--jolu-gateway-purple-soft);
+  --color-jolu-gateway-amber-soft: var(--jolu-gateway-amber-soft);
+  --color-jolu-text: var(--jolu-text);
+  --color-jolu-muted: var(--jolu-muted);
+  --color-jolu-border: var(--jolu-border);
+  --color-jolu-accent: var(--jolu-accent);
+  --color-jolu-on: var(--jolu-on);
+  --color-jolu-selected: var(--jolu-selected);
+  --color-jolu-track: var(--jolu-track);
+  --color-jolu-pressed: var(--jolu-pressed);
+  --color-jolu-danger: var(--jolu-danger);
+  --color-jolu-danger-soft: var(--jolu-danger-soft);
+  --color-jolu-danger-pressed: var(--jolu-danger-pressed);
+  --color-jolu-danger-solid: var(--jolu-danger-solid);
+  --color-jolu-status-success-bg: var(--jolu-status-success-bg);
+  --color-jolu-status-error-bg: var(--jolu-status-error-bg);
+  --color-jolu-table-divider: var(--jolu-table-divider);
+  --color-jolu-table-active: var(--jolu-table-active);
+  --radius-card: 14px;
+  --radius-island: 18px;
+  --radius-sm2: 8px;
+  --text-note: 11px;
+  --text-meta: 12px;
+  --font-ui: "Inter", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+}
+
+@layer base {
+  * { border-color: var(--border); }
+  html, body, #root { height: 100%; }
+  body {
+    margin: 0;
+    font-family: var(--font-ui);
+    background: var(--bg);
+    color: var(--text-primary);
+    -webkit-font-smoothing: antialiased;
+  }
+  html.island-window,
+  html.island-window body,
+  html.island-window #root {
+    background: transparent;
+    overflow: hidden;
+  }
+  html.island-window img,
+  html.island-window svg,
+  html.island-window canvas {
+    -webkit-user-drag: none;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  .tnum { font-variant-numeric: tabular-nums; }
+  button { white-space: nowrap; }
+  button, summary, input, [role="menuitemradio"] {
+    transition: background-color var(--motion-feedback) ease,
+      border-color var(--motion-feedback) ease, color var(--motion-feedback) ease;
+  }
+  button:focus-visible, summary:focus-visible {
+    outline: 2px solid var(--jn-focus);
+    outline-offset: 2px;
+  }
+}
+
+@layer utilities {
+  .shadow-island { box-shadow: 0 4px 5px var(--jolu-cc-shadow); }
+  .shadow-window { box-shadow: 0 6px 24px 0 var(--shadow-color); }
+  .shadow-popover { box-shadow: 0 10px 24px var(--jolu-cc-popup-shadow); }
+  .shadow-dialog { box-shadow: 0 10px 24px var(--jolu-cc-popup-shadow); }
+}
+
+@keyframes dock-token-pulse {
+  0% { filter: brightness(1); }
+  42% { filter: brightness(1.65); }
+  100% { filter: brightness(1); }
+}
+.dock-token-pulse { animation: dock-token-pulse 300ms ease-out; }
+.dock-unlimited-rainbow {
+  --dock-rainbow-direction: to right;
+  background-image: linear-gradient(var(--dock-rainbow-direction), #ef4444, #f97316, #facc15, #22c55e, #06b6d4, #3b82f6, #a855f7);
+}
+.dock-unlimited-rainbow-vertical { --dock-rainbow-direction: to top; }
+@keyframes dock-contract-horizontal {
+  from { opacity: 0.55; transform: scaleX(1.32); }
+  to { opacity: 1; transform: scaleX(1); }
+}
+@keyframes dock-contract-vertical {
+  from { opacity: 0.55; transform: scaleY(1.32); }
+  to { opacity: 1; transform: scaleY(1); }
+}
+.dock-contract-horizontal { animation: dock-contract-horizontal 180ms cubic-bezier(.2,.8,.2,1); }
+.dock-contract-vertical { animation: dock-contract-vertical 180ms cubic-bezier(.2,.8,.2,1); }
+
+.island-signal-danger { --island-signal: var(--jolu-danger); }
+.island-signal-warn { --island-signal: var(--jolu-gateway-amber); }
+.island-signal-info { --island-signal: var(--jolu-accent); }
+.island-signal-static { box-shadow: inset 0 0 0 2px var(--island-signal); }
+.island-signal-motion { animation: island-signal-pulse 1.5s ease-out forwards; }
+@keyframes island-signal-pulse {
+  0% { box-shadow: inset 0 0 0 0 transparent; }
+  20% { box-shadow: inset 0 0 0 3px var(--island-signal); }
+  100% { box-shadow: inset 0 0 0 0 transparent; }
+}
+@keyframes island-refresh-shimmer {
+  from { transform: translateX(-130%) skewX(-18deg); opacity: 0; }
+  16% { opacity: 1; }
+  84% { opacity: 1; }
+  to { transform: translateX(250%) skewX(-18deg); opacity: 0; }
+}
+.island-refresh-veil {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  overflow: hidden;
+  border-radius: inherit;
+  pointer-events: none;
+}
+.island-refresh-shimmer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 45%;
+  background: linear-gradient(90deg, transparent 0%, var(--refresh-shimmer) 36%, var(--refresh-shimmer) 64%, transparent 100%);
+  animation: island-refresh-shimmer 1100ms linear infinite;
+  will-change: transform, opacity;
+}
+.island-dragging *,
+.island-dragging *::before,
+.island-dragging *::after {
+  animation-play-state: paused !important;
+  transition: none !important;
+}
+.island-morph {
+  --island-shell-width: 100%;
+  position: relative;
+  width: 400px;
+  overflow: hidden;
+  border-radius: 22px;
+  background: #121715;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 1px 2px rgba(0, 0, 0, 0.22), 0 2px 6px rgba(0, 0, 0, 0.18);
+}
+.island-morph::after {
+  content: "";
+  pointer-events: none;
+  position: absolute;
+  inset: 0;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-radius: inherit;
+}
+.island-morph .island-shell { box-shadow: none; border-color: transparent; background: transparent; }
+
+.theme-transition :where(.bg-jn-stage, .bg-jn-surface, .bg-jn-well, .bg-jn-primary-wash, .bg-bg, .bg-surface, .bg-surface-2, .bg-surface-3):not(button):not(.motion-dialog):not(.motion-popover):not(.jn-popover):not(.motion-indicator) {
+  transition: background-color 180ms ease, border-color 180ms ease;
+}
+
+.motion-button {
+  transition: transform 120ms var(--motion-ease), background-color 120ms ease, border-color 120ms ease, color 120ms ease, filter 120ms ease;
+}
+.motion-button:not(:disabled):hover { filter: brightness(0.96); }
+.dark .motion-button:not(:disabled):hover { filter: brightness(1.12); }
+.motion-button:not(:disabled):active { transform: translateY(1px); transition-duration: 80ms; }
+.motion-quota-bar { transition: width 420ms var(--motion-ease), background-color 420ms ease; }
+.motion-overlay { opacity: 1; transition: opacity 160ms ease; }
+.motion-dialog {
+  transform: translateY(0) scale(1);
+  transition: opacity var(--motion-dialog) var(--motion-ease-standard), transform var(--motion-dialog) var(--motion-ease-standard);
+}
+@keyframes motion-presence { from { visibility: visible; } to { visibility: visible; } }
+.motion-overlay[data-state="closed"] { opacity: 0; transition-duration: 140ms; animation: motion-presence 140ms linear; }
+.motion-overlay[data-state="closed"] .motion-dialog { transform: translateY(4px) scale(0.98); transition-duration: 140ms; }
+.motion-dialog[data-state="closed"] { opacity: 0; transform: scale(0.98); transition-duration: 140ms; animation: motion-presence 140ms linear; }
+.motion-popover {
+  opacity: 1;
+  transform: translateY(0);
+  transform-origin: var(--radix-dropdown-menu-content-transform-origin, top center);
+  transition: opacity 160ms ease, transform 160ms var(--motion-ease);
+}
+.motion-popover[data-side="top"] { --popover-offset: 4px; }
+.motion-popover[data-state="closed"] {
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(var(--popover-offset, -4px));
+  transition-duration: 120ms;
+  animation: motion-presence 120ms linear;
+}
+@starting-style {
+  .motion-overlay { opacity: 0; }
+  .motion-dialog { transform: translateY(8px) scale(0.98); }
+  .motion-popover { opacity: 0; transform: translateY(var(--popover-offset, -4px)); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0ms !important;
+    scroll-behavior: auto !important;
+  }
+  .motion-button:not(:disabled):active { transform: none; }
+  .dock-token-pulse { animation: none; }
+  .dock-contract-horizontal,
+  .dock-contract-vertical { animation: none; }
+  .island-signal-motion { animation: none; box-shadow: inset 0 0 0 2px var(--island-signal); }
+  .island-refresh-shimmer { animation: none !important; transform: none; width: 100%; background: var(--refresh-shimmer); }
+}
+
+html.island-window,
+html.island-window *:not(.menu-scroll) {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+html.island-window::-webkit-scrollbar,
+html.island-window *:not(.menu-scroll)::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+html.island-window .menu-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--jn-text-3) 50%, transparent) transparent;
+}
+@supports selector(::-webkit-scrollbar) {
+  html.island-window .menu-scroll { scrollbar-width: auto; scrollbar-color: auto; }
+  html.island-window .menu-scroll::-webkit-scrollbar { width: 6px; height: 6px; }
+  html.island-window .menu-scroll::-webkit-scrollbar-track { background: transparent; margin-block: 4px; }
+  html.island-window .menu-scroll::-webkit-scrollbar-thumb {
+    min-height: 24px;
+    border: 1px solid transparent;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--jn-text-3) 55%, transparent);
+    background-clip: padding-box;
+  }
+  html.island-window .menu-scroll::-webkit-scrollbar-thumb:hover {
+    background: color-mix(in srgb, var(--jn-text-2) 75%, transparent);
+    background-clip: padding-box;
+  }
+}

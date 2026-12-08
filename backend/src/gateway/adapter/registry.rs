@@ -80,6 +80,7 @@ pub(crate) async fn forward_subscription(
     requested_model: &str,
     body: &Bytes,
     session: &str,
+    request_effort: Option<&str>,
     started: std::time::Instant,
 ) -> Response {
     let platform = entry.platform.as_str();
@@ -132,7 +133,15 @@ pub(crate) async fn forward_subscription(
     };
     if matches!(platform, "grok" | "workbuddy" | "zcode" | "croli" | "mimo" | "minimax" | "codearts" | "antigravity") {
         let upstream = (!upstream_model.is_empty()).then(|| upstream_model.to_string());
-        crate::gateway::subscription::record_usage_on_end(deps.clone(), entry.clone(), requested_model.to_string(), upstream, started, response)
+        crate::gateway::subscription::record_usage_on_end(
+            deps.clone(),
+            entry.clone(),
+            requested_model.to_string(),
+            upstream,
+            request_effort.map(str::to_string),
+            started,
+            response,
+        )
     } else {
         response
     }

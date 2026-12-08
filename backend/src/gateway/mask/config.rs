@@ -214,6 +214,8 @@ pub(crate) struct MaskConfig {
     pub rules: Vec<CompiledRule>,
     pub actions: HashMap<String, Action>,
     pub allow: HashSet<String>,
+    pub(crate) explicit_gen: u64,
+    pub(crate) compiled_words: Option<Arc<super::custom::CompiledWords>>,
 }
 
 /// 前端/命令提交的完整脱敏配置载荷。
@@ -285,6 +287,81 @@ impl MaskConfig {
 
     pub(crate) fn allows(&self, value: &str) -> bool {
         !self.allow.is_empty() && self.allow.contains(&value.trim().to_lowercase())
+    }
+
+    /// 结合全局版本号与各字段内容计算确定性配置代次，兼顾热重载变更与测试内联配置隔离。
+    pub(crate) fn config_gen(&self) -> u64 {
+        fn fnv_bytes(h: &mut u64, bytes: &[u8]) {
+            for &b in bytes {
+                *h ^= u64::from(b);
+                *h = h.wrapping_mul(0x100000001b3);
+            }
+            *h ^= 0xff;
+            *h = h.wrapping_mul(0x100000001b3);
+        }
+        fn fnv_item(parts: &[&[u8]]) -> u64 {
+            let mut ih: u64 = 0xcbf29ce484222325;
+            for p in parts {
+                fnv_bytes(&mut ih, p);
+            }
+            ih
+        }
+        let mut h: u64 = 0xcbf29ce484222325;
+        fnv_bytes(&mut h, &self.explicit_gen.to_le_bytes());
+        fnv_bytes(
+            &mut h,
+            &[
+                self.secrets as u8,
+                self.shape as u8,
+                self.personal as u8,
+                self.words_any_case as u8,
+                self.words_whole as u8,
+            ],
+        );
+        for (k, v) in &self.kinds {
+            fnv_bytes(&mut h, k.as_bytes());
+            fnv_bytes(&mut h, &[*v as u8]);
+        }
+        fnv_bytes(&mut h, &(self.words.len() as u64).to_le_bytes());
+        for w in &self.words {
+            fnv_bytes(&mut h, w.as_bytes());
+        }
+        fnv_bytes(&mut h, &(self.rules.len() as u64).to_le_bytes());
+        for r in &self.rules {
+            fnv_bytes(&mut h, r.kind.as_bytes());
+            fnv_bytes(&mut h, r.prefix.as_deref().unwrap_or("").as_bytes());
+            fnv_bytes(&mut h, r.regex.as_str().as_bytes());
+        }
+        let (mut act_sum, mut act_xor) = (0u64, 0u64);
+        for (k, a) in &self.actions {
+            let ih = fnv_item(&[k.as_bytes(), a.as_str().as_bytes()]);
+            act_sum = act_sum.wrapping_add(ih);
+            act_xor ^= ih.rotate_left(13);
+        }
+        fnv_bytes(&mut h, &(self.actions.len() as u64).to_le_bytes());
+        fnv_bytes(&mut h, &(act_sum ^ act_xor).to_le_bytes());
+        let (mut allow_sum, mut allow_xor) = (0u64, 0u64);
+        for item in &self.allow {
+            let ih = fnv_item(&[item.as_bytes()]);
+            allow_sum = allow_sum.wrapping_add(ih);
+            allow_xor ^= ih.rotate_left(17);
+        }
+        fnv_bytes(&mut h, &(self.allow.len() as u64).to_le_bytes());
+        fnv_bytes(&mut h, &(allow_sum ^ allow_xor).to_le_bytes());
+        h
+    }
+
+    pub(crate) fn recompile_words(&mut self) {
+        self.compiled_words = if self.words.is_empty() {
+            None
+        } else {
+            Some(Arc::new(super::custom::compile_words(&self.words, self.words_any_case)))
+        };
+    }
+
+    #[cfg(test)]
+    pub(crate) fn compile_words_for_test(&mut self) {
+        self.recompile_words();
     }
 
     /// 供旧单测使用：把现有 `Policy` 叠进配置。
@@ -384,7 +461,7 @@ impl MaskConfig {
             }
         }
 
-        let cfg = MaskConfig {
+        let mut cfg = MaskConfig {
             secrets: input.secrets,
             shape: input.shape && input.secrets,
             personal: input.personal,
@@ -395,7 +472,10 @@ impl MaskConfig {
             rules: compiled_rules,
             actions: actions_map,
             allow: allow_set,
+            explicit_gen: 0,
+            compiled_words: None,
         };
+        cfg.recompile_words();
         let normalized = PrivacyConfigInput {
             secrets: cfg.secrets,
             shape: cfg.shape,

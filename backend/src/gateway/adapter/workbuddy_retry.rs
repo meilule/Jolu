@@ -210,7 +210,7 @@ pub(super) fn assemble_chat_stream(text: &str) -> Result<Value, String> {
     let mut model = String::new();
     let mut content = String::new();
     let mut reasoning = String::new();
-    let mut calls: Vec<Value> = Vec::new();
+    let mut calls: Vec<(String, String, String)> = Vec::new();
     let mut finish = Value::Null;
     let mut usage = Value::Null;
     for line in text.lines() {
@@ -237,21 +237,24 @@ pub(super) fn assemble_chat_stream(text: &str) -> Result<Value, String> {
         for call in delta["tool_calls"].as_array().into_iter().flatten() {
             let index = call["index"].as_u64().unwrap_or(0) as usize;
             while calls.len() <= index {
-                calls.push(json!({"id": "", "type": "function", "function": {"name": "", "arguments": ""}}));
+                calls.push((String::new(), String::new(), String::new()));
             }
             let slot = &mut calls[index];
             if let Some(v) = call["id"].as_str().filter(|v| !v.is_empty()) {
-                slot["id"] = json!(v);
+                slot.0 = v.to_string();
             }
             if let Some(v) = call.pointer("/function/name").and_then(Value::as_str).filter(|v| !v.is_empty()) {
-                slot["function"]["name"] = json!(v);
+                slot.1 = v.to_string();
             }
             if let Some(v) = call.pointer("/function/arguments").and_then(Value::as_str) {
-                let joined = format!("{}{v}", slot["function"]["arguments"].as_str().unwrap_or_default());
-                slot["function"]["arguments"] = json!(joined);
+                slot.2.push_str(v);
             }
         }
     }
+    let calls: Vec<Value> = calls
+        .into_iter()
+        .map(|(id, name, args)| json!({"id": id, "type": "function", "function": {"name": name, "arguments": args}}))
+        .collect();
     let mut message = json!({"role": "assistant", "content": if content.is_empty() && !calls.is_empty() { Value::Null } else { json!(content) }});
     if !reasoning.is_empty() {
         message["reasoning_content"] = json!(reasoning);

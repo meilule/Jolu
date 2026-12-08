@@ -55,11 +55,13 @@ pub(crate) fn record_usage_with_timing(
 ///
 /// 为什么不在各适配器里分别解析：几家回的格式各不相同（Chat 流、Responses、转回 Anthropic 后的流），
 /// 计量器已经认这几种，套在响应外层一处就够。
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn record_usage_on_end(
     deps: std::sync::Arc<crate::proxy::ProxyDeps>,
     entry: super::route::PoolEntry,
     requested_model: String,
     upstream_model: Option<String>,
+    effort: Option<String>,
     started: std::time::Instant,
     response: axum::response::Response,
 ) -> axum::response::Response {
@@ -70,6 +72,7 @@ pub(crate) fn record_usage_on_end(
         None,
         requested_model,
         upstream_model,
+        effort,
         started,
         response,
     )
@@ -77,12 +80,14 @@ pub(crate) fn record_usage_on_end(
 
 /// API 直连转发的流式/非流式用量记录：当无本地采集器或本地日志未先落地时写 `gateway-api` 行，
 /// 若本机日志稍后落地且带有相同 `caller_key`（`msg_...`/`resp_...`），由数据库重启安全地自动合并并替换。
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn record_api_usage_on_end(
     deps: std::sync::Arc<crate::proxy::ProxyDeps>,
     entry: super::route::PoolEntry,
     protocol: super::wire::CallerProtocol,
     requested_model: String,
     upstream_model: Option<String>,
+    effort: Option<String>,
     started: std::time::Instant,
     response: axum::response::Response,
 ) -> axum::response::Response {
@@ -93,9 +98,56 @@ pub(crate) fn record_api_usage_on_end(
         Some(protocol),
         requested_model,
         upstream_model,
+        effort,
         started,
         response,
     )
+}
+
+/// API 转发流式/非流式共享计量状态（供融合出口流使用）。
+pub(crate) struct ApiUsagePending {
+    pub deps: std::sync::Arc<crate::proxy::ProxyDeps>,
+    pub entry: super::route::PoolEntry,
+    pub protocol: Option<super::wire::CallerProtocol>,
+    pub requested_model: String,
+    pub upstream_model: Option<String>,
+    pub effort: Option<String>,
+    pub started: std::time::Instant,
+}
+
+pub(crate) fn settle_api_usage_from_meter(
+    pending: ApiUsagePending,
+    meter: &mut super::budget::UsageMeter,
+    first_token_ms: Option<i64>,
+    head: &[u8],
+) {
+    meter.finish();
+    if !meter.has_usage() {
+        return;
+    }
+    let (input, output) = meter.parts();
+    let caller_key = extract_caller_key(pending.protocol, &pending.entry.platform, head);
+    let usage = MeteredUsage {
+        input_semantics: meter.input_semantics_str(),
+        input,
+        output,
+        cache_read: meter.cache_read(),
+        cache_write: meter.cache_write(),
+        cache_write_1h: meter.cache_write_1h(),
+        elapsed_ms: pending.started.elapsed().as_millis() as i64,
+        first_token_ms,
+        caller_key,
+        served_model: crate::proxy::extract_served_model(head),
+        effort: pending.effort,
+    };
+    record_metered_usage(
+        &pending.deps,
+        &pending.entry,
+        GATEWAY_API_SOURCE,
+        &pending.requested_model,
+        pending.upstream_model.as_deref(),
+        &usage,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -106,6 +158,7 @@ fn record_usage_with_source(
     protocol: Option<super::wire::CallerProtocol>,
     requested_model: String,
     upstream_model: Option<String>,
+    effort: Option<String>,
     started: std::time::Instant,
     response: axum::response::Response,
 ) -> axum::response::Response {
@@ -118,7 +171,7 @@ fn record_usage_with_source(
         meter: Default::default(),
         first_token_ms: None,
         head: Vec::new(),
-        pending: Some(Pending { deps, entry, source, protocol, requested_model, upstream_model, started }),
+        pending: Some(Pending { deps, entry, source, protocol, requested_model, upstream_model, effort, started }),
     };
     axum::response::Response::from_parts(parts, axum::body::Body::from_stream(stream))
 }
@@ -130,6 +183,7 @@ struct Pending {
     protocol: Option<super::wire::CallerProtocol>,
     requested_model: String,
     upstream_model: Option<String>,
+    effort: Option<String>,
     started: std::time::Instant,
 }
 
@@ -146,6 +200,7 @@ pub(crate) struct MeteredUsage {
     /// 调用方看到的消息 / 响应 ID（Claude Code 的 `msg_…`、Codex 的 `resp_…`），本机日志按它去重
     pub caller_key: Option<String>,
     pub served_model: Option<String>,
+    pub effort: Option<String>,
 }
 
 fn caller_proxy_platform(entry_platform: &str) -> crate::proxy_config::ProxyPlatform {
@@ -200,6 +255,7 @@ impl UsageRecorder {
             first_token_ms: self.first_token_ms,
             caller_key,
             served_model: crate::proxy::extract_served_model(&self.head),
+            effort: pending.effort,
         };
         record_metered_usage(
             &pending.deps,
@@ -230,90 +286,107 @@ fn record_metered_usage(
         .filter(|m| !m.is_empty())
         .map(str::to_string)
         .or_else(|| super::route::split_model_id(requested_model).map(|(_, model)| model.to_string()));
-    let served = usage.served_model.as_deref();
-    let Ok(mut conn) = deps.db.lock() else {
-        eprintln!("[网关] 订阅调用已完成，但数据库不可用，本次用量未保存");
-        return;
-    };
-    if let Some(key) = usage.caller_key.as_deref() {
-        let applied = crate::db::apply_proxy_timing_with_models(
-            &conn,
-            key,
-            usage.first_token_ms,
-            usage.elapsed_ms,
-            200,
-            Some(&entry.connection_id),
-            upstream.as_deref(),
-            served,
-        )
-        .unwrap_or(0);
-        if applied > 0 {
+    let served = usage.served_model.clone();
+    let db = deps.db.clone();
+    let entry_id = entry.connection_id.clone();
+    let entry_platform = entry.platform.clone();
+    let requested_model = requested_model.to_string();
+    let caller_key = usage.caller_key.clone();
+    let input_semantics = usage.input_semantics;
+    let first_token_ms = usage.first_token_ms;
+    let elapsed_ms = usage.elapsed_ms;
+    let input = usage.input;
+    let output = usage.output;
+    let cache_read = usage.cache_read;
+    let cache_write = usage.cache_write;
+    let cache_write_1h = usage.cache_write_1h;
+    let effort = usage.effort.clone();
+
+    // 异步排队写入请求线程之外的后台批处理线程，绝不在响应流结束阶段同步阻塞 Tokio 工作线程。
+    crate::gateway::route_log::submit(move || {
+        let Ok(mut conn) = db.lock() else {
+            eprintln!("[网关] 订阅调用已完成，但数据库不可用，本次用量未保存");
+            return;
+        };
+        if let Some(key) = caller_key.as_deref() {
+            let applied = crate::db::apply_proxy_timing_with_models(
+                &conn,
+                key,
+                first_token_ms,
+                elapsed_ms,
+                200,
+                Some(&entry_id),
+                upstream.as_deref(),
+                served.as_deref(),
+            )
+            .unwrap_or(0);
+            if applied > 0 {
+                return;
+            }
+        }
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        let now = chrono::Utc::now();
+        let id = caller_key
+            .clone()
+            .unwrap_or_else(|| format!("{}-{}", now.timestamp_micros(), SEQUENCE.fetch_add(1, Ordering::Relaxed)));
+        let dedup_key = format!("{}:{}:{id}", entry_id.len(), entry_id);
+        let semantics = input_semantics;
+        let total = match (semantics, input, output) {
+            ("includes_cache", Some(input), Some(output)) => Some(input + output),
+            ("excludes_cache", Some(input), Some(output)) => {
+                Some(input + output + cache_read.unwrap_or(0) + cache_write.unwrap_or(0))
+            }
+            _ => None,
+        };
+        let record = crate::db::RequestRecord {
+            platform: entry_platform,
+            source: source.into(),
+            dedup_key: dedup_key.clone(),
+            session_id: None,
+            ts: now.timestamp_millis() - elapsed_ms.max(0),
+            model: Some(requested_model).filter(|m| !m.trim().is_empty()),
+            input_tokens: input,
+            output_tokens: output,
+            cache_read_tokens: cache_read,
+            cache_write_tokens: cache_write,
+            total_tokens: total,
+            effort,
+        };
+        let saved = crate::db::insert_gateway_usage(
+            &mut conn,
+            &record,
+            &crate::db::GatewayUsageExtra {
+                connection_id: &entry_id,
+                duration_ms: elapsed_ms,
+                first_token_ms,
+                input_semantics: semantics,
+                upstream_model: upstream.as_deref(),
+                served_model: served.as_deref(),
+                caller_key: caller_key.as_deref(),
+                cache_write_1h,
+            },
+        );
+        if saved.is_err() {
+            eprintln!("[网关] 调用已完成，但本次用量记录保存失败");
             return;
         }
-    }
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-    let now = chrono::Utc::now();
-    let id = usage
-        .caller_key
-        .clone()
-        .unwrap_or_else(|| format!("{}-{}", now.timestamp_micros(), SEQUENCE.fetch_add(1, Ordering::Relaxed)));
-    let dedup_key = format!("{}:{}:{id}", entry.connection_id.len(), entry.connection_id);
-    let semantics = usage.input_semantics;
-    let total = match (semantics, usage.input, usage.output) {
-        ("includes_cache", Some(input), Some(output)) => Some(input + output),
-        ("excludes_cache", Some(input), Some(output)) => {
-            Some(input + output + usage.cache_read.unwrap_or(0) + usage.cache_write.unwrap_or(0))
+        drop(conn);
+        if let Some(key) = caller_key.as_deref() {
+            crate::proxy::queue_pending_timing_with_models(
+                key,
+                first_token_ms.unwrap_or(-1),
+                elapsed_ms,
+                200,
+                Some(&entry_id),
+                upstream.as_deref(),
+                served.as_deref(),
+            );
+            if let Ok(mut queue) = SUPERSEDED.lock() {
+                queue.push((source, key.to_string(), dedup_key, chrono::Utc::now().timestamp_millis()));
+            }
         }
-        _ => None,
-    };
-    let record = crate::db::RequestRecord {
-        platform: entry.platform.clone(),
-        source: source.into(),
-        dedup_key: dedup_key.clone(),
-        session_id: None,
-        ts: now.timestamp_millis() - usage.elapsed_ms.max(0),
-        model: Some(requested_model.to_string()).filter(|m| !m.trim().is_empty()),
-        input_tokens: usage.input,
-        output_tokens: usage.output,
-        cache_read_tokens: usage.cache_read,
-        cache_write_tokens: usage.cache_write,
-        total_tokens: total,
-        effort: None,
-    };
-    let saved = crate::db::insert_gateway_usage(
-        &mut conn,
-        &record,
-        &crate::db::GatewayUsageExtra {
-            connection_id: &entry.connection_id,
-            duration_ms: usage.elapsed_ms,
-            first_token_ms: usage.first_token_ms,
-            input_semantics: semantics,
-            upstream_model: upstream.as_deref(),
-            served_model: served,
-            caller_key: usage.caller_key.as_deref(),
-            cache_write_1h: usage.cache_write_1h,
-        },
-    );
-    if saved.is_err() {
-        eprintln!("[网关] 调用已完成，但本次用量记录保存失败");
-        return;
-    }
-    drop(conn);
-    if let Some(key) = usage.caller_key.as_deref() {
-        crate::proxy::queue_pending_timing_with_models(
-            key,
-            usage.first_token_ms.unwrap_or(-1),
-            usage.elapsed_ms,
-            200,
-            Some(&entry.connection_id),
-            upstream.as_deref(),
-            served,
-        );
-        if let Ok(mut queue) = SUPERSEDED.lock() {
-            queue.push((source, key.to_string(), dedup_key, chrono::Utc::now().timestamp_millis()));
-        }
-    }
+    });
 }
 
 pub(crate) const GATEWAY_SUBSCRIPTION_SOURCE: &str = "gateway-subscription";
@@ -649,11 +722,12 @@ data: [DONE]
 
 ";
         let response = axum::response::Response::new(axum::body::Body::from(chat_stream));
-        let wrapped = super::record_usage_on_end(deps.clone(), workbuddy_entry(), "wb/deepseek-v4.1-flash".into(), None, std::time::Instant::now(), response);
+        let wrapped = super::record_usage_on_end(deps.clone(), workbuddy_entry(), "wb/deepseek-v4.1-flash".into(), None, None, std::time::Instant::now(), response);
         let text = axum::body::to_bytes(wrapped.into_body(), 1 << 20).await.unwrap();
         assert!(text.ends_with(b"[DONE]
 
 "), "正文原样透传");
+        crate::gateway::route_log::flush();
         let rows: Vec<(String, Option<i64>, Option<i64>, Option<i64>, Option<String>, Option<String>, String)> = {
             let conn = deps.db.lock().unwrap();
             let mut stmt = conn.prepare("SELECT platform, input_tokens, output_tokens, total_tokens, model, upstream_model, input_semantics FROM requests").unwrap();
@@ -668,8 +742,9 @@ data: [DONE]
         let silent = axum::response::Response::new(axum::body::Body::from("data: {\"choices\":[]}
 
 "));
-        let wrapped = super::record_usage_on_end(deps.clone(), workbuddy_entry(), "wb/x".into(), None, std::time::Instant::now(), silent);
+        let wrapped = super::record_usage_on_end(deps.clone(), workbuddy_entry(), "wb/x".into(), None, None, std::time::Instant::now(), silent);
         let _ = axum::body::to_bytes(wrapped.into_body(), 1 << 20).await.unwrap();
+        crate::gateway::route_log::flush();
         let count: i64 = deps.db.lock().unwrap().query_row("SELECT COUNT(*) FROM requests", [], |r| r.get(0)).unwrap();
         assert_eq!(count, 1);
     }
@@ -680,8 +755,9 @@ data: [DONE]
         let deps = crate::proxy::test_support::bare_deps();
         let anthropic_stream = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_dup_1\",\"model\":\"claude-opus-5.5\",\"usage\":{\"input_tokens\":100,\"cache_read_input_tokens\":900,\"output_tokens\":1}}}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":40}}\n\n";
         let response = axum::response::Response::new(axum::body::Body::from(anthropic_stream));
-        let wrapped = super::record_usage_on_end(deps.clone(), workbuddy_entry(), "wb/claude-opus-5.5".into(), None, std::time::Instant::now(), response);
+        let wrapped = super::record_usage_on_end(deps.clone(), workbuddy_entry(), "wb/claude-opus-5.5".into(), None, None, std::time::Instant::now(), response);
         let _ = axum::body::to_bytes(wrapped.into_body(), 1 << 20).await.unwrap();
+        crate::gateway::route_log::flush();
         {
             let conn = deps.db.lock().unwrap();
             let (semantics, input, cache, total): (String, i64, i64, i64) = conn
@@ -712,8 +788,9 @@ data: [DONE]
              VALUES('claude', 'local-session', 'msg_dup_2', 2, 5, 1, 6, 1, 1, 1)",
             [],
         ).unwrap();
-        let wrapped = super::record_usage_on_end(deps.clone(), workbuddy_entry(), "wb/m".into(), None, std::time::Instant::now(), axum::response::Response::new(axum::body::Body::from(second)));
+        let wrapped = super::record_usage_on_end(deps.clone(), workbuddy_entry(), "wb/m".into(), None, None, std::time::Instant::now(), axum::response::Response::new(axum::body::Body::from(second)));
         let _ = axum::body::to_bytes(wrapped.into_body(), 1 << 20).await.unwrap();
+        crate::gateway::route_log::flush();
         let conn = deps.db.lock().unwrap();
         let gateway: i64 = conn.query_row("SELECT COUNT(*) FROM requests WHERE source='gateway-subscription'", [], |r| r.get(0)).unwrap();
         let attributed: Option<String> = conn.query_row("SELECT connection_id FROM requests WHERE dedup_key='msg_dup_2'", [], |r| r.get(0)).unwrap();
@@ -725,8 +802,9 @@ data: [DONE]
         let deps = crate::proxy::test_support::bare_deps();
         let stream = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_cw_1\",\"model\":\"claude-sonnet-4-5\",\"usage\":{\"input_tokens\":100,\"cache_creation_input_tokens\":500,\"output_tokens\":40}}}\n\n";
         let response = axum::response::Response::new(axum::body::Body::from(stream));
-        let wrapped = super::record_usage_on_end(deps.clone(), workbuddy_entry(), "wb/claude-sonnet-4-5".into(), None, std::time::Instant::now(), response);
+        let wrapped = super::record_usage_on_end(deps.clone(), workbuddy_entry(), "wb/claude-sonnet-4-5".into(), None, None, std::time::Instant::now(), response);
         let _ = axum::body::to_bytes(wrapped.into_body(), 1 << 20).await.unwrap();
+        crate::gateway::route_log::flush();
         let conn = deps.db.lock().unwrap();
         let (sem, input, output, cw, total): (String, i64, i64, i64, i64) = conn
             .query_row("SELECT input_semantics, input_tokens, output_tokens, cache_write_tokens, total_tokens FROM requests WHERE source='gateway-subscription'", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
@@ -779,10 +857,12 @@ data: [DONE]
             super::super::wire::CallerProtocol::Anthropic,
             "relay/claude-sonnet-4-5".into(),
             Some("claude-sonnet-4-5".into()),
+            Some("high".into()),
             std::time::Instant::now(),
             axum::response::Response::new(axum::body::Body::from(stream1)),
         );
         let _ = axum::body::to_bytes(resp1.into_body(), 1 << 20).await.unwrap();
+        crate::gateway::route_log::flush();
 
         {
             let mut conn = deps.db.lock().unwrap();
@@ -825,15 +905,16 @@ data: [DONE]
                 .query_row("SELECT COUNT(*) FROM requests WHERE source = 'gateway-api'", [], |r| r.get(0))
                 .unwrap();
             assert_eq!(gw_left, 0, "本机行入库后应跨重启自动清掉 gateway-api 临时行");
-            let (local_cid, local_upstream): (Option<String>, Option<String>) = conn
+            let (local_cid, local_upstream, local_effort): (Option<String>, Option<String>, Option<String>) = conn
                 .query_row(
-                    "SELECT connection_id, upstream_model FROM requests WHERE source = 'local-session' AND dedup_key = 'msg_api_1'",
+                    "SELECT connection_id, upstream_model, effort FROM requests WHERE source = 'local-session' AND dedup_key = 'msg_api_1'",
                     [],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .unwrap();
             assert_eq!(local_cid.as_deref(), Some("c-api-1"));
             assert_eq!(local_upstream.as_deref(), Some("claude-sonnet-4-5"));
+            assert_eq!(local_effort.as_deref(), Some("high"), "本机缺失 effort 时应继承网关捕获值");
         }
 
         // 3) Codex Responses 协议无本机日志（例如外部客户端直连网关）：保留 gateway-api 行并带 resp_ caller_key
@@ -849,10 +930,12 @@ data: [DONE]
             super::super::wire::CallerProtocol::Responses,
             "relay/gpt-5".into(),
             Some("gpt-5".into()),
+            None,
             std::time::Instant::now(),
             axum::response::Response::new(axum::body::Body::from(stream2)),
         );
         let _ = axum::body::to_bytes(resp2.into_body(), 1 << 20).await.unwrap();
+        crate::gateway::route_log::flush();
         let conn = deps.db.lock().unwrap();
         let (ck2, sem2, cr2, total2): (Option<String>, String, i64, i64) = conn
             .query_row(

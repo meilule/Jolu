@@ -17,7 +17,9 @@ pub use crate::sessions::types::UNATTRIBUTED;
 pub mod activity;
 pub mod calls;
 pub mod csv;
+pub(crate) mod hybrid;
 pub mod overview;
+mod overview_acc;
 pub mod query;
 pub mod trend;
 #[cfg(test)]
@@ -149,6 +151,7 @@ pub struct Req {
 /// 已知值求和：任一请求缺该项则整体未知；没有请求时为 `empty`。
 /// 这是刻意的保守口径——不把「部分来源的已知值」当成全量展示。
 /// 供界面参考的「已知值小计」由 [`known_subtotal`] 单独提供。
+#[cfg(test)]
 pub fn sum_known<'a>(reqs: impl IntoIterator<Item = &'a Req>, pick: impl Fn(&Req) -> Option<i64>, empty: Option<i64>) -> Option<i64> {
     let mut any = false;
     let mut total = 0i64;
@@ -161,6 +164,7 @@ pub fn sum_known<'a>(reqs: impl IntoIterator<Item = &'a Req>, pick: impl Fn(&Req
 
 /// 已知值小计 + 未知条数：当 [`sum_known`] 返回 `None` 时，界面用它展示
 /// 「已知部分有多少、多少条来源未提供」，而不是只给一个破折号。
+#[cfg(test)]
 pub fn known_subtotal<'a>(
     reqs: impl IntoIterator<Item = &'a Req>,
     pick: impl Fn(&Req) -> Option<i64>,
@@ -176,6 +180,7 @@ pub fn known_subtotal<'a>(
     (known, unknown)
 }
 
+#[cfg(test)]
 pub fn hit_rate<'a>(reqs: impl IntoIterator<Item = &'a Req> + Clone) -> Option<f64> {
     let read = sum_known(reqs.clone(), |r| r.cache_read, None)?;
     let denominator = sum_known(reqs, |r| r.hit_denominator, None)?;
@@ -201,6 +206,7 @@ pub struct TokenSplit {
     pub cache_write_unknown: i64,
 }
 
+#[cfg(test)]
 pub fn split<'a>(reqs: impl IntoIterator<Item = &'a Req> + Clone, empty: Option<i64>) -> TokenSplit {
     let coverage = |pick: &dyn Fn(&Req) -> Option<i64>| {
         let (known, unknown) = known_subtotal(reqs.clone(), pick);
@@ -257,6 +263,7 @@ pub struct CostSummary {
     pub unpriced_partial: i64,
 }
 
+#[cfg(test)]
 pub fn cost<'a>(reqs: impl IntoIterator<Item = &'a Req>) -> CostSummary {
     let mut out = CostSummary {
         amount: 0.0,

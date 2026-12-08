@@ -35,6 +35,8 @@ pub(crate) const ISLAND_REFRESH: &str = "island-refresh";
 pub(crate) const MAIN_INTENT: &str = "main-intent";
 pub(crate) const APP_NOTICE: &str = "app-notice";
 pub(crate) const UPDATE_DOWNLOAD_PROGRESS: &str = "update-download-progress";
+/// 应用自更新后台状态变更（检查、可用、下载、就绪、错误）
+pub(crate) const UPDATE_STATE_CHANGED: &str = "update-state-changed";
 pub(crate) const MENU_REOPEN: &str = "menu-reopen";
 pub(crate) const MENU_STATE_CHANGED: &str = "menu-state-changed";
 pub(crate) const TRAY_SUMMARY_OPEN: &str = "tray-summary-open";
@@ -53,12 +55,12 @@ pub(crate) const BOT_ORB_STATE: &str = "bot-orb-state";
 
 /// 全部事件名（测试用来与前端表核对）。
 #[cfg(test)]
-pub(crate) const ALL: [&str; 33] = [
+pub(crate) const ALL: [&str; 34] = [
     SETTINGS_CHANGED, CONNECTIONS_CHANGED, REFRESH_REQUESTED, COLLECTION_STATUS, LIVE_USAGE,
     GATEWAY_ROUTE_START, GATEWAY_ROUTE, GATEWAY_WIRING_CHANGED, GATEWAY_CATALOG_CHANGED,
     AUTOMATION_CHANGED, WARMUP_FINISHED, DAILY_CHECKIN_CHANGED, LIBRARY_CHANGED, PRIVACY_FIRST_MASK,
     HANDOFF_CHAT, DOCK_CHANGED, DOCK_HINT, ISLAND_POINTER, ISLAND_BLUR, ISLAND_REFRESH, MAIN_INTENT,
-    APP_NOTICE, UPDATE_DOWNLOAD_PROGRESS, MENU_REOPEN, MENU_STATE_CHANGED, TRAY_SUMMARY_OPEN,
+    APP_NOTICE, UPDATE_DOWNLOAD_PROGRESS, UPDATE_STATE_CHANGED, MENU_REOPEN, MENU_STATE_CHANGED, TRAY_SUMMARY_OPEN,
     TRAY_SUMMARY_CLOSE, STARTUP_ERROR, MAIN_CONTEXT, PRICING_CHANGED, ACTIVE_ACCOUNT_CHANGED,
     AGENT_HOOK_CHANGED, BOT_ORB_STATE,
 ];

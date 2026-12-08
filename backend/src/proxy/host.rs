@@ -386,9 +386,11 @@ fn build_proxy_deps(
         }
     });
 
+    let db = app.state::<crate::Db>().0.clone();
+    let runtime_state = Arc::new(crate::gateway::runtime_state::GatewayRuntimeState::from_db(&db));
     let deps = Arc::new(ProxyDeps {
         client,
-        db: app.state::<crate::Db>().0.clone(),
+        db,
         upstreams,
         pending: PENDING.clone(),
         consecutive_failures: Arc::new(AtomicU32::new(0)),
@@ -462,9 +464,11 @@ fn build_proxy_deps(
         gateway_auth_relaxed: mode == crate::gateway::Mode::Relay && !lan_shared,
         gateway_lan_shared: lan_shared,
         request_uids: Default::default(),
+        runtime_state,
     });
     if mode == crate::gateway::Mode::Relay {
         deps.request_uids.prefetch(&deps.db);
+        deps.runtime_state.warm(&deps.db);
     }
     Ok(deps)
 }

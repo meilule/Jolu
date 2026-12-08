@@ -186,49 +186,13 @@ pub(crate) fn resolve_in_catalog(requested: &str, catalog: &[String]) -> Option<
     Some(first.clone())
 }
 
-/// 按所选连接的缓存目录对齐 `requested`；目录为空或无唯一同型号匹配时原样返回。
-pub(crate) fn align_for_entry(
-    db: &Mutex<rusqlite::Connection>,
+/// 按所选连接的缓存目录对齐 `requested`；基于无锁快照，不触碰数据库锁。
+pub(crate) fn align_for_entry_cached(
+    snap: &crate::gateway::runtime_state::GatewaySnapshot,
     entry: &PoolEntry,
     requested: &str,
 ) -> String {
-    let req = requested.trim();
-    if req.is_empty() {
-        return String::new();
-    }
-    let Ok(conn) = db.lock() else {
-        return req.to_string();
-    };
-    let row: Option<(Option<String>, Option<String>, Option<String>)> = conn
-        .query_row(
-            "SELECT model, models_json, pool_slug FROM connections WHERE id = ?1",
-            [&entry.connection_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .ok();
-    let (default_model, models_json, pool_slug) = row.unwrap_or((entry.model.clone(), None, None));
-    let mut models = crate::gateway::catalog::connection_models(
-        &conn,
-        &entry.connection_id,
-        &entry.platform,
-        &entry.kind,
-        default_model,
-        models_json.as_deref(),
-    );
-    let effective_pool = pool_slug
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(entry.slug.as_str());
-    if let Some(cfg) = crate::gateway::pools::load_configs(&conn).remove(effective_pool) {
-        models.retain(|m| !cfg.disabled_models.contains(m));
-        for manual in cfg.manual_models {
-            if !cfg.disabled_models.contains(&manual) && !models.contains(&manual) {
-                models.push(manual);
-            }
-        }
-    }
-    resolve_in_catalog(req, &models).unwrap_or_else(|| req.to_string())
+    snap.align_for_entry(entry, requested)
 }
 
 /// 剥离属于当前连接的来源前缀（`entry.slug/`、`pool_slug/` 或 `entry.platform/`），保留 `org/model` 原生命名空间斜杠。

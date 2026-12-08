@@ -91,7 +91,8 @@ pub(crate) async fn handle(
     // Gemini 资源名可能带 `models/` 前缀，菜单 id 是 `<slug>/<model>`，两种都接受
     let raw_id = model_id.strip_prefix("models/").unwrap_or(model_id);
     let (clean_id, _) = crate::gateway::model_name::strip_markers_and_effort(raw_id);
-    let (entry, upstream_model) = match resolve_gemini_target(&deps, &clean_id, meta.agent.as_deref()) {
+    let snap = deps.runtime_state.snapshot(&deps.db);
+    let (entry, upstream_model) = match resolve_gemini_target(&deps, &snap, &clean_id, meta.agent.as_deref()) {
         Ok(pair) => pair,
         Err((status, message, retry_after)) => {
             crate::gateway::wire::record_route(&deps, request_id, &meta, None, None, Some(status.as_u16()), "rejected", started);
@@ -108,11 +109,11 @@ pub(crate) async fn handle(
         crate::gateway::wire::record_route(&deps, request_id, &meta, None, None, Some(503), "rejected", started);
         return error_response(StatusCode::SERVICE_UNAVAILABLE, "来源已关闭或配置已变化，请刷新后重试");
     }
-    let upstream_model = crate::gateway::model_name::align_for_entry(&deps.db, &entry, &upstream_model);
+    let upstream_model = crate::gateway::model_name::align_for_entry_cached(&snap, &entry, &upstream_model);
     let outcome = |response: &Response| if response.status().is_success() { "ok" } else { "failed" };
     if entry.kind == "api" {
         let mut meta = crate::gateway::wire::linked(&meta, &entry);
-        let skip = entry.skips_redaction(&deps.db);
+        let skip = entry.skips_redaction_cached();
         let (send_body, rec_id) = if skip {
             (mask_outcome.plain, None)
         } else {
@@ -173,25 +174,16 @@ pub(crate) async fn handle(
 
 fn resolve_gemini_target(
     deps: &Arc<ProxyDeps>,
+    snap: &crate::gateway::runtime_state::GatewaySnapshot,
     clean_id: &str,
     agent: Option<&str>,
 ) -> Result<(route::PoolEntry, String), (StatusCode, String, Option<u64>)> {
-    let (pool, pool_slugs) = {
-        let Ok(guard) = deps.pool_index() else {
-            return Err((StatusCode::SERVICE_UNAVAILABLE, "网关状态暂不可用".into(), None));
-        };
-        route::pool_snapshot_with_slugs(&deps.db, guard)
-    };
+    if deps.pool_index().is_err() {
+        return Err((StatusCode::SERVICE_UNAVAILABLE, "网关状态暂不可用".into(), None));
+    }
+    let (pool, pool_slugs) = (&snap.pool, &snap.pool_slugs);
     let settings_default = deps.gateway_default_connection();
-    let bare_lookup = |name: &str| -> Option<String> {
-        let conn = deps.db.lock().ok()?;
-        let catalog = crate::gateway::catalog::list(&conn).ok()?;
-        route::pick_bare(
-            catalog.iter().map(|e| (e.slug.as_str(), e.platform.as_deref(), e.kind.as_str(), e.model.as_str())),
-            name,
-            agent,
-        )
-    };
+    let bare_lookup = |name: &str| -> Option<String> { snap.lookup_bare_in_catalog(name, agent) };
     let default_slug = || -> Option<String> {
         let def_id = settings_default.as_deref()?;
         let entry = pool.iter().find(|e| e.connection_id == def_id)?;
@@ -204,8 +196,10 @@ fn resolve_gemini_target(
         let has_pool = pool.iter().any(|e| e.slug == slug || pool_slugs.get(&e.connection_id).is_some_and(|ps| ps == slug));
         if has_pool {
             Some((slug.to_string(), rest.to_string()))
+        } else if snap.disabled_slugs.contains(slug) && !snap.slug_history.contains_key(slug) {
+            return Err((StatusCode::SERVICE_UNAVAILABLE, "来源已关闭或配置已变化，请刷新后重试".into(), None));
         } else {
-            let retired = deps.db.try_lock().ok().and_then(|conn| route::historical_slug_message(&conn, slug)).is_some();
+            let retired = snap.slug_history.contains_key(slug);
             if retired {
                 None
             } else {
@@ -220,7 +214,7 @@ fn resolve_gemini_target(
         if let Some(cooldowns_lock) = deps.cooldowns.as_ref() {
             if let Ok(cooldowns) = cooldowns_lock.lock() {
                 let now = chrono::Utc::now().timestamp_millis();
-                let (ready, cooling) = route::select_pool_candidates(&pool, &pool_slugs, &target_slug, None, &cooldowns, now);
+                let (ready, cooling) = route::select_pool_candidates(pool, pool_slugs, &target_slug, None, &cooldowns, now);
                 if let Some(primary) = ready.first() {
                     return Ok(((*primary).clone(), bare_model));
                 }
@@ -237,10 +231,8 @@ fn resolve_gemini_target(
         }
     }
 
-    let history = |slug: &str| -> Option<String> {
-        deps.db.try_lock().ok().and_then(|conn| route::historical_slug_message(&conn, slug))
-    };
-    match route::decide(&pool, clean_id, settings_default.as_deref(), &history, &bare_lookup) {
+    let history = |slug: &str| -> Option<String> { snap.slug_history.get(slug).cloned() };
+    match route::decide(pool, clean_id, settings_default.as_deref(), &history, &bare_lookup) {
         RouteDecision::Direct(entry, upstream_model) => Ok((entry.clone(), upstream_model)),
         RouteDecision::Subscription(entry) => {
             let bare = route::split_model_id(clean_id).map(|(_, m)| m.to_string()).unwrap_or_else(|| clean_id.to_string());

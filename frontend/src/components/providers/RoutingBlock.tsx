@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import { useI18n } from "@/i18n"
 import { cn } from "@/lib/utils"
 import { api, isTauri, listenEvent } from "@/lib/api"
@@ -54,29 +54,48 @@ export function useRoutingIndex(): RoutingIndex {
     return () => { disposed = true; offs.forEach((off) => off()) }
   }, [reload])
 
-  const modelsBySlug = new Map<string, string[]>()
-  const labelsBySlug = new Map<string, Map<string, string>>()
-  for (const model of catalog) {
-    if (!model.slug) continue
-    modelsBySlug.set(model.slug, [...(modelsBySlug.get(model.slug) ?? []), model.model])
-    if (model.label) {
-      const labels = labelsBySlug.get(model.slug) ?? new Map<string, string>()
-      labels.set(model.model, model.label)
-      labelsBySlug.set(model.slug, labels)
+  const { modelsBySlug, labelsBySlug, groupsBySlug, poolsBySlug } = useMemo(() => {
+    const nextModelsBySlug = new Map<string, string[]>()
+    const nextLabelsBySlug = new Map<string, Map<string, string>>()
+    for (const model of catalog) {
+      if (!model.slug) continue
+      let list = nextModelsBySlug.get(model.slug)
+      if (!list) {
+        list = []
+        nextModelsBySlug.set(model.slug, list)
+      }
+      list.push(model.model)
+      if (model.label) {
+        let labels = nextLabelsBySlug.get(model.slug)
+        if (!labels) {
+          labels = new Map<string, string>()
+          nextLabelsBySlug.set(model.slug, labels)
+        }
+        labels.set(model.model, model.label)
+      }
     }
-  }
-  const groupsBySlug = new Map<string, { slug: string; position: number }[]>()
-  for (const group of groups) {
-    group.members.forEach((member, index) => {
-      const list = groupsBySlug.get(member.slug) ?? []
-      if (!list.some((item) => item.slug === group.slug)) list.push({ slug: group.slug, position: index + 1 })
-      groupsBySlug.set(member.slug, list)
-    })
-  }
-  const poolsBySlug = new Map<string, VendorPoolDto>()
-  for (const pool of pools) {
-    poolsBySlug.set(pool.pool_slug, pool)
-  }
+    const nextGroupsBySlug = new Map<string, { slug: string; position: number }[]>()
+    for (const group of groups) {
+      group.members.forEach((member, index) => {
+        let list = nextGroupsBySlug.get(member.slug)
+        if (!list) {
+          list = []
+          nextGroupsBySlug.set(member.slug, list)
+        }
+        if (!list.some((item) => item.slug === group.slug)) list.push({ slug: group.slug, position: index + 1 })
+      })
+    }
+    const nextPoolsBySlug = new Map<string, VendorPoolDto>()
+    for (const pool of pools) {
+      nextPoolsBySlug.set(pool.pool_slug, pool)
+    }
+    return {
+      modelsBySlug: nextModelsBySlug,
+      labelsBySlug: nextLabelsBySlug,
+      groupsBySlug: nextGroupsBySlug,
+      poolsBySlug: nextPoolsBySlug,
+    }
+  }, [catalog, groups, pools])
   return { modelsBySlug, labelsBySlug, groupsBySlug, poolsBySlug, defaultConnection, usage, reload }
 }
 

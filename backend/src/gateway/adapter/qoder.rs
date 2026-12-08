@@ -443,15 +443,20 @@ impl Reader {
     }
 
     fn lines(&mut self) {
-        while let Some(n) = self.buf.iter().position(|b| *b == b'\n') {
-            let line: Vec<u8> = self.buf.drain(..=n).collect();
-            let text = String::from_utf8_lossy(&line);
+        let mut pos = 0;
+        while let Some(rel) = self.buf[pos..].iter().position(|b| *b == b'\n') {
+            let end = pos + rel;
+            let text = String::from_utf8_lossy(&self.buf[pos..end]);
+            pos = end + 1;
             let events = self.events.line(text.trim());
             self.queue.extend(events);
             if self.events.done {
                 self.ended = true;
-                return;
+                break;
             }
+        }
+        if pos > 0 {
+            self.buf.drain(..pos);
         }
     }
 
@@ -522,7 +527,7 @@ impl Meter {
 async fn complete(mut reader: Reader, first: Event, meter: Meter) -> Response {
     let mut content = String::new();
     let mut reasoning = String::new();
-    let mut calls: Vec<Value> = Vec::new();
+    let mut calls: Vec<(String, String, String)> = Vec::new();
     let mut stop = "stop";
     let mut usage: Option<Value> = None;
     let mut next = Some(first);
@@ -531,11 +536,10 @@ async fn complete(mut reader: Reader, first: Event, meter: Meter) -> Response {
             Event::Error(f) => return failed(&f),
             Event::Text(t) => content.push_str(&t),
             Event::Reasoning(r) => reasoning.push_str(&r),
-            Event::Tool { id, name, args, .. } => calls.push(json!({"id":id,"type":"function","function":{"name":name,"arguments":args}})),
+            Event::Tool { id, name, args, .. } => calls.push((id, name, args)),
             Event::Args { index, text } => {
                 if let Some(call) = calls.get_mut(index) {
-                    let joined = format!("{}{text}", call["function"]["arguments"].as_str().unwrap_or_default());
-                    call["function"]["arguments"] = json!(joined);
+                    call.2.push_str(&text);
                 }
             }
             Event::Stop { reason, usage: u } => {
@@ -550,6 +554,10 @@ async fn complete(mut reader: Reader, first: Event, meter: Meter) -> Response {
         message["reasoning_content"] = json!(reasoning);
     }
     if !calls.is_empty() {
+        let calls: Vec<Value> = calls
+            .into_iter()
+            .map(|(id, name, args)| json!({"id":id,"type":"function","function":{"name":name,"arguments":args}}))
+            .collect();
         message["tool_calls"] = Value::Array(calls);
     }
     let mut body = json!({"id":meter.id,"object":"chat.completion","created":chrono::Utc::now().timestamp(),"model":meter.model,

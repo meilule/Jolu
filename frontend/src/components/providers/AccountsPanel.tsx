@@ -326,7 +326,7 @@ export function AccountsPanel({
             >
               {visible.map((account, index) => (
                 <AccountFlipCard
-                  key={`${account.id}:${account.status}`}
+                  key={account.id}
                   account={account}
                   current={current.includes(account.id)}
                   located={locatedId === account.id}

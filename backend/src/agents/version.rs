@@ -10,9 +10,10 @@
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::Path;
-use std::process::{Command, Stdio};
-use std::sync::{LazyLock, Mutex};
+use std::process::Stdio;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
+use tokio::io::AsyncReadExt;
 
 use super::desktop::{self, DesktopVariant};
 use super::update::{self, LatestSource};
@@ -348,40 +349,92 @@ pub(crate) fn parse_version(raw: &str) -> Option<String> {
     None
 }
 
-/// 跑一次 `--version`。超时或启动失败都按「没读到版本」处理，不阻塞界面。
-fn read_version(executable: &Path) -> Option<String> {
-    let mut command = Command::new(executable);
+async fn read_capped_drain(mut pipe: impl tokio::io::AsyncRead + Unpin, cap: usize) -> std::io::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        let n = pipe.read(&mut chunk).await?;
+        if n == 0 {
+            break;
+        }
+        if out.len() < cap {
+            let take = (cap - out.len()).min(n);
+            out.extend_from_slice(&chunk[..take]);
+        }
+    }
+    Ok(out)
+}
+
+/// 在异步 Tokio 任务内运行 `--version`：并发排空 stdout/stderr（避免管道写满死锁），保留 Windows `CREATE_NO_WINDOW`。
+async fn read_version_async(executable: &Path) -> Option<String> {
+    let mut command = tokio::process::Command::new(executable);
     command
         .arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
-    let child = command.spawn().ok()?;
-    let output = wait_with_timeout(child, Duration::from_secs(5))?;
-    let text = String::from_utf8_lossy(&output).to_string();
-    let first = text.lines().find(|line| !line.trim().is_empty())?.trim().to_string();
-    Some(first)
+    let mut child = command.spawn().ok()?;
+    let pid = child.id();
+    let stdout = child.stdout.take()?;
+    let stderr = child.stderr.take()?;
+
+    let outcome = tokio::time::timeout(Duration::from_secs(5), async {
+        let (status, out_res, _err_res) = tokio::join!(
+            child.wait(),
+            read_capped_drain(stdout, 256 * 1024),
+            read_capped_drain(stderr, 64 * 1024),
+        );
+        let _ = status.ok()?;
+        out_res.ok()
+    })
+    .await;
+
+    match outcome {
+        Ok(Some(output)) => {
+            let text = String::from_utf8_lossy(&output);
+            text.lines()
+                .find(|line| !line.trim().is_empty())
+                .map(|line| line.trim().to_string())
+        }
+        _ => {
+            if let Some(pid) = pid {
+                let _ = tokio::task::spawn_blocking(move || crate::proc::kill_tree(pid)).await;
+            }
+            let _ = child.start_kill();
+            None
+        }
+    }
 }
 
-fn wait_with_timeout(mut child: std::process::Child, timeout: Duration) -> Option<Vec<u8>> {
-    crate::proc::wait_or_kill_tree(&mut child, timeout, Duration::from_millis(20))?;
-    let mut stdout = Vec::new();
-    use std::io::Read;
-    child.stdout.take()?.read_to_end(&mut stdout).ok()?;
-    Some(stdout)
+fn run_tokio<T: Send>(make_fut: impl FnOnce() -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send>> + Send) -> T {
+    let run_fresh = || -> T {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("create tokio current_thread runtime for agent probes");
+        rt.block_on(make_fut())
+    };
+    if tokio::runtime::Handle::try_current().is_ok() {
+        // 已在 Tokio 运行时内时放进单条辅助线程，避免 nested block_on panic，相比此前 18 条 OS 线程仍收敛到 ≤1 条。
+        std::thread::scope(|s| s.spawn(run_fresh).join().expect("tokio probe thread panicked"))
+    } else {
+        run_fresh()
+    }
 }
 
 pub(crate) fn probe_binary_version(executable: &Path) -> Option<String> {
     cached_version(executable).as_deref().and_then(parse_version)
 }
 
-/// 探测全部 agent 版本，按需并行检查已安装工具的官方最新版本。
+const MAX_PROBE_CONCURRENCY: usize = 6;
+
+/// 探测全部 agent 版本，按需有界并发检查已安装工具的官方最新版本（复用单 Tokio 运行时 + `tokio::process::Command`）。
 ///
 /// - `force`: 丢弃本机版本缓存、命令查找缓存与官方最新版本缓存后重查；
 /// - `check_latest`: 对本机已找到（`found == true`）且有官方源的 Agent 查最新版本号（6 小时缓存）。
@@ -391,28 +444,40 @@ pub fn detect_with(check_latest: bool, force: bool) -> Vec<AgentVersion> {
         crate::agent_discovery::forget_bin_lookups();
         update::clear_latest_cache();
     }
+    let home = crate::creds::home().unwrap_or_else(|| std::path::PathBuf::from("."));
+    crate::agent_discovery::warm_bin_lookups(&home);
     let timeout = if check_latest {
         Duration::from_secs(10)
     } else {
         Duration::from_secs(3)
     };
-    let deadline = Instant::now() + timeout;
-    let (tx, rx) = std::sync::mpsc::channel::<(usize, AgentVersion)>();
-    for (index, spec) in CLI_SPECS.iter().enumerate() {
-        let tx = tx.clone();
-        std::thread::spawn(move || {
-            let _ = tx.send((index, probe(spec, check_latest)));
-        });
-    }
-    drop(tx);
-    let mut slots: Vec<Option<AgentVersion>> = (0..CLI_SPECS.len()).map(|_| None).collect();
-    while Instant::now() < deadline {
-        match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-            Ok((index, value)) => slots[index] = Some(value),
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
-        }
-    }
+    let slots = run_tokio(move || {
+        let home = home.clone();
+        Box::pin(async move {
+            let mut slots: Vec<Option<AgentVersion>> = (0..CLI_SPECS.len()).map(|_| None).collect();
+            let sem = Arc::new(tokio::sync::Semaphore::new(MAX_PROBE_CONCURRENCY));
+            let mut set = tokio::task::JoinSet::new();
+            for (index, spec) in CLI_SPECS.iter().enumerate() {
+                let sem = sem.clone();
+                let home = home.clone();
+                set.spawn(async move {
+                    let _permit = sem.acquire_owned().await;
+                    (index, probe_async(spec, check_latest, &home).await)
+                });
+            }
+            let _ = tokio::time::timeout(timeout, async {
+                while let Some(joined) = set.join_next().await {
+                    if let Ok((index, value)) = joined {
+                        slots[index] = Some(value);
+                    }
+                }
+            })
+            .await;
+            set.abort_all();
+            slots
+        })
+    });
+
     slots
         .into_iter()
         .enumerate()
@@ -440,19 +505,18 @@ pub fn detect_with(check_latest: bool, force: bool) -> Vec<AgentVersion> {
         .collect()
 }
 
-/// 单个 agent 的探测（CLI 优先；无 CLI 时按桌面客户端卸载注册表 + winget 兜底）。
-fn probe(spec: &CliSpec, check_latest: bool) -> AgentVersion {
-    let home = crate::creds::home().unwrap_or_else(|| std::path::PathBuf::from("."));
+/// 单个 agent 的异步探测（CLI 优先；无 CLI 时按桌面客户端卸载注册表 + winget 兜底）。
+async fn probe_async(spec: &'static CliSpec, check_latest: bool, home: &Path) -> AgentVersion {
     let found_path = (!spec.bin.is_empty())
-        .then(|| crate::agent_discovery::find_bin(spec.bin, &home))
+        .then(|| crate::agent_discovery::find_bin(spec.bin, home))
         .flatten();
 
-    if let Some(path) = found_path.as_deref() {
-        let raw = cached_version(path);
+    if let Some(path) = found_path {
+        let raw = cached_version_async(&path).await;
         let version = raw.as_deref().and_then(parse_version);
         let (plan, update_note, latest_source) =
-            update::resolve_plan(spec, path, version.as_deref(), &home);
-        return finalize_probe(
+            update::resolve_plan(spec, &path, version.as_deref(), home);
+        return finalize_probe_async(
             spec,
             true,
             version,
@@ -462,15 +526,21 @@ fn probe(spec: &CliSpec, check_latest: bool) -> AgentVersion {
             update_note,
             latest_source,
             check_latest,
-            &home,
-        );
+            home,
+        )
+        .await;
     }
 
     if !spec.desktop.is_empty() {
-        if let Some(installed) = desktop::detect_installed(spec.desktop) {
+        let desktop_specs = spec.desktop;
+        let installed = tokio::task::spawn_blocking(move || desktop::detect_installed(desktop_specs))
+            .await
+            .ok()
+            .flatten();
+        if let Some(installed) = installed {
             let (plan, update_note, latest_source) =
-                update::resolve_desktop_plan(&installed, &home);
-            return finalize_probe(
+                update::resolve_desktop_plan(&installed, home);
+            return finalize_probe_async(
                 spec,
                 true,
                 Some(installed.version.clone()),
@@ -480,8 +550,9 @@ fn probe(spec: &CliSpec, check_latest: bool) -> AgentVersion {
                 update_note,
                 latest_source,
                 check_latest,
-                &home,
-            );
+                home,
+            )
+            .await;
         }
     }
 
@@ -508,7 +579,7 @@ fn probe(spec: &CliSpec, check_latest: bool) -> AgentVersion {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn finalize_probe(
+async fn finalize_probe_async(
     spec: &CliSpec,
     found: bool,
     version: Option<String>,
@@ -521,7 +592,10 @@ fn finalize_probe(
     home: &Path,
 ) -> AgentVersion {
     let (latest_version, check_error) = if found && check_latest && latest_source != LatestSource::None {
-        update::fetch_latest_cached(&latest_source, home)
+        let home_owned = home.to_path_buf();
+        tokio::task::spawn_blocking(move || update::fetch_latest_cached(&latest_source, &home_owned))
+            .await
+            .unwrap_or((None, None))
     } else {
         (None, None)
     };
@@ -581,10 +655,7 @@ pub(crate) fn forget_version_cache() {
 
 /// 版本缓存：键 = 可执行文件路径 + 大小 + 修改时间。
 /// 命中 24 小时内的成功值直接返回；失败 10 分钟内不重试。
-fn cached_version(executable: &Path) -> Option<String> {
-    const OK_TTL: Duration = Duration::from_secs(24 * 3600);
-    const FAIL_TTL: Duration = Duration::from_secs(10 * 60);
-
+fn cached_version_key(executable: &Path) -> Option<String> {
     let real_path = std::fs::canonicalize(executable).unwrap_or_else(|_| executable.to_path_buf());
     let real = std::fs::metadata(&real_path).or_else(|_| std::fs::metadata(executable)).ok()?;
     let mtime = real
@@ -593,17 +664,19 @@ fn cached_version(executable: &Path) -> Option<String> {
         .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|delta| delta.as_nanos())
         .unwrap_or(0);
-    let key = format!("{}|{}|{}", real_path.display(), real.len(), mtime);
-    {
-        let cache = VERSION_CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(entry) = cache.get(&key) {
-            let ttl = if entry.ok { OK_TTL } else { FAIL_TTL };
-            if entry.at.elapsed() < ttl {
-                return entry.value.clone();
-            }
-        }
-    }
-    let value = read_version(executable);
+    Some(format!("{}|{}|{}", real_path.display(), real.len(), mtime))
+}
+
+fn lookup_cached_version(key: &str) -> Option<Option<String>> {
+    const OK_TTL: Duration = Duration::from_secs(24 * 3600);
+    const FAIL_TTL: Duration = Duration::from_secs(10 * 60);
+    let cache = VERSION_CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let entry = cache.get(key)?;
+    let ttl = if entry.ok { OK_TTL } else { FAIL_TTL };
+    (entry.at.elapsed() < ttl).then(|| entry.value.clone())
+}
+
+fn store_cached_version(key: String, value: Option<String>) {
     let mut cache = VERSION_CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     cache.insert(
         key,
@@ -613,6 +686,26 @@ fn cached_version(executable: &Path) -> Option<String> {
             ok: value.is_some(),
         },
     );
+}
+
+async fn cached_version_async(executable: &Path) -> Option<String> {
+    let key = cached_version_key(executable)?;
+    if let Some(hit) = lookup_cached_version(&key) {
+        return hit;
+    }
+    let value = read_version_async(executable).await;
+    store_cached_version(key, value.clone());
+    value
+}
+
+fn cached_version(executable: &Path) -> Option<String> {
+    let key = cached_version_key(executable)?;
+    if let Some(hit) = lookup_cached_version(&key) {
+        return hit;
+    }
+    let path = executable.to_path_buf();
+    let value = run_tokio(move || Box::pin(async move { read_version_async(&path).await }));
+    store_cached_version(key, value.clone());
     value
 }
 
@@ -705,5 +798,34 @@ mod tests {
         let third = cached_version(&exe);
         assert_ne!(first, third, "文件变了要重新探测");
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn async_probe_drains_large_stdout_and_stderr_without_pipe_deadlock() {
+        let dir = std::env::temp_dir().join(format!(
+            "jolu-av-pipe-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("noisy-cli.cmd");
+        // 同时向 stdout 与 stderr 输出 >16KB（远超 4KB 默认匿名管道缓冲），验证并发排空不会死锁。
+        std::fs::write(
+            &exe,
+            "@echo off\r\n\
+             echo 3.1.4 noisy\r\n\
+             for /L %%i in (1,1,220) do (\r\n\
+               echo stdout-line-%%i-0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ\r\n\
+               echo stderr-line-%%i-0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ 1>&2\r\n\
+             )\r\n",
+        )
+        .unwrap();
+        let got = run_tokio(|| Box::pin(async move { read_version_async(&exe).await }));
+        assert_eq!(got.as_deref(), Some("3.1.4 noisy"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

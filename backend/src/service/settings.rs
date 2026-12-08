@@ -28,8 +28,10 @@ pub fn read_settings(directory: &Path) -> Settings {
 /// 目录命令只并入已有缓存，行为和桌面端「缓存过期时后台刷新」不同，但都不会阻塞。
 pub fn models_meta() -> Option<impl Fn(&str) -> Option<crate::gateway::models_dev::ModelMeta>> {
     let (directory, _) = paths::locate().ok()?;
-    let raw = std::fs::read_to_string(directory.join("models-dev.json")).ok()?;
-    let catalog: crate::gateway::models_dev::CachedCatalog = serde_json::from_str(&raw).ok()?;
+    if !directory.join("models-dev.json").is_file() {
+        return None;
+    }
+    let catalog = crate::gateway::models_dev::shared_cached_in_dir(&directory);
     Some(move |model: &str| crate::gateway::models_dev::lookup_meta(&catalog, model))
 }
 

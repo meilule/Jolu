@@ -63,6 +63,15 @@ pub(crate) fn set_active(conn: &Connection, name: Option<&str>) {
     }
     let _ = conn.execute_batch("CREATE TABLE IF NOT EXISTS profile_active (id INTEGER PRIMARY KEY CHECK (id = 1), name TEXT);");
     let _ = conn.execute("INSERT INTO profile_active(id, name) VALUES(1, ?1) ON CONFLICT(id) DO UPDATE SET name = excluded.name", [name]);
+    crate::gateway::runtime_state::invalidate_global();
+}
+
+/// 只读读取当前生效的 Profile 名称（不触碰 DDL）。
+pub(crate) fn active_readonly(conn: &Connection) -> Option<String> {
+    conn.query_row("SELECT name FROM profile_active WHERE id = 1", [], |r| r.get(0))
+        .ok()
+        .flatten()
+        .or_else(active)
 }
 
 /// 启动时从库里读回当前生效的 Profile。
@@ -87,6 +96,28 @@ fn table(conn: &Connection) -> rusqlite::Result<()> {
             extras_json  TEXT
         );",
     )
+}
+
+pub(crate) fn list_readonly(conn: &Connection) -> rusqlite::Result<Vec<Profile>> {
+    let mut stmt = match conn.prepare("SELECT name, agents_json, created_ms, extras_json FROM profiles ORDER BY created_ms ASC") {
+        Ok(s) => s,
+        Err(err) if err.to_string().contains("no such table") || err.to_string().contains("no such column") => {
+            return Ok(Vec::new());
+        }
+        Err(err) => return Err(err),
+    };
+    let rows = stmt.query_map([], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, Option<String>>(3)?))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (name, agents_json, created_ms, extras_json) = row?;
+        let extras = extras_json.and_then(|text| serde_json::from_str::<ProfileExtras>(&text).ok()).unwrap_or_default();
+        if let Ok(agents) = serde_json::from_str::<AgentModels>(&agents_json) {
+            out.push(Profile { name, agents, created_ms, extras });
+        }
+    }
+    Ok(out)
 }
 
 pub(crate) fn list(conn: &Connection) -> rusqlite::Result<Vec<Profile>> {
@@ -141,6 +172,7 @@ pub(crate) fn save_with(conn: &Connection, name: &str, agents: &AgentModels, ext
     let created_ms: i64 = conn
         .query_row("SELECT created_ms FROM profiles WHERE name = ?1", [name], |r| r.get(0))
         .map_err(|error| error.to_string())?;
+    crate::gateway::runtime_state::invalidate_global();
     Ok(Profile { name: name.into(), agents, created_ms, extras: extras.clone() })
 }
 
@@ -149,6 +181,9 @@ pub(crate) fn delete(conn: &Connection, name: &str) -> Result<bool, String> {
     let changed = conn
         .execute("DELETE FROM profiles WHERE name = ?1", [name])
         .map_err(|error| error.to_string())?;
+    if changed > 0 {
+        crate::gateway::runtime_state::invalidate_global();
+    }
     Ok(changed > 0)
 }
 

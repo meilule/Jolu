@@ -116,7 +116,7 @@ export function UpdateDialog({ onViewTasks }: { onViewTasks: () => void }) {
       {info.notes && (
         <div className="flex flex-col gap-1.5 rounded-[14px] bg-jn-well p-3.5">
           <span className="text-xs font-semibold text-jn-text">{t("更新说明")}</span>
-          <p className="text-xs leading-relaxed text-jn-text-2">{t(info.notes)}</p>
+          <p className="whitespace-pre-line text-xs leading-relaxed text-jn-text-2">{t(info.notes)}</p>
         </div>
       )}
 

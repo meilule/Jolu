@@ -34,9 +34,10 @@
 //! - **不读子代理的 wire**：只读 `agents/main/`，子代理有自己的 wire 文件但不算用户会话。
 
 use std::collections::{HashMap, HashSet};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::db::{RequestRecord, Store};
 use crate::sessions::types::SessionItem;
@@ -282,15 +283,6 @@ fn file_stamp(path: &Path) -> (i64, i64) {
     (meta.len() as i64, mtime)
 }
 
-fn save_stamp(conn: &rusqlite::Connection, key: &str, size: i64, time: i64) -> rusqlite::Result<()> {
-    conn.prepare_cached(
-        "INSERT INTO scan_state(path,offset,mtime,parser_initialized) VALUES(?1,?2,?3,1)
-         ON CONFLICT(path) DO UPDATE SET offset=?2,mtime=?3,parser_initialized=1",
-    )?
-    .execute(rusqlite::params![key, size, time])?;
-    Ok(())
-}
-
 /// 枚举某个 Kimi 会话目录下的全部 `agents/<agent>/wire.jsonl`（包含主代理与子代理，确保用量不漏）。
 fn collect_wire_files(session_dir: &Path) -> Vec<(String, PathBuf)> {
     let agents_dir = session_dir.join("agents");
@@ -351,181 +343,294 @@ fn discover_session_dirs(home: &Path) -> Vec<(String, PathBuf)> {
     out
 }
 
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+struct KimiScanState {
+    resume_offset: i64,
+    last_req_ts: Option<i64>,
+    last_model: Option<String>,
+    last_effort: Option<String>,
+    state: Option<String>,
+    state_ts: Option<i64>,
+    turn_start: Option<i64>,
+    next_line_idx: usize,
+    first_usage_ts: Option<i64>,
+    last_usage_ts: Option<i64>,
+}
+
+fn str_to_activity(s: Option<&str>) -> Option<&'static str> {
+    match s {
+        Some("running") => Some("running"),
+        Some("done") => Some("done"),
+        Some("failed") => Some("failed"),
+        _ => None,
+    }
+}
+
+fn process_wire_line(
+    line: &str,
+    line_idx: usize,
+    session_id: &str,
+    agent: &str,
+    prefixed_session: &str,
+    st: &mut KimiScanState,
+    state: &mut Option<&'static str>,
+    out: &mut Vec<Record>,
+) {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let Ok(raw) = serde_json::from_str::<serde_json::Value>(trimmed) else { return };
+    let line_time = raw.get("time").and_then(|v| v.as_i64()).filter(|t| *t > 0);
+    match raw.get("type").and_then(|v| v.as_str()).unwrap_or("") {
+        "turn.prompt" => {
+            if let Some(t) = line_time {
+                if *state != Some("running") {
+                    st.turn_start = Some(t);
+                }
+                *state = Some("running");
+                st.state_ts = Some(st.state_ts.map_or(t, |old| old.max(t)));
+            }
+            return;
+        }
+        "context.append_message" => {
+            if let Some(t) = line_time {
+                let role = raw.pointer("/message/role").and_then(|v| v.as_str()).unwrap_or("");
+                let has_tools = raw
+                    .pointer("/message/tool_calls")
+                    .and_then(|v| v.as_array())
+                    .is_some_and(|a| !a.is_empty());
+                match role {
+                    "user" | "tool" => {
+                        if *state != Some("running") {
+                            st.turn_start = Some(st.turn_start.unwrap_or(t));
+                        }
+                        *state = Some("running");
+                        st.state_ts = Some(st.state_ts.map_or(t, |old| old.max(t)));
+                    }
+                    "assistant" => {
+                        *state = Some(if has_tools { "running" } else { "done" });
+                        st.state_ts = Some(st.state_ts.map_or(t, |old| old.max(t)));
+                    }
+                    _ => {}
+                }
+            }
+            return;
+        }
+        "context.append_loop_event" => {
+            if let Some(t) = line_time {
+                let ev = raw
+                    .pointer("/event/type")
+                    .or_else(|| raw.get("event"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                if matches!(ev, "TurnEnd" | "turn_end") {
+                    *state = Some("done");
+                    st.state_ts = Some(st.state_ts.map_or(t, |old| old.max(t)));
+                } else if matches!(ev, "TurnBegin" | "StepBegin" | "turn_begin" | "step_begin") {
+                    if *state != Some("running") {
+                        st.turn_start = Some(st.turn_start.unwrap_or(t));
+                    }
+                    *state = Some("running");
+                    st.state_ts = Some(st.state_ts.map_or(t, |old| old.max(t)));
+                }
+            }
+            return;
+        }
+        _ => {}
+    }
+    let Ok(event) = serde_json::from_value::<WireEvent>(raw) else { return };
+    match event.kind.as_str() {
+        "llm.request" => {
+            st.last_req_ts = event.time.filter(|t| *t > 0);
+            if let Some(t) = st.last_req_ts {
+                if *state != Some("running") {
+                    st.turn_start = Some(st.turn_start.unwrap_or(t));
+                }
+                *state = Some("running");
+                st.state_ts = Some(st.state_ts.map_or(t, |old| old.max(t)));
+            }
+            if let Some(m) = event.model.or(event.model_alias).filter(|s| !s.trim().is_empty()) {
+                st.last_model = Some(m);
+            }
+            if let Some(e) = event.thinking_effort.filter(|s| !s.trim().is_empty()) {
+                st.last_effort = Some(e);
+            }
+        }
+        "usage.record" => {
+            let Some(usage) = event.usage else { return };
+            let input = usage.input_other.filter(|v| *v >= 0);
+            let output = usage.output.filter(|v| *v >= 0);
+            let cache_read = usage.cache_read.filter(|v| *v >= 0);
+            let cache_write = usage.cache_write.filter(|v| *v >= 0);
+            if [input, output, cache_read, cache_write].iter().all(Option::is_none) {
+                return;
+            }
+            let Some(ts) = event.time.filter(|t| *t > 0).or(st.last_req_ts) else {
+                return;
+            };
+            let duration_ms = event
+                .time
+                .zip(st.last_req_ts.take())
+                .and_then(|(end, start)| end.checked_sub(start))
+                .filter(|d| (10..=3_600_000).contains(d));
+            let model = event
+                .model
+                .or(event.model_alias)
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| st.last_model.clone());
+            let effort = event
+                .thinking_effort
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| st.last_effort.clone());
+            let total = input
+                .zip(output)
+                .map(|(i, o)| i + o + cache_read.unwrap_or(0) + cache_write.unwrap_or(0));
+            if state.is_none() || st.state_ts.is_none_or(|old| ts >= old && *state == Some("running") && agent != "main") {
+                st.state_ts = Some(st.state_ts.map_or(ts, |old| old.max(ts)));
+            }
+            if st.first_usage_ts.is_none() {
+                st.first_usage_ts = Some(ts);
+            }
+            st.last_usage_ts = Some(st.last_usage_ts.map_or(ts, |old| old.max(ts)));
+            out.push(Record {
+                request: RequestRecord {
+                    platform: "kimi".into(),
+                    source: "native:kimi:code".into(),
+                    dedup_key: format!("{session_id}:{agent}:{line_idx}:{ts}"),
+                    session_id: Some(prefixed_session.to_string()),
+                    ts,
+                    model,
+                    input_tokens: input,
+                    output_tokens: output,
+                    cache_read_tokens: cache_read,
+                    cache_write_tokens: cache_write,
+                    total_tokens: total,
+                    effort,
+                },
+                input_semantics: "excludes_cache",
+                credits: None,
+                original_credits: None,
+                billable: None,
+                context_ratio: None,
+                reasoning: None,
+                tool: None,
+                duration_ms,
+                first_token_ms: None,
+            });
+        }
+        _ => {}
+    }
+}
+
 struct ParsedWire {
     records: Vec<Record>,
     activity: Option<(&'static str, i64, Option<i64>)>,
+    checkpoint_extra: Option<String>,
 }
 
-fn parse_wire_file(wire: &Path, session_id: &str, agent: &str) -> ParsedWire {
-    let Ok(text) = crate::steady::read_to_string(wire) else {
-        return ParsedWire { records: Vec::new(), activity: None };
+fn parse_wire_incremental(
+    wire: &Path,
+    session_id: &str,
+    agent: &str,
+    size: i64,
+    mtime: i64,
+    saved: Option<&crate::db::ScanCheckpoint>,
+) -> ParsedWire {
+    let mut st: KimiScanState = saved
+        .filter(|cp| {
+            cp.parser_initialized
+                && !(cp.offset > size || (cp.offset == size && cp.offset > 0 && cp.mtime != mtime))
+        })
+        .and_then(|cp| cp.parser_extra.as_deref())
+        .and_then(|raw| serde_json::from_str::<KimiScanState>(raw).ok())
+        .filter(|s| {
+            s.resume_offset >= 0
+                && s.resume_offset <= size
+                && (s.resume_offset == 0 || {
+                    std::fs::File::open(wire).ok().is_some_and(|mut f| {
+                        let mut b = [0u8; 1];
+                        f.seek(SeekFrom::Start(s.resume_offset as u64 - 1)).is_ok()
+                            && f.read_exact(&mut b).is_ok()
+                            && b[0] == b'\n'
+                    })
+                })
+        })
+        .unwrap_or_default();
+
+    let Ok(mut file) = std::fs::File::open(wire) else {
+        return ParsedWire { records: Vec::new(), activity: None, checkpoint_extra: None };
     };
-    let prefixed_session = format!("kimi:{session_id}");
-    let mut last_req_ts: Option<i64> = None;
-    let mut last_model: Option<String> = None;
-    let mut last_effort: Option<String> = None;
-    let mut state: Option<&'static str> = None;
-    let mut state_ts: Option<i64> = None;
-    let mut turn_start: Option<i64> = None;
-    let mut out = Vec::new();
-    for (line_idx, line) in text.lines().enumerate() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let Ok(raw) = serde_json::from_str::<serde_json::Value>(trimmed) else { continue };
-        let line_time = raw.get("time").and_then(|v| v.as_i64()).filter(|t| *t > 0);
-        match raw.get("type").and_then(|v| v.as_str()).unwrap_or("") {
-            "turn.prompt" => {
-                if let Some(t) = line_time {
-                    if state != Some("running") {
-                        turn_start = Some(t);
-                    }
-                    state = Some("running");
-                    state_ts = Some(state_ts.map_or(t, |old| old.max(t)));
-                }
-                continue;
-            }
-            "context.append_message" => {
-                if let Some(t) = line_time {
-                    let role = raw.pointer("/message/role").and_then(|v| v.as_str()).unwrap_or("");
-                    let has_tools = raw
-                        .pointer("/message/tool_calls")
-                        .and_then(|v| v.as_array())
-                        .is_some_and(|a| !a.is_empty());
-                    match role {
-                        "user" | "tool" => {
-                            if state != Some("running") {
-                                turn_start = Some(turn_start.unwrap_or(t));
-                            }
-                            state = Some("running");
-                            state_ts = Some(state_ts.map_or(t, |old| old.max(t)));
-                        }
-                        "assistant" => {
-                            state = Some(if has_tools { "running" } else { "done" });
-                            state_ts = Some(state_ts.map_or(t, |old| old.max(t)));
-                        }
-                        _ => {}
-                    }
-                }
-                continue;
-            }
-            "context.append_loop_event" => {
-                if let Some(t) = line_time {
-                    let ev = raw
-                        .pointer("/event/type")
-                        .or_else(|| raw.get("event"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("");
-                    if matches!(ev, "TurnEnd" | "turn_end") {
-                        state = Some("done");
-                        state_ts = Some(state_ts.map_or(t, |old| old.max(t)));
-                    } else if matches!(ev, "TurnBegin" | "StepBegin" | "turn_begin" | "step_begin") {
-                        if state != Some("running") {
-                            turn_start = Some(turn_start.unwrap_or(t));
-                        }
-                        state = Some("running");
-                        state_ts = Some(state_ts.map_or(t, |old| old.max(t)));
-                    }
-                }
-                continue;
-            }
-            _ => {}
-        }
-        let Ok(event) = serde_json::from_value::<WireEvent>(raw) else { continue };
-        match event.kind.as_str() {
-            "llm.request" => {
-                last_req_ts = event.time.filter(|t| *t > 0);
-                if let Some(t) = last_req_ts {
-                    if state != Some("running") {
-                        turn_start = Some(turn_start.unwrap_or(t));
-                    }
-                    state = Some("running");
-                    state_ts = Some(state_ts.map_or(t, |old| old.max(t)));
-                }
-                if let Some(m) = event.model.or(event.model_alias).filter(|s| !s.trim().is_empty()) {
-                    last_model = Some(m);
-                }
-                if let Some(e) = event.thinking_effort.filter(|s| !s.trim().is_empty()) {
-                    last_effort = Some(e);
-                }
-            }
-            "usage.record" => {
-                let Some(usage) = event.usage else { continue };
-                let input = usage.input_other.filter(|v| *v >= 0);
-                let output = usage.output.filter(|v| *v >= 0);
-                let cache_read = usage.cache_read.filter(|v| *v >= 0);
-                let cache_write = usage.cache_write.filter(|v| *v >= 0);
-                if [input, output, cache_read, cache_write].iter().all(Option::is_none) {
-                    continue;
-                }
-                let Some(ts) = event.time.filter(|t| *t > 0).or(last_req_ts) else {
-                    continue;
-                };
-                let duration_ms = event
-                    .time
-                    .zip(last_req_ts.take())
-                    .and_then(|(end, start)| end.checked_sub(start))
-                    .filter(|d| (10..=3_600_000).contains(d));
-                let model = event
-                    .model
-                    .or(event.model_alias)
-                    .filter(|s| !s.trim().is_empty())
-                    .or_else(|| last_model.clone());
-                let effort = event
-                    .thinking_effort
-                    .filter(|s| !s.trim().is_empty())
-                    .or_else(|| last_effort.clone());
-                let total = input
-                    .zip(output)
-                    .map(|(i, o)| i + o + cache_read.unwrap_or(0) + cache_write.unwrap_or(0));
-                if state.is_none() || state_ts.is_none_or(|old| ts >= old && state == Some("running") && agent != "main") {
-                    state_ts = Some(state_ts.map_or(ts, |old| old.max(ts)));
-                }
-                out.push(Record {
-                    request: RequestRecord {
-                        platform: "kimi".into(),
-                        source: "native:kimi:code".into(),
-                        dedup_key: format!("{session_id}:{agent}:{line_idx}:{ts}"),
-                        session_id: Some(prefixed_session.clone()),
-                        ts,
-                        model,
-                        input_tokens: input,
-                        output_tokens: output,
-                        cache_read_tokens: cache_read,
-                        cache_write_tokens: cache_write,
-                        total_tokens: total,
-                        effort,
-                    },
-                    input_semantics: "excludes_cache",
-                    credits: None,
-                    original_credits: None,
-                    billable: None,
-                    context_ratio: None,
-                    reasoning: None,
-                    tool: None,
-                    duration_ms,
-                    first_token_ms: None,
-                });
-            }
-            _ => {}
-        }
+    if st.resume_offset > 0 && file.seek(SeekFrom::Start(st.resume_offset as u64)).is_err() {
+        st = KimiScanState::default();
+        let _ = file.seek(SeekFrom::Start(0));
     }
+
+    let prefixed_session = format!("kimi:{session_id}");
+    let mut reader = BufReader::new(file.take((size - st.resume_offset).max(0) as u64));
+    let mut state = str_to_activity(st.state.as_deref());
+    let mut out = Vec::new();
+    let mut bytes = Vec::new();
+    // 保留完整换行前缀之后的状态；尾部无 `\n` 的末行解析并产出，但不推进 resume_offset
+    let mut committed_state: Option<KimiScanState> = None;
+
+    loop {
+        bytes.clear();
+        let Ok(read) = reader.read_until(b'\n', &mut bytes) else { break };
+        if read == 0 {
+            break;
+        }
+        let ended_nl = bytes.ends_with(b"\n");
+        let raw = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
+        let raw = raw.strip_suffix(b"\r").unwrap_or(raw);
+        let Ok(line) = std::str::from_utf8(raw) else {
+            if ended_nl {
+                st.resume_offset += read as i64;
+                st.next_line_idx += 1;
+                st.state = state.map(str::to_string);
+                committed_state = Some(st.clone());
+            }
+            continue;
+        };
+        if !ended_nl {
+            // 未换行尾行：按当前行号产出本次结果，但 checkpoint 回退到上次换行边界
+            if committed_state.is_none() {
+                st.state = state.map(str::to_string);
+                committed_state = Some(st.clone());
+            }
+            let idx = st.next_line_idx;
+            process_wire_line(line, idx, session_id, agent, &prefixed_session, &mut st, &mut state, &mut out);
+            break;
+        }
+        let idx = st.next_line_idx;
+        process_wire_line(line, idx, session_id, agent, &prefixed_session, &mut st, &mut state, &mut out);
+        st.resume_offset += read as i64;
+        st.next_line_idx += 1;
+        st.state = state.map(str::to_string);
+        committed_state = Some(st.clone());
+    }
+
+    let checkpoint_extra = serde_json::to_string(committed_state.as_ref().unwrap_or(&st)).ok();
+
     // 若仅有 usage.record 而无 context.append_message（如精简测试夹具），在无未决 llm.request 时归为 done
-    if state == Some("running") && last_req_ts.is_none() && !out.is_empty() && turn_start == out.first().map(|r| r.request.ts).or(turn_start) {
-        if let Some(last_usage_ts) = out.iter().map(|r| r.request.ts).max() {
-            if state_ts.is_none_or(|st| last_usage_ts >= st) {
+    if state == Some("running")
+        && st.last_req_ts.is_none()
+        && st.first_usage_ts.is_some()
+        && st.turn_start == st.first_usage_ts.or(st.turn_start)
+    {
+        if let Some(last_usage_ts) = st.last_usage_ts {
+            if st.state_ts.is_none_or(|st_ts| last_usage_ts >= st_ts) {
                 state = Some("done");
-                state_ts = Some(last_usage_ts);
+                st.state_ts = Some(last_usage_ts);
             }
         }
     }
     let activity = if agent == "main" {
-        state.zip(state_ts).map(|(st, ts)| (st, ts, turn_start))
+        state.zip(st.state_ts).map(|(act, ts)| (act, ts, st.turn_start))
     } else {
         None
     };
-    ParsedWire { records: out, activity }
+    ParsedWire { records: out, activity, checkpoint_extra }
 }
 
 /// 增量将 Kimi Code 用量与会话元数据写入 `requests` / `sessions`（P2）。
@@ -542,10 +647,13 @@ pub(crate) fn scan_usage(db: &mut impl Store, home: &Path) -> Result<(usize, Vec
         for (agent, wire) in wires {
             let stamp = file_stamp(&wire);
             let key = format!("kimi-usage:{}", wire.to_string_lossy());
-            if db.write(|conn| crate::db::get_scan_state(conn, &key) == Some(stamp)) {
-                continue;
+            let saved = db.write(|conn| crate::db::get_scan_checkpoint(conn, &key));
+            if let Some(cp) = saved.as_ref() {
+                if cp.parser_initialized && cp.offset == stamp.0 && cp.mtime == stamp.1 && cp.parser_extra.is_some() {
+                    continue;
+                }
             }
-            let parsed = parse_wire_file(&wire, &sid, &agent);
+            let parsed = parse_wire_incremental(&wire, &sid, &agent, stamp.0, stamp.1, saved.as_ref());
             if state_loaded.is_none() {
                 let text = crate::steady::read_to_string(&state_path).unwrap_or_default();
                 state_loaded = Some(serde_json::from_str::<State>(&text).unwrap_or_default());
@@ -577,7 +685,18 @@ pub(crate) fn scan_usage(db: &mut impl Store, home: &Path) -> Result<(usize, Vec
                         crate::db::set_session_activity(&tx, "kimi", &prefixed_session, "done", last_ts)
                             .map_err(|e| e.to_string())?;
                     }
-                    save_stamp(&tx, &key, stamp.0, stamp.1).map_err(|e| e.to_string())?;
+                    crate::db::set_scan_checkpoint(
+                        &tx,
+                        &key,
+                        &crate::db::ScanCheckpoint {
+                            offset: stamp.0,
+                            mtime: stamp.1,
+                            parser_initialized: true,
+                            parser_extra: parsed.checkpoint_extra.clone(),
+                            ..Default::default()
+                        },
+                    )
+                    .map_err(|e| e.to_string())?;
                     tx.commit().map_err(|e| e.to_string())?;
                     Ok(written)
                 })
@@ -754,6 +873,47 @@ mod tests {
         assert_eq!(page.rows[1].duration_ms, Some(2_500));
         assert_eq!(page.rows[1].effort.as_deref(), Some("high"));
 
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn kimi_incremental_appends_preserve_state_and_reset_on_shrink() {
+        use std::io::Write;
+        let root = std::env::temp_dir().join(format!("jolu-kimi-incr-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let home = fixture(&root);
+        let wire = home.join("sessions").join("wd_x").join("session_test-1").join("agents").join("main").join("wire.jsonl");
+        std::fs::write(
+            &wire,
+            concat!(
+                "{\"type\":\"llm.request\",\"modelAlias\":\"kimi-k3\",\"thinkingEffort\":\"high\",\"time\":1000}\n",
+                "{\"type\":\"usage.record\",\"usage\":{\"inputOther\":100,\"output\":20,\"inputCacheRead\":0,\"inputCacheCreation\":0},\"time\":1500}\n",
+            ),
+        )
+        .unwrap();
+
+        let mut db = crate::db::open(Path::new(":memory:")).unwrap();
+        assert_eq!(scan_usage(&mut db, &root).unwrap().0, 1);
+
+        // 追加下一轮（模型继承自第一轮、line_idx 连续递增）
+        {
+            let mut f = std::fs::OpenOptions::new().append(true).open(&wire).unwrap();
+            writeln!(f, "{{\"type\":\"usage.record\",\"usage\":{{\"inputOther\":200,\"output\":40,\"inputCacheRead\":0,\"inputCacheCreation\":0}},\"time\":2500}}").unwrap();
+        }
+        assert_eq!(scan_usage(&mut db, &root).unwrap().0, 1);
+        let (model, effort): (Option<String>, Option<String>) = db
+            .query_row("SELECT model, effort FROM requests WHERE ts = 2500", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!(model.as_deref(), Some("kimi-k3"));
+        assert_eq!(effort.as_deref(), Some("high"));
+
+        // 缩短截断（文件大小 < resume_offset）：安全重置为 0 并重新采集新行
+        std::fs::write(
+            &wire,
+            "{\"type\":\"usage.record\",\"usage\":{\"inputOther\":50,\"output\":10,\"inputCacheRead\":0,\"inputCacheCreation\":0},\"time\":5000}\n",
+        )
+        .unwrap();
+        assert_eq!(scan_usage(&mut db, &root).unwrap().0, 1);
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

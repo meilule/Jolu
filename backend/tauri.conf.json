@@ -17,7 +17,7 @@
         "label": "island",
         "visible": false,
         "title": "Jolu",
-        "url": "index.html?window=island",
+        "url": "island.html",
         "width": 428,
         "height": 124,
         "resizable": false,

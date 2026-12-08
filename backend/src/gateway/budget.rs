@@ -53,7 +53,7 @@ impl Window {
     }
 
     /// 窗口起始日（含）与下一次重置的时刻。
-    fn bounds(self, now: chrono::DateTime<chrono::Local>) -> (String, chrono::DateTime<chrono::Local>) {
+    pub(crate) fn bounds(self, now: chrono::DateTime<chrono::Local>) -> (String, chrono::DateTime<chrono::Local>) {
         use chrono::Datelike;
         let today = now.date_naive();
         let (start, next) = match self {
@@ -159,19 +159,30 @@ pub(crate) struct RoutedTarget {
 
 pub(crate) type Routed = std::sync::Arc<Mutex<Option<RoutedTarget>>>;
 
-/// 请求的 Token 估算值（预扣额）。
-pub(crate) fn estimate(body: &[u8]) -> i64 {
-    let output = serde_json::from_slice::<Value>(body)
-        .ok()
-        .and_then(|value| {
+/// 基于共享 `ParsedBody` 的 Token 估算，避免整包 JSON 重复解析。
+pub(crate) fn estimate_parsed(parsed: &crate::gateway::wire::body::ParsedBody) -> i64 {
+    let top = parsed.top();
+    let output = if top.valid_object && !top.has_generation_config {
+        top.max_tokens_hint
+    } else {
+        parsed.dom().and_then(|value| {
             ["max_tokens", "max_output_tokens", "max_completion_tokens"]
                 .iter()
                 .find_map(|key| value.get(key).and_then(Value::as_i64))
                 .or_else(|| value.pointer("/generationConfig/maxOutputTokens").and_then(Value::as_i64))
         })
-        .filter(|n| *n > 0)
-        .unwrap_or(DEFAULT_OUTPUT_ESTIMATE);
-    (body.len() as i64 / 4) + output
+    }
+    .filter(|n| *n > 0)
+    .unwrap_or(DEFAULT_OUTPUT_ESTIMATE);
+    (parsed.len() as i64 / 4) + output
+}
+
+/// 请求的 Token 估算值（预扣额）。
+#[cfg(test)]
+pub(crate) fn estimate(body: &[u8]) -> i64 {
+    estimate_parsed(&crate::gateway::wire::body::ParsedBody::from_bytes(
+        axum::body::Bytes::copy_from_slice(body),
+    ))
 }
 
 fn day_of(now: chrono::DateTime<chrono::Local>) -> String {
@@ -180,6 +191,64 @@ fn day_of(now: chrono::DateTime<chrono::Local>) -> String {
 
 /// 在途预扣：(Key, 日期) → 预扣合计。
 static INFLIGHT: std::sync::LazyLock<Mutex<HashMap<(String, String), i64>>> = std::sync::LazyLock::new(Default::default);
+
+/// 尚未提交进 SQLite 批处理事务的已结算增量：(Key, 日期) → (tokens, cost_micros)。
+static PENDING_SETTLE: std::sync::LazyLock<Mutex<HashMap<(String, String), (i64, i64)>>> =
+    std::sync::LazyLock::new(Default::default);
+
+pub(crate) fn record_pending_spend(name: &str, day: &str, tokens: i64, cost_micros: i64) {
+    if let Ok(mut map) = PENDING_SETTLE.lock() {
+        let entry = map.entry((name.to_string(), day.to_string())).or_default();
+        entry.0 += tokens;
+        entry.1 += cost_micros;
+    }
+}
+
+pub(crate) fn finish_pending_spend(name: &str, day: &str, tokens: i64, cost_micros: i64) {
+    if let Ok(mut map) = PENDING_SETTLE.lock() {
+        let key = (name.to_string(), day.to_string());
+        if let Some(entry) = map.get_mut(&key) {
+            entry.0 -= tokens;
+            entry.1 -= cost_micros;
+            if entry.0 <= 0 && entry.1 <= 0 {
+                map.remove(&key);
+            }
+        }
+    }
+}
+
+pub(crate) fn release_reservation_inflight(reservation: &Reservation) {
+    if let Ok(mut map) = INFLIGHT.lock() {
+        let key = (reservation.name.clone(), reservation.day.clone());
+        if let Some(pending) = map.get_mut(&key) {
+            *pending = (*pending - reservation.estimate).max(0);
+            if *pending == 0 {
+                map.remove(&key);
+            }
+        }
+    }
+}
+
+pub(crate) fn pending_spend(
+    name: &str,
+    window: Window,
+    now: chrono::DateTime<chrono::Local>,
+) -> (i64, i64) {
+    let (from, _) = window.bounds(now);
+    let to = day_of(now);
+    let Ok(map) = PENDING_SETTLE.lock() else {
+        return (0, 0);
+    };
+    let mut tokens = 0i64;
+    let mut micros = 0i64;
+    for ((k_name, day), (t, m)) in map.iter() {
+        if k_name == name && day.as_str() >= from.as_str() && day.as_str() <= to.as_str() {
+            tokens += *t;
+            micros += *m;
+        }
+    }
+    (tokens, micros)
+}
 
 /// 一次预扣；回冲时按它把在途额度换成实际用量。
 #[derive(Debug, Clone)]
@@ -211,6 +280,7 @@ fn inflight(name: &str, day: &str) -> i64 {
 
 /// 预扣：命名 Key 一律记账（便于按 Key 出账）；任一窗口的 Token 上限会被「已花 + 在途 + 本次估算」
 /// 超过、或任一窗口的费用已达上限时，返回 429 拒绝（带距该窗口重置的秒数）。Key 不存在时不记账。
+#[cfg(test)]
 pub(crate) fn reserve(
     conn: &Connection,
     name: &str,
@@ -259,6 +329,53 @@ pub(crate) fn reserve(
     Ok(Some(Reservation { name: name.to_string(), day, estimate, routed }))
 }
 
+/// 基于无锁快照预扣命名 Key 预算（不触碰数据库锁）。
+pub(crate) fn reserve_from_snapshot(
+    snap: &crate::gateway::runtime_state::GatewaySnapshot,
+    name: &str,
+    estimate: i64,
+    now: chrono::DateTime<chrono::Local>,
+    routed: Routed,
+) -> Result<Option<Reservation>, crate::gateway::access::RequestLimitRefusal> {
+    let Some(cached) = snap.client_keys.get(name) else {
+        return Ok(None);
+    };
+    let budget = &cached.budget;
+    let day = day_of(now);
+    let mut map = INFLIGHT.lock().map_err(|_| crate::gateway::access::RequestLimitRefusal::unavailable("Token 预算暂不可用"))?;
+    let pending = map.get(&(name.to_string(), day.clone())).copied().unwrap_or(0);
+    for window in [Window::Day, Window::Week, Window::Month] {
+        let token_limit = budget.tokens(window);
+        let cost_limit = budget.cost(window);
+        if token_limit.is_none() && cost_limit.is_none() {
+            continue;
+        }
+        let (used, cost) = snap.spent_in(name, window);
+        let (_, reset) = window.bounds(now);
+        let refuse = |message: String| {
+            crate::gateway::access::RequestLimitRefusal::limited(
+                format!("{message}；将于 {} 重置", reset.format("%Y-%m-%d %H:%M")),
+                (reset - now).num_seconds().max(1),
+            )
+        };
+        if let Some(limit) = token_limit {
+            if used + pending + estimate > limit {
+                return Err(refuse(format!(
+                    "客户端 Key「{name}」{}Token 已用 {used}，在途 {pending}，本次约 {estimate}，超过上限 {limit}",
+                    window.label()
+                )));
+            }
+        }
+        if let Some(limit) = cost_limit {
+            if cost >= limit {
+                return Err(refuse(format!("客户端 Key「{name}」{}费用已达 ${cost:.4}，上限 ${limit:.2}", window.label())));
+            }
+        }
+    }
+    *map.entry((name.to_string(), day.clone())).or_insert(0) += estimate;
+    Ok(Some(Reservation { name: name.to_string(), day, estimate, routed }))
+}
+
 #[cfg(test)]
 #[cfg(test)]
 #[cfg(test)]
@@ -268,6 +385,7 @@ pub(crate) fn settle(conn: &Connection, reservation: &Reservation, actual: Optio
 }
 
 /// 同 [`settle`]，另记这次的费用（美元）。
+#[cfg(test)]
 pub(crate) fn settle_with_cost(conn: &Connection, reservation: &Reservation, actual: Option<i64>, cost: Option<f64>) {
     if let Ok(mut map) = INFLIGHT.lock() {
         let key = (reservation.name.clone(), reservation.day.clone());
@@ -544,8 +662,71 @@ fn usage_of(value: &Value) -> Option<ObservedUsage> {
 
 /* ───────────────────────── 计量响应流：结束（或中断）时回冲 ───────────────────────── */
 
-type Db = std::sync::Arc<Mutex<Connection>>;
+pub(crate) type Db = std::sync::Arc<Mutex<Connection>>;
 
+pub(crate) fn settle_from_meter(
+    reservation: Reservation,
+    db: Db,
+    meter: &mut UsageMeter,
+    success: bool,
+) {
+    let actual = meter.finish().or(if success { None } else { Some(0) });
+    let (input, output) = meter.parts();
+    let semantics = meter.input_semantics_str();
+    let cache_read = meter.cache_read();
+    let cache_write = meter.cache_write();
+    let cache_write_1h = meter.cache_write_1h().unwrap_or(0);
+    let tool = meter.tool().unwrap_or(0);
+    let has_usage = meter.has_usage();
+    let routed = reservation.routed.lock().ok().and_then(|cell| cell.clone());
+    release_reservation_inflight(&reservation);
+    let charged = actual.unwrap_or(reservation.estimate).max(0);
+    record_pending_spend(&reservation.name, &reservation.day, charged, 0);
+    crate::gateway::route_log::submit_db_op(&db, move |conn| {
+        let cost = match (routed, has_usage) {
+            (Some(target), true) => {
+                let mut resolver = crate::pricing::PriceResolver::load(conn);
+                resolver
+                    .price_request(&crate::pricing::PriceRequest {
+                        platform: &target.platform,
+                        model: Some(&target.model),
+                        upstream_model: None,
+                        served_model: None,
+                        connection_id: Some(target.connection_id.as_str()),
+                        input_semantics: semantics,
+                        input: Some(input.unwrap_or(0)),
+                        output: Some(output.unwrap_or(0)),
+                        cache_read,
+                        cache_write,
+                        cache_write_1h,
+                        reasoning: 0,
+                        tool,
+                        at: chrono::Utc::now(),
+                    })
+                    .cost
+            }
+            _ => None,
+        };
+        let micros = cost
+            .map(|c| (c.max(0.0) * 1_000_000.0).round() as i64)
+            .unwrap_or(0);
+        if init(conn).is_ok() {
+            let _ = conn.execute(
+                "INSERT INTO gateway_key_tokens(name, day, spent, cost_micros) VALUES(?1, ?2, ?3, ?4)
+                 ON CONFLICT(name, day) DO UPDATE SET spent = spent + excluded.spent, cost_micros = cost_micros + excluded.cost_micros",
+                rusqlite::params![reservation.name, reservation.day, charged, micros],
+            );
+        }
+        let res_name = reservation.name.clone();
+        let res_day = reservation.day.clone();
+        Some(Box::new(move || {
+            finish_pending_spend(&res_name, &res_day, charged, 0);
+            crate::gateway::runtime_state::invalidate_global();
+        }))
+    });
+}
+
+#[cfg(test)]
 struct MeteredStream {
     inner: axum::body::BodyDataStream,
     meter: UsageMeter,
@@ -554,43 +735,15 @@ struct MeteredStream {
     success: bool,
 }
 
+#[cfg(test)]
 impl MeteredStream {
     fn settle_once(&mut self) {
         let Some((reservation, db)) = self.pending.take() else { return };
-        let actual = self.meter.finish().or(if self.success { None } else { Some(0) });
-        let (input, output) = self.meter.parts();
-        let routed = reservation.routed.lock().ok().and_then(|cell| cell.clone());
-        let guard = db.lock();
-        if let Ok(conn) = guard {
-            let cost = match (routed, self.meter.has_usage()) {
-                (Some(target), true) => {
-                    let mut resolver = crate::pricing::PriceResolver::load(&conn);
-                    resolver
-                        .price_request(&crate::pricing::PriceRequest {
-                            platform: &target.platform,
-                            model: Some(&target.model),
-                            upstream_model: None,
-                            served_model: None,
-                            connection_id: Some(target.connection_id.as_str()),
-                            input_semantics: self.meter.input_semantics_str(),
-                            input: Some(input.unwrap_or(0)),
-                            output: Some(output.unwrap_or(0)),
-                            cache_read: self.meter.cache_read(),
-                            cache_write: self.meter.cache_write(),
-                            cache_write_1h: self.meter.cache_write_1h().unwrap_or(0),
-                            reasoning: 0,
-                            tool: self.meter.tool().unwrap_or(0),
-                            at: chrono::Utc::now(),
-                        })
-                        .cost
-                }
-                _ => None,
-            };
-            settle_with_cost(&conn, &reservation, actual, cost);
-        }
+        settle_from_meter(reservation, db, &mut self.meter, self.success);
     }
 }
 
+#[cfg(test)]
 impl futures_util::Stream for MeteredStream {
     type Item = Result<axum::body::Bytes, axum::Error>;
 
@@ -606,6 +759,7 @@ impl futures_util::Stream for MeteredStream {
     }
 }
 
+#[cfg(test)]
 impl Drop for MeteredStream {
     /// 客户端中途断开：按已读到的用量（或预扣额）回冲，不让在途额度永久挂着。
     fn drop(&mut self) {
@@ -614,6 +768,7 @@ impl Drop for MeteredStream {
 }
 
 /// 给响应套上计量：透传字节不缓冲，结束时把预扣换成实际用量。
+#[cfg(test)]
 pub(crate) fn meter(response: axum::response::Response, reservation: Reservation, db: Db) -> axum::response::Response {
     let success = response.status().is_success();
     let (parts, body) = response.into_parts();
@@ -741,6 +896,7 @@ mod tests {
         let response = meter(upstream, reservation, db.clone());
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
         assert!(!bytes.is_empty(), "字节原样透传");
+        crate::gateway::route_log::flush();
         assert_eq!(spent(&db.lock().unwrap(), "k-stream", &day).unwrap(), 42);
         assert_eq!(inflight("k-stream", &day), 0, "回冲后不再占用在途额度");
     }
@@ -754,6 +910,7 @@ mod tests {
         let mut upstream = axum::response::Response::new(axum::body::Body::from("{\"error\":\"overloaded\"}"));
         *upstream.status_mut() = axum::http::StatusCode::SERVICE_UNAVAILABLE;
         drop(axum::body::to_bytes(meter(upstream, reservation, db.clone()).into_body(), usize::MAX).await.unwrap());
+        crate::gateway::route_log::flush();
         assert_eq!(spent(&db.lock().unwrap(), "k-failed", &day).unwrap(), 0);
     }
 
@@ -841,6 +998,7 @@ mod tests {
         let body = "{\"type\":\"message\",\"usage\":{\"input_tokens\":1000000,\"output_tokens\":0}}";
         let resp1 = meter(axum::response::Response::new(axum::body::Body::from(body)), res1, db.clone());
         let _ = axum::body::to_bytes(resp1.into_body(), usize::MAX).await.unwrap();
+        crate::gateway::route_log::flush();
         let (_, cost1) = spent_in(&db.lock().unwrap(), "k-conn", Window::Day, now()).unwrap();
         assert!((cost1 - 0.6).abs() < 1e-4, "连接 0.2 倍率应生效：{cost1}");
 
@@ -854,6 +1012,7 @@ mod tests {
         let res2 = reserve(&db.lock().unwrap(), "k-conn", b"{}", now(), routed_free).unwrap().unwrap();
         let resp2 = meter(axum::response::Response::new(axum::body::Body::from(body)), res2, db.clone());
         let _ = axum::body::to_bytes(resp2.into_body(), usize::MAX).await.unwrap();
+        crate::gateway::route_log::flush();
         let (spent_tokens, cost2) = spent_in(&db.lock().unwrap(), "k-conn", Window::Day, now()).unwrap();
         assert_eq!(spent_tokens, 2_000_000);
         assert!((cost2 - 0.6).abs() < 1e-4, "免费连接不应累加费用：{cost2} (day={day})");

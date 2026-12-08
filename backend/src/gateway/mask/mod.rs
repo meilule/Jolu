@@ -36,8 +36,8 @@ pub use records::{Hit, MaskRecord, PreviewHit, PreviewResult};
 pub(crate) use config::{is_local_or_lan_url, normalize_kind, MaskConfig, Policy};
 pub(crate) use records::{clear_records, on_first_mask, records, remember, settle_route, Report};
 pub(crate) use response::{
-    mask_search_query, prepare_outcome, restore_middleware, restore_response_with_record,
-    restore_search_text,
+    mask_search_query, needs_response_restore, prepare_outcome, prepare_outcome_parsed,
+    restore_middleware, restore_response_with_record, restore_search_text,
 };
 #[cfg(test)]
 pub(crate) use restore::SseRestorer;
@@ -49,10 +49,17 @@ pub(crate) const PREVIEW_MAX_BYTES: usize = 64 * 1024;
 pub(crate) static CONFIG: LazyLock<RwLock<MaskConfig>> =
     LazyLock::new(|| RwLock::new(MaskConfig::default()));
 pub(crate) static MASKER: LazyLock<Masker> = LazyLock::new(Masker::new);
+static CONFIG_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn next_config_gen() -> u64 {
+    CONFIG_GEN.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1
+}
 
 /// 应用完整脱敏配置（启动、设置保存与外部文件热重载时调用）。
-pub(crate) fn set_config(cfg: MaskConfig) {
+pub(crate) fn set_config(mut cfg: MaskConfig) {
     set_allow_list(cfg.allow.clone());
+    cfg.explicit_gen = next_config_gen();
+    cfg.recompile_words();
     if let Ok(mut guard) = CONFIG.write() {
         *guard = cfg;
     }
@@ -79,6 +86,8 @@ pub(crate) fn set_enabled(on: bool) {
         if !on {
             guard.words.clear();
         }
+        guard.explicit_gen = next_config_gen();
+        guard.recompile_words();
     }
 }
 
@@ -89,6 +98,7 @@ pub(crate) fn set_policy(policy: Policy) {
     if let Ok(mut guard) = CONFIG.write() {
         guard.actions = policy.actions;
         guard.allow = policy.allow;
+        guard.explicit_gen = next_config_gen();
     }
 }
 
@@ -221,6 +231,7 @@ impl Masker {
     }
 
     /// 语义 JSON 脱敏：非 JSON 不强脱放行原文；表锁不可写返回 `Err(())` 触发 503 拒发。
+    #[cfg(test)]
     pub(crate) fn mask_body_with_config(
         &self,
         body: &[u8],
@@ -233,6 +244,17 @@ impl Masker {
         json::mask_json_value(&self.store, &mut value, cfg, &mut report, false)?;
         let masked = (report.masked > 0).then(|| axum::body::Bytes::from(value.to_string()));
         Ok((masked, report))
+    }
+
+    /// 就地脱敏共享的 `serde_json::Value`，避免重复 JSON 反序列化。
+    pub(crate) fn mask_value_with_config(
+        &self,
+        value: &mut serde_json::Value,
+        cfg: &MaskConfig,
+    ) -> Result<(bool, Report), ()> {
+        let mut report = Report::default();
+        json::mask_json_value(&self.store, value, cfg, &mut report, false)?;
+        Ok((report.masked > 0, report))
     }
 
     #[cfg(test)]

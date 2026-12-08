@@ -1,9 +1,8 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
-import { EVENTS } from "@/lib/events"
-import { api, isTauri, listenEvent, type UpdateCheckDto } from "@/lib/api"
+import { EVENTS, type UpdateStateDto } from "@/lib/events"
+import { api, invoke, isTauri, listenEvent, type UpdateCheckDto } from "@/lib/api"
 import { i18nKey, t, useI18n } from "@/i18n"
 import {
-  AUTO_CHECK_INTERVAL_MS,
   UPDATES_ENABLED,
   isUpdateRelevant,
   needsDownload,
@@ -13,14 +12,14 @@ import {
   type UpdatePhase,
   type UpdateProgress,
 } from "@/lib/updateState"
-import { useSettings } from "@/hooks/useSettings"
 import { UpdateContext, type UpdateContextValue } from "./UpdateContextBase"
 
 /**
  * 更新状态（§更新，画布 17）。
  *
- * 启动后检查一次、之后每 30 分钟检查一次；发现新版本自动在后台下载并校验，
- * 页头按钮变绿显示版本号，点击即进入安装界面（NSIS 被动模式，装完自动重启）。
+ * 自动检查定时器和后台下载由 Rust 端（`commands/updater.rs` + `app/background.rs`）驱动，
+ * 主窗口隐藏或挂起期间仍持续工作；前端通过 `update-state-changed` / `update-download-progress`
+ * 事件与 `app_update_state` 快照同步状态，并保留手动检查、下载、取消与安装交互。
  * 浏览器预览（非 Tauri）走内置模拟流程，便于对照画布验收交互。
  *
  * Context 对象在 ./UpdateContextBase（独立文件，防 HMR 实例分裂），
@@ -29,7 +28,6 @@ import { UpdateContext, type UpdateContextValue } from "./UpdateContextBase"
 
 export { UpdateContext }
 export type { UpdateContextValue }
-
 
 const MOCK_INFO: UpdateInfo = {
   currentVersion: "0.1.0",
@@ -40,9 +38,17 @@ const MOCK_INFO: UpdateInfo = {
 
 const MOCK_TOTAL = 18.2 * 1024 * 1024
 
+function formatServerError(reason: string | null, kind: UpdateStateDto["error_kind"]): string | null {
+  if (!reason) return null
+  if (kind === "download") return t("下载更新失败：{reason}", { reason })
+  if (kind === "check") return t("检查更新失败：{reason}", { reason })
+  if (kind === "cancel") return t("取消下载失败：{reason}", { reason })
+  if (kind === "install") return t("安装更新失败：{reason}", { reason })
+  return reason
+}
+
 export function UpdateProvider({ children }: { children: ReactNode }) {
   useI18n()
-  const cfg = useSettings()
   const [phase, setPhaseState] = useState<UpdatePhase>("idle")
   const [info, setInfo] = useState<UpdateInfo | null>(null)
   const [progress, setProgress] = useState<UpdateProgress>({ downloaded: 0, total: null })
@@ -53,13 +59,13 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
   /** 下载或安装进行中（两者在后端互斥） */
   const busy = useRef(false)
   const checking = useRef(false)
-  /** 定时检查在异步回调里读取阶段，用 ref 避免闭包拿到旧值 */
+  /** 异步回调读取阶段用 ref 避免闭包拿到旧值 */
   const phaseRef = useRef<UpdatePhase>("idle")
   /** 已下载并校验的安装包版本；有更高版本时据此决定重新下载 */
   const preparedVersion = useRef<string | null>(null)
   const timers = useRef<number[]>([])
 
-  useEffect(() => () => timers.current.forEach((t) => window.clearTimeout(t)), [])
+  useEffect(() => () => timers.current.forEach((timer) => window.clearTimeout(timer)), [])
 
   const setPhase = useCallback((next: UpdatePhase) => {
     phaseRef.current = next
@@ -80,6 +86,33 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
     })
     return true
   }, [])
+
+  const applyServerState = useCallback((snap: UpdateStateDto) => {
+    if (!snap || typeof snap.phase !== "string") return
+    const nextPhase = snap.phase
+    if (nextPhase === "idle" && cancelRequested.current) {
+      cancelRequested.current = false
+      setDialogOpen(false)
+    }
+    setPhase(nextPhase)
+    if (snap.info) {
+      setInfo({
+        currentVersion: snap.info.current_version,
+        availableVersion: snap.info.available_version,
+        notes: snap.info.notes,
+        pubDate: snap.info.pub_date,
+      })
+    } else if (nextPhase !== "downloaded") {
+      setInfo(null)
+    }
+    preparedVersion.current = snap.prepared_version
+    if (nextPhase !== "downloading" || snap.progress.downloaded > 0) {
+      setProgress({ downloaded: snap.progress.downloaded, total: snap.progress.total })
+    }
+    setError(formatServerError(snap.error, snap.error_kind))
+    busy.current = nextPhase === "downloading" || nextPhase === "installing"
+    checking.current = nextPhase === "checking"
+  }, [setPhase])
 
   /** 下载并校验安装包；不打开对话框，进度在页头按钮与对话框（若已打开）中显示 */
   const download = useCallback(() => {
@@ -108,16 +141,7 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
       return
     }
     setProgress({ downloaded: 0, total: null })
-    let off: (() => void) | undefined
-    const unlisten = listenEvent(EVENTS.UPDATE_DOWNLOAD_PROGRESS, (p) => {
-      setProgress({ downloaded: p.downloaded, total: p.total })
-    })
-    void unlisten
-      .then((unsubscribe) => {
-        off = unsubscribe
-        if (cancelRequested.current) throw new Error(t("更新下载已取消"))
-        return api.downloadAppUpdate()
-      })
+    void api.downloadAppUpdate()
       .then((dto) => {
         applyCheck(dto)
         preparedVersion.current = dto.available_version
@@ -125,6 +149,7 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
       })
       .catch((reason) => {
         if (cancelRequested.current || String(reason).includes(t("更新下载已取消")) || String(reason).includes(/* i18n-ignore */ "更新下载已取消")) {
+          cancelRequested.current = false
           setError(null)
           setPhase("idle")
           setDialogOpen(false)
@@ -136,7 +161,6 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
       })
       .finally(() => {
         busy.current = false
-        off?.()
       })
   }, [applyCheck, setPhase])
 
@@ -239,22 +263,41 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
     setDismissed(info.availableVersion)
   }, [info])
 
-  const checkRef = useRef(checkNow)
-  checkRef.current = checkNow
-
-  // 启动 1 秒后检查一次，之后每 30 分钟检查一次；失败不打扰，等下一轮
+  // 订阅 Rust 后台更新状态与下载进度；主窗口首次挂载或从隐藏/挂起恢复可见时立即对齐一次快照
   useEffect(() => {
-    if (!UPDATES_ENABLED || !cfg.ready || !cfg.settings.auto_check_updates) return
-    const run = () => { void checkRef.current().catch(() => {}) }
-    const first = window.setTimeout(run, 1000)
-    // 间隔来自设置（默认 30 分钟）；0 或缺失按默认值，避免 0ms 轮询
-    const minutes = cfg.settings.update_interval_minutes ?? 0
-    const interval = window.setInterval(run, minutes > 0 ? minutes * 60_000 : AUTO_CHECK_INTERVAL_MS)
-    return () => {
-      window.clearTimeout(first)
-      window.clearInterval(interval)
+    if (!UPDATES_ENABLED || !isTauri) return
+    let stopped = false
+    const offs: Array<() => void> = []
+    const sync = () => {
+      void invoke<UpdateStateDto>("app_update_state")
+        .then((snap) => {
+          if (!stopped && snap && typeof snap.phase === "string") applyServerState(snap)
+        })
+        .catch(() => {})
     }
-  }, [cfg.ready, cfg.settings.auto_check_updates, cfg.settings.update_interval_minutes])
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") sync()
+    }
+    void listenEvent(EVENTS.UPDATE_STATE_CHANGED, (snap) => {
+      if (!stopped) applyServerState(snap)
+    }).then((unsub) => {
+      if (stopped) unsub()
+      else offs.push(unsub)
+    }).catch(() => {})
+    void listenEvent(EVENTS.UPDATE_DOWNLOAD_PROGRESS, (p) => {
+      if (!stopped) setProgress({ downloaded: p.downloaded, total: p.total })
+    }).then((unsub) => {
+      if (stopped) unsub()
+      else offs.push(unsub)
+    }).catch(() => {})
+    sync()
+    document.addEventListener("visibilitychange", onVisibility)
+    return () => {
+      stopped = true
+      document.removeEventListener("visibilitychange", onVisibility)
+      offs.forEach((off) => off())
+    }
+  }, [applyServerState])
 
   const value = useMemo<UpdateContextValue>(
     () => ({

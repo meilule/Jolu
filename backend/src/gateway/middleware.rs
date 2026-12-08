@@ -57,6 +57,7 @@ pub(crate) fn set(conn: &Connection, middleware: &Middleware) -> Result<(), Stri
         rusqlite::params![middleware.name, middleware.kind, middleware.config.to_string(), middleware.enabled as i64, middleware.sort],
     )
     .map_err(|error| error.to_string())?;
+    crate::gateway::runtime_state::invalidate_global();
     Ok(())
 }
 
@@ -64,6 +65,9 @@ pub(crate) fn delete(conn: &Connection, name: &str) -> Result<bool, String> {
     let changed = conn
         .execute("DELETE FROM gateway_middleware WHERE name = ?1", [name])
         .map_err(|error| error.to_string())?;
+    if changed > 0 {
+        crate::gateway::runtime_state::invalidate_global();
+    }
     Ok(changed > 0)
 }
 
@@ -76,6 +80,15 @@ pub(crate) struct Outcome {
     pub skipped: Vec<String>,
     /// word-guard 命中阻断词时的拒绝原因；`Some` 表示请求应当被拒发
     pub blocked: Option<String>,
+    /// 链上是否有中间件实际改动了请求体
+    pub modified: bool,
+}
+
+/// 列表里是否存在会在请求阶段运行（启用且非纯响应/JS钩子）的中间件。
+pub(crate) fn has_active_request_middleware(middlewares: &[Middleware]) -> bool {
+    middlewares
+        .iter()
+        .any(|m| m.enabled && !matches!(m.kind.as_str(), "think-tags" | "js-hook"))
 }
 
 /// 按顺序执行启用的中间件，原地改写请求体。
@@ -90,8 +103,8 @@ pub(crate) fn apply_chain(middlewares: &[Middleware], body: &mut Value) -> Outco
         }
         let result = match middleware.kind.as_str() {
             "model-map" => apply_model_map(&middleware.config, body, &mut outcome),
-            "param-override" => apply_param_override(&middleware.config, body),
-            "system-prompt" => apply_system_prompt(&middleware.config, body),
+            "param-override" => apply_param_override(&middleware.config, body, &mut outcome),
+            "system-prompt" => apply_system_prompt(&middleware.config, body, &mut outcome),
             "word-guard" => apply_word_guard(&middleware.config, body, &mut outcome),
             "think-tags" => Ok(()), // 响应侧中间件：请求阶段无事可做（见 restore_chain）
             "js-hook" => Ok(()),    // JS 钩子在 server.rs 里另走异步宿主（js_hooks.rs）
@@ -129,24 +142,28 @@ fn apply_model_map(config: &Value, body: &mut Value, outcome: &mut Outcome) -> R
     }
     outcome.mapped_from = Some(current.to_string());
     body["model"] = Value::String(target.trim().to_string());
+    outcome.modified = true;
     Ok(())
 }
 
 /// param-override：`{"set": {字段: 值}, "delete": [字段]}`，只动顶层字段。
-fn apply_param_override(config: &Value, body: &mut Value) -> Result<(), String> {
+fn apply_param_override(config: &Value, body: &mut Value, outcome: &mut Outcome) -> Result<(), String> {
     let object = body.as_object_mut().ok_or("请求体顶层不是对象")?;
     // set / delete 键存在但类型不对 = 配置错误（静默当 no-op 会掩盖写错的配置）
     if let Some(set) = config.get("set") {
         let Some(set) = set.as_object() else { return Err("param-override 的 set 不是对象".into()) };
         for (field, value) in set {
             object.insert(field.clone(), value.clone());
+            outcome.modified = true;
         }
     }
     if let Some(delete) = config.get("delete") {
         let Some(delete) = delete.as_array() else { return Err("param-override 的 delete 不是数组".into()) };
         for field in delete {
             if let Some(name) = field.as_str() {
-                object.remove(name);
+                if object.remove(name).is_some() {
+                    outcome.modified = true;
+                }
             }
         }
     }
@@ -158,7 +175,7 @@ fn apply_param_override(config: &Value, body: &mut Value) -> Result<(), String> 
 /// 命中条件：`agents` / `models` 为空表示不限，否则请求的 agent / model 要在其中。
 /// 形态兼容：Anthropic 的 `system` 是字符串或块数组；OpenAI 的 system 是 messages 里的
 /// `role: "system"`。两种都追加，且**不替换**原有系统提示（网关不该抹掉 agent 自己的指令）。
-fn apply_system_prompt(config: &Value, body: &mut Value) -> Result<(), String> {
+fn apply_system_prompt(config: &Value, body: &mut Value, outcome: &mut Outcome) -> Result<(), String> {
     let prompt = config
         .get("prompt")
         .and_then(Value::as_str)
@@ -168,13 +185,13 @@ fn apply_system_prompt(config: &Value, body: &mut Value) -> Result<(), String> {
     // Anthropic 形态：顶层 system
     match body.get_mut("system") {
         Some(Value::String(text)) => {
-            *text = format!("{text}
-
-{prompt}");
+            *text = format!("{text}\n\n{prompt}");
+            outcome.modified = true;
             return Ok(());
         }
         Some(Value::Array(blocks)) => {
             blocks.push(serde_json::json!({"type": "text", "text": prompt}));
+            outcome.modified = true;
             return Ok(());
         }
         Some(Value::Null) | None => {}
@@ -185,13 +202,13 @@ fn apply_system_prompt(config: &Value, body: &mut Value) -> Result<(), String> {
         if let Some(system) = messages.iter_mut().find(|m| m["role"] == "system") {
             match system.get_mut("content") {
                 Some(Value::String(text)) => {
-                    *text = format!("{text}
-
-{prompt}");
+                    *text = format!("{text}\n\n{prompt}");
+                    outcome.modified = true;
                     return Ok(());
                 }
                 Some(Value::Array(blocks)) => {
                     blocks.push(serde_json::json!({"type": "text", "text": prompt}));
+                    outcome.modified = true;
                     return Ok(());
                 }
                 _ => {}
@@ -199,6 +216,7 @@ fn apply_system_prompt(config: &Value, body: &mut Value) -> Result<(), String> {
         }
         // 没有任何 system 消息：插一条在最前
         messages.insert(0, serde_json::json!({"role": "system", "content": prompt}));
+        outcome.modified = true;
     }
     Ok(())
 }
@@ -231,8 +249,8 @@ fn apply_word_guard(config: &Value, body: &mut Value, outcome: &mut Outcome) -> 
             return Ok(());
         }
     }
-    if !mask.is_empty() {
-        mask_strings(body, &mask);
+    if !mask.is_empty() && mask_strings(body, &mask) {
+        outcome.modified = true;
     }
     Ok(())
 }
@@ -247,20 +265,31 @@ fn scan_strings(value: &Value, words: &[&str]) -> Option<String> {
     }
 }
 
-/// 把请求体所有字符串值里的命中词替换为 `***`。
-fn mask_strings(value: &mut Value, words: &[&str]) {
+/// 把请求体所有字符串值里的命中词替换为 `***`。返回是否发生过替换。
+fn mask_strings(value: &mut Value, words: &[&str]) -> bool {
+    let mut changed = false;
     match value {
         Value::String(text) => {
             for word in words {
                 if text.contains(word) {
                     *text = text.replace(word, "***");
+                    changed = true;
                 }
             }
         }
-        Value::Array(items) => items.iter_mut().for_each(|item| mask_strings(item, words)),
-        Value::Object(map) => map.values_mut().for_each(|item| mask_strings(item, words)),
+        Value::Array(items) => {
+            for item in items {
+                changed |= mask_strings(item, words);
+            }
+        }
+        Value::Object(map) => {
+            for item in map.values_mut() {
+                changed |= mask_strings(item, words);
+            }
+        }
         _ => {}
     }
+    changed
 }
 
 /// 响应侧中间件链（目前只有 think-tags）：

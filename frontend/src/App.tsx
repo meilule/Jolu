@@ -25,11 +25,10 @@ const MainPanelWindow = lazy(() => import("@/views/MainPanelWindow").then((modul
 
 type View = "panel" | "island" | "bot-orb" | "menu" | "tray-summary"
 
-function useTheme() {
-  const cfg = useSettings()
+function useTheme(theme: string) {
   const [previewDark, setPreviewDark] = useState(false)
   const systemDark = useSystemDark()
-  const dark = isTauri ? resolveDarkTheme(cfg.settings.theme, systemDark) : previewDark
+  const dark = isTauri ? resolveDarkTheme(theme, systemDark) : previewDark
   useEffect(() => {
     const root = document.documentElement
     const changed = root.classList.contains("dark") !== dark
@@ -45,7 +44,7 @@ function AppContent() {
   const cfg = useSettings()
   useSyncLanguage(cfg.settings.language)
   const { t, isEn } = useI18n()
-  const { dark, setDark } = useTheme()
+  const { dark, setDark } = useTheme(cfg.settings.theme)
   const params = new URLSearchParams(window.location.search)
   const initial = (params.get("window") as View) ?? "panel"
   const [view, setView] = useState<View>(initial)

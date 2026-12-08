@@ -13,6 +13,15 @@ export default defineConfig({
   build: {
     outDir: "dist",
     emptyOutDir: true,
-    rollupOptions: { input: { main: path.resolve(__dirname, "index.html"), startup: path.resolve(__dirname, "startup.html") } },
+    rollupOptions: {
+      input: {
+        main: path.resolve(__dirname, "index.html"),
+        startup: path.resolve(__dirname, "startup.html"),
+        island: path.resolve(__dirname, "island.html"),
+        botOrb: path.resolve(__dirname, "bot-orb.html"),
+        menu: path.resolve(__dirname, "menu.html"),
+        traySummary: path.resolve(__dirname, "tray-summary.html"),
+      },
+    },
   },
 })

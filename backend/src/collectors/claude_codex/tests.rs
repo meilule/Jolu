@@ -1,4 +1,5 @@
     use super::*;
+    use serde_json::Value;
     use std::io::Write;
 
     fn temp_jsonl(name: &str) -> PathBuf {
@@ -888,4 +889,88 @@
         for suffix in ["-wal", "-shm"] {
             let _ = std::fs::remove_file(workspace.with_file_name(&format!("diagnosis.db{suffix}")));
         }
+    }
+
+    #[test]
+    fn claude_persisted_tail_chain_resolves_duration_beyond_256kb_and_across_blocks() {
+        use std::io::Write;
+        let path = temp_jsonl("claude-persisted-chain");
+        let mut conn = db::open(Path::new(":memory:")).unwrap();
+        let big_pad = "x".repeat(300 * 1024);
+        {
+            let mut file = std::fs::File::create(&path).unwrap();
+            // 超过 256 KB 的超大 user 行：旧版回溯 256 KB 会截断该行；持久化父链必须能直接命中 u0。
+            writeln!(
+                file,
+                "{{\"type\":\"user\",\"uuid\":\"u0\",\"timestamp\":\"2026-11-25T10:00:00.000Z\",\"sessionId\":\"s-chain\",\"message\":{{\"content\":\"{big_pad}\"}}}}"
+            )
+            .unwrap();
+            let mut prev = "u0".to_string();
+            for i in 1..=20 {
+                let id = format!("a{i}");
+                writeln!(
+                    file,
+                    "{{\"type\":\"attachment\",\"uuid\":\"{id}\",\"parentUuid\":\"{prev}\",\"timestamp\":\"2026-11-25T10:00:01.000Z\",\"sessionId\":\"s-chain\"}}"
+                )
+                .unwrap();
+                prev = id;
+            }
+            // 未完成的第一块（无 stop_reason），跨次追加后由第二块完结
+            writeln!(
+                file,
+                "{{\"type\":\"assistant\",\"uuid\":\"m1a\",\"parentUuid\":\"{prev}\",\"apiBlockIndex\":0,\"timestamp\":\"2026-11-25T10:00:02.000Z\",\"sessionId\":\"s-chain\",\"message\":{{\"id\":\"msg_chain_1\",\"usage\":{{\"input_tokens\":10,\"output_tokens\":5}}}}}}"
+            )
+            .unwrap();
+        }
+
+        assert_eq!(scan_file(&mut conn, &path, "claude").unwrap(), 1);
+        let cp = db::get_scan_checkpoint(&conn, &path.to_string_lossy()).unwrap();
+        let extra: ClaudeScanExtra = serde_json::from_str(cp.parser_extra.as_deref().unwrap()).unwrap();
+        assert!(extra.chain.iter().any(|c| c.uuid == "u0"), "尾部父链必须包含根节点 u0");
+        assert_eq!(extra.pending_timings.len(), 1);
+
+        {
+            let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+            writeln!(
+                file,
+                "{{\"type\":\"assistant\",\"uuid\":\"m1b\",\"parentUuid\":\"m1a\",\"apiBlockIndex\":1,\"timestamp\":\"2026-11-25T10:00:04.250Z\",\"sessionId\":\"s-chain\",\"message\":{{\"id\":\"msg_chain_1\",\"stop_reason\":\"end_turn\",\"usage\":{{\"input_tokens\":10,\"output_tokens\":50}}}}}}"
+            )
+            .unwrap();
+        }
+        assert_eq!(scan_file(&mut conn, &path, "claude").unwrap(), 1);
+        let dur: Option<i64> = conn
+            .query_row("SELECT duration_ms FROM requests WHERE dedup_key = 'msg_chain_1'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(dur, Some(4250));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn parallel_cold_backfill_commits_valid_files_and_isolates_missing() {
+        let c1 = temp_jsonl("backfill-c1");
+        let c2 = temp_jsonl("backfill-c2");
+        let missing = temp_jsonl("backfill-missing");
+        std::fs::write(
+            &c1,
+            "{\"timestamp\":\"2026-09-16T00:00:00Z\",\"type\":\"assistant\",\"sessionId\":\"s1\",\"message\":{\"id\":\"m-c1\",\"usage\":{\"input_tokens\":3,\"output_tokens\":7}}}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &c2,
+            "{\"timestamp\":\"2026-09-16T00:00:01Z\",\"type\":\"turn_context\",\"payload\":{\"model\":\"gpt-5\"}}\n\
+             {\"timestamp\":\"2026-09-16T00:00:02Z\",\"type\":\"token_usage_record\",\"payload\":{\"response_id\":\"r-c2\",\"session_id\":\"s2\",\"usage\":{\"input_tokens\":11,\"output_tokens\":13,\"total_tokens\":24}}}\n",
+        )
+        .unwrap();
+
+        let mut conn = db::open(Path::new(":memory:")).unwrap();
+        let res = scan_files(
+            &mut conn,
+            vec![(c1.clone(), "claude"), (missing.clone(), "codex"), (c2.clone(), "codex")],
+        );
+        assert_eq!(res.files_scanned, 3);
+        assert_eq!(res.records_inserted, 2);
+        assert_eq!(res.errors.len(), 1);
+        assert_eq!(res.failed_sources, vec!["codex".to_string()]);
+        let _ = std::fs::remove_file(c1);
+        let _ = std::fs::remove_file(c2);
     }

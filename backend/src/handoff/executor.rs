@@ -33,7 +33,7 @@ pub struct ExecOutput {
     pub used_tools: bool,
 }
 
-pub trait Executor {
+pub trait Executor: Sync {
     fn run(&self, prompt: &str) -> Result<ExecOutput, String>;
 }
 
@@ -257,8 +257,10 @@ impl Executor for CliExecutor {
         if self.cancel.load(Ordering::Acquire) {
             return Err("已取消压缩".into());
         }
+        static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-        let dir = std::env::temp_dir().join(format!("jolu-handoff-{}-{nanos}", std::process::id()));
+        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("jolu-handoff-{}-{nanos}-{seq}", std::process::id()));
         std::fs::create_dir_all(&dir).map_err(|e| format!("创建临时目录失败：{e}"))?;
         // 设置文件放在工作目录旁边，工作目录保持为空
         let settings = (self.platform == "claude").then(|| dir.with_extension("settings.json"));

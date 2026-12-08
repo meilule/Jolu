@@ -229,12 +229,17 @@ pub(super) fn insert_records_into(conn: &Connection, recs: &[RequestRecord]) -> 
             }
             (id, delta.max(0), delta_fresh)
         } else {
+            let input_semantics = match r.platform.as_str() {
+                "claude" => "excludes_cache",
+                "codex" => "includes_cache",
+                _ => "unknown",
+            };
             conn.prepare_cached(
                 "INSERT INTO requests
                  (platform, source, dedup_key, session_id, ts, model,
                   input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, total_tokens,
-                  input_known, output_known, cache_read_known, cache_write_known, total_known, effort)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
+                  input_known, output_known, cache_read_known, cache_write_known, total_known, effort, input_semantics)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
             )?.execute(
                 params![r.platform, r.source, r.dedup_key, r.session_id, r.ts, r.model,
                     r.input_tokens.unwrap_or(0), r.output_tokens.unwrap_or(0),
@@ -242,7 +247,7 @@ pub(super) fn insert_records_into(conn: &Connection, recs: &[RequestRecord]) -> 
                     r.total_tokens.unwrap_or(0), r.input_tokens.is_some() as i32,
                     r.output_tokens.is_some() as i32, r.cache_read_tokens.is_some() as i32,
                     r.cache_write_tokens.is_some() as i32, r.total_tokens.is_some() as i32,
-                    r.effort],
+                    r.effort, input_semantics],
             )?;
             changed += 1;
             (conn.last_insert_rowid(), r.total_tokens.unwrap_or(0).max(0),
@@ -552,21 +557,22 @@ pub(crate) fn supersede_gateway_for_local(
         Option<i64>,
         Option<String>,
         Option<String>,
+        Option<String>,
     )> = conn
         .prepare_cached(
-            "SELECT id, connection_id, duration_ms, first_token_ms, status_code, upstream_model, served_model
+            "SELECT id, connection_id, duration_ms, first_token_ms, status_code, upstream_model, served_model, effort
              FROM requests
              WHERE caller_key = ?1 AND source LIKE 'gateway-%'",
         )?
         .query_map([local_dedup_key], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     if matches.is_empty() {
         return Ok(0);
     }
     let mut removed = 0usize;
-    for (gw_id, gw_conn, gw_dur, gw_first, gw_status, gw_upstream, gw_served) in matches {
+    for (gw_id, gw_conn, gw_dur, gw_first, gw_status, gw_upstream, gw_served, gw_effort) in matches {
         conn.prepare_cached(
             "UPDATE requests SET
                 connection_id = COALESCE(connection_id, ?3),
@@ -575,7 +581,8 @@ pub(crate) fn supersede_gateway_for_local(
                 first_token_ms = COALESCE(first_token_ms, ?5),
                 status_code = COALESCE(status_code, ?6),
                 upstream_model = COALESCE(upstream_model, ?7),
-                served_model = COALESCE(served_model, ?8)
+                served_model = COALESCE(served_model, ?8),
+                effort = COALESCE(effort, ?9)
              WHERE source = ?1 AND dedup_key = ?2",
         )?
         .execute(params![
@@ -587,6 +594,7 @@ pub(crate) fn supersede_gateway_for_local(
             gw_status,
             gw_upstream,
             gw_served,
+            gw_effort,
         ])?;
         conn.execute("DELETE FROM usage_events WHERE request_id = ?1", [gw_id])?;
         conn.execute("DELETE FROM request_metrics WHERE request_id = ?1", [gw_id])?;

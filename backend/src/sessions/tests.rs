@@ -543,3 +543,120 @@ use rusqlite::Connection;
         }
         assert!(checked > 0, "本机应至少找到 1 份 Antigravity transcript.jsonl");
     }
+
+    fn assert_session_list_eq(a: &SessionList, b: &SessionList, ctx: &str) {
+        assert_eq!(a.files, b.files, "{ctx} files");
+        assert_eq!(a.sessions.len(), b.sessions.len(), "{ctx} sessions.len");
+        for (i, (sa, sb)) in a.sessions.iter().zip(&b.sessions).enumerate() {
+            assert_eq!(
+                (&sa.platform, &sa.session_id, &sa.title, &sa.cwd, sa.first_ts, sa.last_ts, sa.requests),
+                (&sb.platform, &sb.session_id, &sb.title, &sb.cwd, sb.first_ts, sb.last_ts, sb.requests),
+                "{ctx} session[{i}] meta"
+            );
+            assert_eq!(
+                (sa.fresh_input, sa.cache_read, sa.cache_write, sa.output, &sa.connection_id, &sa.status, sa.has_source),
+                (sb.fresh_input, sb.cache_read, sb.cache_write, sb.output, &sb.connection_id, &sb.status, sb.has_source),
+                "{ctx} session[{i}] tokens"
+            );
+        }
+    }
+
+    #[test]
+    fn streaming_search_matches_legacy_across_64kb_utf8_boundaries_and_parallel_files() {
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("jolu-session-search-stream-{}-{nonce}", std::process::id()));
+        let folder = root.join(".claude").join("projects").join("p");
+        std::fs::create_dir_all(&folder).unwrap();
+
+        // 1) 刚好跨过 65536 字节边界的多字节中文匹配 + ASCII 大小写折叠
+        let pad = "a".repeat(65_530);
+        let boundary_file = folder.join("s-boundary.jsonl");
+        let content_boundary = format!("{pad}边界Needle测试\n");
+        std::fs::write(&boundary_file, &content_boundary).unwrap();
+        assert!(super::list::file_contains(&boundary_file, "边界needle测试"));
+        assert_eq!(
+            super::list::file_contains(&boundary_file, "边界needle测试"),
+            super::list::file_contains_legacy(&boundary_file, "边界needle测试")
+        );
+
+        // 2) 非法 UTF-8 尾部返回 false（与 read_to_string 一致）
+        let bad_utf8 = folder.join("s-bad.jsonl");
+        std::fs::write(&bad_utf8, [b'h', b'i', 0xff, b'\n']).unwrap();
+        assert!(!super::list::file_contains(&bad_utf8, "missing"));
+
+        // 3) 多文件并行（>= 4 个文件）与 session_summary 等价性
+        let mut conn = jolu_store();
+        let mut paths = vec![boundary_file.clone()];
+        for i in 0..5 {
+            let p = folder.join(format!("s-par-{i}.jsonl"));
+            let line = if i == 3 {
+                format!("{{\"type\":\"user\",\"cwd\":\"/proj/a\",\"message\":{{\"content\":\"Alpha_{i}_TARGET_中文\"}}}}\n")
+            } else {
+                format!("{{\"type\":\"user\",\"cwd\":\"/proj/b\",\"message\":{{\"content\":\"plain_{i}\"}}}}\n")
+            };
+            std::fs::write(&p, line).unwrap();
+            paths.push(p);
+        }
+
+        let mut recs = Vec::new();
+        for (idx, p) in paths.iter().enumerate() {
+            let sid = format!("s-{idx}");
+            conn.execute(
+                "INSERT INTO scan_state(path, offset, mtime, parser_session_id) VALUES(?1, 0, 0, ?2)",
+                rusqlite::params![p.to_string_lossy().as_ref(), sid],
+            ).unwrap();
+            recs.push(crate::db::RequestRecord {
+                platform: "claude".into(),
+                source: "local-session".into(),
+                dedup_key: format!("k-{idx}-a"),
+                session_id: Some(sid.clone()),
+                ts: 10_000 + idx as i64 * 1_000,
+                model: Some("claude-sonnet-4-5".into()),
+                input_tokens: Some(10),
+                output_tokens: Some(5),
+                cache_read_tokens: Some(2),
+                cache_write_tokens: Some(0),
+                total_tokens: Some(17),
+                effort: None,
+            });
+        }
+        // 混合已知与未知、同连接与未归属
+        recs.push(crate::db::RequestRecord {
+            platform: "claude".into(),
+            source: "local-session".into(),
+            dedup_key: "k-mix".into(),
+            session_id: Some("s-0".into()),
+            ts: 25_000,
+            model: Some("claude-sonnet-4-5".into()),
+            input_tokens: None,
+            output_tokens: Some(3),
+            cache_read_tokens: Some(0),
+            cache_write_tokens: Some(0),
+            total_tokens: None,
+            effort: None,
+        });
+        crate::db::insert_records(&mut conn, &recs).unwrap();
+        conn.execute("UPDATE requests SET connection_id = 'c1' WHERE session_id = 's-1'", []).unwrap();
+        crate::db::upsert_session_title(&conn, "claude", "s-0", "首条会话").unwrap();
+
+        for flt in [
+            SessionFilter { skip_external: true, ..Default::default() },
+            SessionFilter { skip_external: true, search: Some("target_中文".into()), ..Default::default() },
+            SessionFilter { skip_external: true, search: Some("边界needle".into()), ..Default::default() },
+            SessionFilter { skip_external: true, connection: Some("c1".into()), ..Default::default() },
+            SessionFilter { skip_external: true, connection: Some(UNATTRIBUTED.into()), ..Default::default() },
+            SessionFilter { skip_external: true, since: Some(14_000), ..Default::default() },
+            SessionFilter { skip_external: true, project: Some("/proj/a".into()), ..Default::default() },
+        ] {
+            let new_res = list(&conn, &flt).unwrap();
+            let old_res = super::list::list_legacy(&conn, &flt).unwrap();
+            assert_session_list_eq(&new_res, &old_res, &format!("{flt:?}"));
+        }
+
+        // 清理后等价性
+        crate::db::cleanup_history(&mut conn, 12_500).unwrap();
+        let after = SessionFilter { skip_external: true, ..Default::default() };
+        assert_session_list_eq(&list(&conn, &after).unwrap(), &super::list::list_legacy(&conn, &after).unwrap(), "after-cleanup");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }

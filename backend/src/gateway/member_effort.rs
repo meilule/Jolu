@@ -26,6 +26,47 @@ pub(crate) fn split(model: &str) -> (String, Option<String>) {
     }
 }
 
+fn normalize_effort_opt(val: Option<&Value>) -> Option<String> {
+    val.and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+}
+
+/// 从各协议请求体提取显式声明的思考强度或预算档位；无法明确判定时返回 `None`（不猜测）。
+pub(crate) fn extract_request_effort(body: &[u8]) -> Option<String> {
+    let value = serde_json::from_slice::<Value>(body).ok()?;
+    for ptr in [
+        "/reasoning_effort",
+        "/reasoning/effort",
+        "/output_config/effort",
+        "/generationConfig/thinkingConfig/thinkingLevel",
+        "/thinkingConfig/thinkingLevel",
+    ] {
+        if let Some(effort) = normalize_effort_opt(value.pointer(ptr)) {
+            return Some(effort);
+        }
+    }
+    match value.pointer("/thinking/type").and_then(Value::as_str).map(str::trim) {
+        Some("disabled") => Some("off".into()),
+        Some("enabled") => {
+            let budget = value.pointer("/thinking/budget_tokens").and_then(Value::as_i64)?;
+            if budget <= 0 {
+                return None;
+            }
+            Some(
+                match budget {
+                    ..=4096 => "low",
+                    ..=12_000 => "medium",
+                    ..=24_000 => "high",
+                    _ => "xhigh",
+                }
+                .into(),
+            )
+        }
+        _ => None,
+    }
+}
+
 /// 开启思考时各档的思考预算（magpie `budgetOf` 同值）。
 fn budget_of(effort: &str) -> i64 {
     match effort {
@@ -116,5 +157,33 @@ mod tests {
         let tiny = json!({"thinking": {"type": "enabled", "budget_tokens": 1024}, "max_tokens": 800});
         assert_eq!(run(CallerProtocol::Anthropic, tiny.clone(), "high"), tiny, "留不出 1024 的预算就不改");
         assert!(run(CallerProtocol::Anthropic, json!({"messages": []}), "high").get("thinking").is_none());
+    }
+
+    #[test]
+    fn extract_request_effort_covers_chat_responses_anthropic_and_gemini() {
+        let ex = |v: Value| extract_request_effort(v.to_string().as_bytes());
+        assert_eq!(ex(json!({"reasoning_effort": "HIGH"})).as_deref(), Some("high"));
+        assert_eq!(ex(json!({"reasoning": {"effort": "xhigh"}})).as_deref(), Some("xhigh"));
+        assert_eq!(
+            ex(json!({"thinking": {"type": "adaptive"}, "output_config": {"effort": "max"}})).as_deref(),
+            Some("max")
+        );
+        assert_eq!(
+            ex(json!({"generationConfig": {"thinkingConfig": {"thinkingLevel": "MINIMAL"}}})).as_deref(),
+            Some("minimal")
+        );
+        assert_eq!(
+            ex(json!({"thinkingConfig": {"thinkingLevel": "medium"}})).as_deref(),
+            Some("medium")
+        );
+        assert_eq!(ex(json!({"thinking": {"type": "disabled"}})).as_deref(), Some("off"));
+        assert_eq!(ex(json!({"thinking": {"type": "enabled", "budget_tokens": 4096}})).as_deref(), Some("low"));
+        assert_eq!(ex(json!({"thinking": {"type": "enabled", "budget_tokens": 10000}})).as_deref(), Some("medium"));
+        assert_eq!(ex(json!({"thinking": {"type": "enabled", "budget_tokens": 24000}})).as_deref(), Some("high"));
+        assert_eq!(ex(json!({"thinking": {"type": "enabled", "budget_tokens": 32000}})).as_deref(), Some("xhigh"));
+        // adaptive without explicit output_config.effort stays None (do not fabricate)
+        assert_eq!(ex(json!({"thinking": {"type": "adaptive"}})), None);
+        assert_eq!(ex(json!({"reasoning_effort": "  "})), None);
+        assert_eq!(extract_request_effort(b"not-json"), None);
     }
 }

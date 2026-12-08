@@ -1,12 +1,12 @@
 import { useEffect, useLayoutEffect, useSyncExternalStore } from "react"
-import { boundTForLocale, getLocale, intlLocale, resolveLocale, setLocale, subscribeLocale, type Locale } from "./core.ts"
+import { boundTForLocale, getLocaleSnapshot, intlLocale, resolveLocale, setLocale, subscribeLocale, type Locale } from "./core.ts"
 
 export * from "./core.ts"
 
-const serverSnapshot = (): Locale => "zh-CN"
+const serverSnapshot = (): string => "zh-CN"
 
 export function useLocale(): Locale {
-  return useSyncExternalStore(subscribeLocale, getLocale, serverSnapshot)
+  return useSyncExternalStore(subscribeLocale, getLocaleSnapshot, serverSnapshot) === "zh-CN" ? "zh-CN" : "en"
 }
 
 export function useI18n() {

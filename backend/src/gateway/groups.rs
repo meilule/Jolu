@@ -157,6 +157,7 @@ pub fn rename(conn: &Connection, kind: &str, id: &str, name: &str) -> Result<(),
     if changed == 0 {
         return Err("分组不存在".into());
     }
+    crate::gateway::runtime_state::invalidate_global();
     Ok(())
 }
 
@@ -169,6 +170,7 @@ pub fn delete(conn: &Connection, kind: &str, id: &str) -> Result<(), String> {
     if changed == 0 {
         return Err("分组不存在".into());
     }
+    crate::gateway::runtime_state::invalidate_global();
     Ok(())
 }
 
@@ -197,6 +199,7 @@ pub fn reorder(conn: &Connection, kind: &str, ids: &[String]) -> Result<(), Stri
         .map_err(|e| e.to_string())?;
     }
     tx.commit().map_err(|e| e.to_string())?;
+    crate::gateway::runtime_state::invalidate_global();
     Ok(())
 }
 
@@ -244,6 +247,7 @@ pub fn move_member(conn: &Connection, kind: &str, member: &str, group_id: Option
             .map_err(|e| e.to_string())?;
         }
     }
+    crate::gateway::runtime_state::invalidate_global();
     Ok(())
 }
 

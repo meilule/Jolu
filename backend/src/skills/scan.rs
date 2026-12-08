@@ -1,5 +1,5 @@
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -168,16 +168,57 @@ pub(crate) fn claude_override(path: &Path, name: &str) -> Option<String> {
     read_json_object(path).ok()?.get("skillOverrides")?.get(name)?.as_str().map(String::from)
 }
 
-/// 用户自己写的 `skillOverrides: "off"`：按设置优先级取第一个写了这个名称的文件
-/// （项目 settings.local.json > 项目 settings.json > 用户 settings.json）
-pub(crate) fn claude_tool_off(h: &Homes, spec: &ToolSpec, root: &Root, name: &str) -> bool {
-    let mut files = Vec::new();
+fn read_claude_overrides(path: &Path) -> Option<HashMap<String, String>> {
+    let obj = read_json_object(path).ok()?;
+    let overrides = obj.get("skillOverrides")?.as_object()?;
+    Some(
+        overrides
+            .iter()
+            .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+            .collect(),
+    )
+}
+
+fn claude_settings_files(h: &Homes, spec: &ToolSpec, root: &Root) -> Vec<PathBuf> {
+    let mut files = Vec::with_capacity(3);
     if let (Scope::Project, Some(p)) = (root.scope, &root.project) {
         files.push(p.join(".claude").join("settings.local.json"));
         files.push(p.join(".claude").join("settings.json"));
     }
     files.push(tool_home(h, spec).join("settings.json"));
-    files.iter().find_map(|f| claude_override(f, name)).as_deref() == Some("off")
+    files
+}
+
+/// 单次扫描内复用已读过的 `.claude/settings*.json`，避免每条 Skill 重复读盘与反序列化。
+fn claude_tool_off_cached(
+    cache: &mut HashMap<PathBuf, Option<HashMap<String, String>>>,
+    h: &Homes,
+    spec: &ToolSpec,
+    root: &Root,
+    name: &str,
+) -> bool {
+    claude_settings_files(h, spec, root)
+        .into_iter()
+        .find_map(|f| {
+            cache
+                .entry(f)
+                .or_insert_with_key(|p| read_claude_overrides(p))
+                .as_ref()?
+                .get(name)
+                .cloned()
+        })
+        .as_deref()
+        == Some("off")
+}
+
+/// 用户自己写的 `skillOverrides: "off"`：按设置优先级取第一个写了这个名称的文件
+/// （项目 settings.local.json > 项目 settings.json > 用户 settings.json）
+pub(crate) fn claude_tool_off(h: &Homes, spec: &ToolSpec, root: &Root, name: &str) -> bool {
+    claude_settings_files(h, spec, root)
+        .into_iter()
+        .find_map(|f| claude_override(&f, name))
+        .as_deref()
+        == Some("off")
 }
 
 pub(crate) fn codex_config_path(h: &Homes, spec: &ToolSpec) -> PathBuf {
@@ -274,6 +315,7 @@ pub(crate) fn collect(h: &Homes, cfg: &Config, spec: &'static ToolSpec, errors: 
         })
         .collect();
     let codex = (spec.toggle == Toggle::CodexToml).then(|| codex_disabled(&codex_config_path(h, spec)));
+    let mut claude_settings_cache: HashMap<PathBuf, Option<HashMap<String, String>>> = HashMap::new();
     let mut seen: Vec<(String, Scope)> = Vec::new();
     let mut items = Vec::new();
     for raw in &raws {
@@ -293,7 +335,7 @@ pub(crate) fn collect(h: &Homes, cfg: &Config, spec: &'static ToolSpec, errors: 
                     }
                 }
                 None if matches!(spec.toggle,Toggle::GeminiSettings|Toggle::OpenCodePermission) => match json_skill_off(h,spec,&raw.root,&name) { Ok(true)=>Some("name"),Ok(false)=>None,Err(e)=>{errors.push(ScanError{path:raw.dir.display().to_string(),reason:e});Some("tool")} },
-                None => (spec.toggle == Toggle::Park && claude_tool_off(h, spec, &raw.root, &name)).then_some("tool"),
+                None => (spec.toggle == Toggle::Park && claude_tool_off_cached(&mut claude_settings_cache, h, spec, &raw.root, &name)).then_some("tool"),
             }
         };
         let enabled = disabled_by.is_none() && spec.toggle != Toggle::None;
@@ -401,4 +443,43 @@ pub fn enabled_skills_with(h: &Homes, platform: &str, cwd: Option<&Path>) -> Res
             project: i.project,
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn claude_settings_reads_are_memoized_per_scan_pass() {
+        let root_dir = std::env::temp_dir().join(format!("jolu-skills-memo-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root_dir);
+        let project = root_dir.join("proj");
+        let proj_claude = project.join(".claude");
+        let homes = super::super::specs::homes_from(root_dir.clone(), |_| None);
+        let spec = spec("claude").unwrap();
+        let user_claude = tool_home(&homes, spec);
+        fs::create_dir_all(&proj_claude).unwrap();
+        fs::create_dir_all(&user_claude).unwrap();
+        fs::write(proj_claude.join("settings.json"), r#"{"skillOverrides":{"s1":"off"}}"#).unwrap();
+        fs::write(user_claude.join("settings.json"), r#"{"skillOverrides":{"s2":"off"}}"#).unwrap();
+        let root = Root {
+            platform: "claude",
+            scope: Scope::Project,
+            project: Some(project.clone()),
+            path: proj_claude.join("skills"),
+            readonly: false,
+            skip: vec![],
+            parked: false,
+            own: true,
+        };
+        let mut cache = HashMap::new();
+        assert!(claude_tool_off_cached(&mut cache, &homes, spec, &root, "s1"));
+        assert!(claude_tool_off_cached(&mut cache, &homes, spec, &root, "s2"));
+        assert!(!claude_tool_off_cached(&mut cache, &homes, spec, &root, "s3"));
+
+        // 删除磁盘文件后同一次扫描的缓存仍命中（证明没有重复读盘）
+        fs::remove_file(proj_claude.join("settings.json")).unwrap();
+        assert!(claude_tool_off_cached(&mut cache, &homes, spec, &root, "s1"));
+        let _ = fs::remove_dir_all(&root_dir);
+    }
 }

@@ -418,7 +418,7 @@ impl StreamTranslator {
             };
             if let Some(arguments) = call.pointer("/function/arguments").and_then(Value::as_str).filter(|a| !a.is_empty()) {
                 self.calls[position].4.push_str(arguments);
-                let (chat_index, index, ..) = self.calls[position].clone();
+                let (chat_index, index) = (self.calls[position].0, self.calls[position].1);
                 // 自由格式工具的参数是包装后的 JSON，增量没法逐字拆回原文：等结束时一次给出
                 if !self.custom.iter().any(|c| *c == self.calls[position].3) {
                     self.event(&mut out, "response.function_call_arguments.delta", json!({"item_id": format!("fc_{chat_index}"), "output_index": index, "delta": arguments}));
@@ -514,21 +514,29 @@ struct SseTranslate {
 
 impl SseTranslate {
     fn feed(&mut self, chunk: &[u8]) -> String {
+        enum Action { Ignore, Done, Value(Value) }
         let mut out = String::new();
         for byte in chunk {
             if *byte != b'\n' {
                 self.line.push(*byte);
                 continue;
             }
-            let line = std::mem::take(&mut self.line);
-            let text = String::from_utf8_lossy(&line);
-            let Some(data) = text.trim().strip_prefix("data:").map(str::trim) else { continue };
-            if data == "[DONE]" {
-                out.push_str(&self.translator.finish());
-                continue;
-            }
-            if let Ok(value) = serde_json::from_str::<Value>(data) {
-                out.push_str(&self.translator.push(&value));
+            let action = {
+                let text = String::from_utf8_lossy(&self.line);
+                match text.trim().strip_prefix("data:").map(str::trim) {
+                    None => Action::Ignore,
+                    Some("[DONE]") => Action::Done,
+                    Some(data) => match serde_json::from_str::<Value>(data) {
+                        Ok(value) => Action::Value(value),
+                        Err(_) => Action::Ignore,
+                    },
+                }
+            };
+            self.line.clear();
+            match action {
+                Action::Ignore => {}
+                Action::Done => out.push_str(&self.translator.finish()),
+                Action::Value(value) => out.push_str(&self.translator.push(&value)),
             }
         }
         out

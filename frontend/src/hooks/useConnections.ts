@@ -1,7 +1,7 @@
 import { queryCache } from "@/lib/queryCache"
 import { EVENTS } from "@/lib/events"
-import { useLatestGate } from "@/hooks/useLatestGate"
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { createLatestGate } from "@/lib/latestGate"
+import { useMemo, useSyncExternalStore } from "react"
 import { api, isTauri, listenEvent, type Candidate, type ConnectionDto } from "@/lib/api"
 import { useI18n, type t as translateFn } from "@/i18n"
 import type { Connection, ConnectionKind, PlatformId } from "@/types"
@@ -23,6 +23,17 @@ export type FetchOutcome =
   | { kind: "notfound"; message: string }
   | { kind: "mismatch"; message: string }
   | { kind: "error"; message: string }
+
+interface ConnectionsSnapshot {
+  rawDtos: ConnectionDto[]
+  candidates: Candidate[]
+  loading: boolean
+  candidateLoading: boolean
+  live: boolean
+  error: string | null
+  fetchState: Record<string, FetchState>
+  scanned: string[]
+}
 
 function toConnection(d: ConnectionDto, t: typeof translateFn): Connection {
   return {
@@ -60,151 +71,227 @@ function toConnection(d: ConnectionDto, t: typeof translateFn): Connection {
   }
 }
 
+const initialCached = queryCache.get<ConnectionDto[]>("connection-dtos")
+let initialized = initialCached !== null
+const loadGate = createLatestGate()
+const listeners = new Set<() => void>()
+
+let snapshot: ConnectionsSnapshot = {
+  rawDtos: initialCached ?? [],
+  candidates: [],
+  loading: isTauri && !initialized,
+  candidateLoading: false,
+  live: false,
+  error: null,
+  fetchState: {},
+  scanned: [],
+}
+
+let started = false
+let stopScheduled = false
+let listenGen = 0
+let unlisten: (() => void) | undefined
+let candidatesInFlight: Promise<void> | null = null
+
+function updateSnapshot(updater: (prev: ConnectionsSnapshot) => ConnectionsSnapshot): void {
+  const next = updater(snapshot)
+  if (next === snapshot) return
+  snapshot = next
+  listeners.forEach((listener) => listener())
+}
+
+function getSnapshot(): ConnectionsSnapshot {
+  return snapshot
+}
+
+// 挂载、连接变化事件、操作后都会调 reload：只认最新一次的结果（见 lib/latestGate.ts）
+async function reload(): Promise<void> {
+  if (!isTauri) return
+  const isLatest = loadGate.begin()
+  if (!initialized && !snapshot.loading) {
+    updateSnapshot((prev) => (prev.loading ? prev : { ...prev, loading: true }))
+  }
+  try {
+    const list = await api.listConnections()
+    if (!isLatest()) return
+    queryCache.set("connection-dtos", list)
+    initialized = true
+    updateSnapshot((prev) => ({
+      ...prev,
+      rawDtos: list,
+      live: true,
+      error: null,
+      loading: false,
+    }))
+  } catch (reason) {
+    if (!isLatest()) return
+    updateSnapshot((prev) => ({
+      ...prev,
+      live: false,
+      error: String(reason),
+      loading: false,
+    }))
+  }
+}
+
+async function refreshCandidates(): Promise<void> {
+  if (!isTauri) return
+  if (candidatesInFlight) return candidatesInFlight
+  updateSnapshot((prev) => ({ ...prev, candidateLoading: true }))
+  candidatesInFlight = (async () => {
+    try {
+      const candidates = await api.discoverConnections()
+      updateSnapshot((prev) => ({ ...prev, candidates }))
+    } finally {
+      candidatesInFlight = null
+      updateSnapshot((prev) => ({ ...prev, candidateLoading: false }))
+    }
+  })()
+  return candidatesInFlight
+}
+
+function start(): void {
+  if (started) return
+  started = true
+  const gen = ++listenGen
+  if (!isTauri) return
+  void listenEvent(EVENTS.CONNECTIONS_CHANGED, () => {
+    if (started && gen === listenGen) void reload()
+  })
+    .then((un) => {
+      if (!started || gen !== listenGen) {
+        un()
+        return
+      }
+      unlisten = un
+      // 先订阅再读取，避免错过数据库启动完成时的恢复通知。
+      void reload()
+    })
+    .catch((reason) => {
+      if (!started || gen !== listenGen) return
+      updateSnapshot((prev) => ({ ...prev, error: String(reason), loading: false }))
+    })
+}
+
+function stop(): void {
+  if (!started) return
+  started = false
+  listenGen++
+  loadGate.invalidate()
+  const off = unlisten
+  unlisten = undefined
+  off?.()
+}
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener)
+  stopScheduled = false
+  start()
+  return () => {
+    listeners.delete(listener)
+    if (listeners.size === 0 && !stopScheduled) {
+      stopScheduled = true
+      queueMicrotask(() => {
+        if (stopScheduled && listeners.size === 0) {
+          stopScheduled = false
+          stop()
+        }
+      })
+    }
+  }
+}
+
+/** 行内「更新」：重读本机配置刷新已有连接的 Key 与地址。失败不破坏现有连接 */
+async function fetchCreds(id: string): Promise<FetchOutcome> {
+  updateSnapshot((prev) => ({ ...prev, fetchState: { ...prev.fetchState, [id]: "loading" } }))
+  try {
+    const r = await api.fetchCredentials(id)
+    updateSnapshot((prev) => ({ ...prev, scanned: r.scanned }))
+    if (r.ok) {
+      await reload()
+      return r.changed ? { kind: "updated" } : { kind: "same" }
+    }
+    // 后端把「本机配置指向别的服务」和「压根没找到」都塞在 message 里，按关键词分流
+    return r.message.includes(/* i18n-ignore */ "不同")
+      ? { kind: "mismatch", message: r.message }
+      : { kind: "notfound", message: r.message }
+  } catch (reason) {
+    return { kind: "error", message: String(reason) }
+  } finally {
+    updateSnapshot((prev) => ({ ...prev, fetchState: { ...prev.fetchState, [id]: "idle" } }))
+  }
+}
+
+async function add(input: {
+  service?: string | null
+  protocol?: "openai" | "anthropic" | null
+  edition?: string | null
+  platform: string
+  kind: "auth" | "api"
+  name: string
+  secret?: string | null
+  base_url?: string | null
+  /** 手动添加的可选默认参数（画布 18） */
+  model?: string | null
+  effort?: string | null
+  context_1m?: boolean | null
+  serve?: boolean
+  models?: string[] | null
+}) {
+  await api.addConnection(input)
+  await reload()
+}
+
+/** 移除只断开连接，历史统计保留 */
+async function remove(id: string) {
+  await api.removeConnection(id)
+  await reload()
+}
+
+async function replaceApiKey(id: string, secret: string) {
+  await api.replaceApiKey(id, secret)
+  await reload()
+}
+
+/** 改名只动显示名称；后端会同步刷新灵动岛的名称快照 */
+async function rename(id: string, name: string) {
+  await api.renameConnection(id, name)
+  await reload()
+}
+
+async function setPaused(id: string, paused: boolean) {
+  await api.setConnectionPaused(id, paused)
+  await reload()
+}
+
+async function readLocal(platform: string, kind: "auth" | "api", name?: string, edition?: string, serve?: boolean) {
+  const summary = await api.readLocalConnections(platform, kind, name, edition, serve)
+  await reload()
+  return summary
+}
+
 export function useConnections() {
   const { t } = useI18n()
-  const [rawDtos, setRawDtos] = useState<ConnectionDto[]>(() => queryCache.get<ConnectionDto[]>("connection-dtos") ?? [])
-  const connections = useMemo(() => rawDtos.map((d) => toConnection(d, t)), [rawDtos, t])
-  const [candidates, setCandidates] = useState<Candidate[]>([])
-  const [loading, setLoading] = useState(isTauri)
-  const [candidateLoading, setCandidateLoading] = useState(false)
-  const [live, setLive] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  // 挂载、连接变化事件、操作后都会调 reload：只认最新一次的结果（见 lib/latestGate.ts）
-  const loadGate = useLatestGate()
-  const initialized = useRef(queryCache.get<ConnectionDto[]>("connection-dtos") !== null)
-  /** 每行「获取」的独立状态，按连接 id 索引 */
-  const [fetchState, setFetchState] = useState<Record<string, FetchState>>({})
-  /** 最近一次「获取」扫描过的位置，界面据此说明读取范围 */
-  const [scanned, setScanned] = useState<string[]>([])
+  const snap = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+  const connections = useMemo(() => snap.rawDtos.map((d) => toConnection(d, t)), [snap.rawDtos, t])
 
-  const reload = useCallback(async () => {
-    if (!isTauri) return
-    const isLatest = loadGate.begin()
-    if (!initialized.current) setLoading(true)
-    try {
-      const list = await api.listConnections()
-      if (!isLatest()) return
-      queryCache.set("connection-dtos", list)
-      initialized.current = true
-      setRawDtos(list)
-      setLive(true)
-      setError(null)
-    } catch (reason) {
-      if (!isLatest()) return
-      setLive(false)
-      setError(String(reason))
-    } finally {
-      if (isLatest()) setLoading(false)
-    }
-  }, [loadGate])
-
-  const refreshCandidates = useCallback(async () => {
-    if (!isTauri) return
-    setCandidateLoading(true)
-    try {
-      setCandidates(await api.discoverConnections())
-    } finally {
-      setCandidateLoading(false)
-    }
-  }, [])
-
-  useEffect(() => {
-    let disposed = false
-    let off: (() => void) | undefined
-    void listenEvent(EVENTS.CONNECTIONS_CHANGED, () => { if (!disposed) void reload() }).then((un) => {
-      if (disposed) un()
-      else {
-        off = un
-        // 先订阅再读取，避免错过数据库启动完成时的恢复通知。
-        void reload()
-      }
-    }).catch((reason) => {
-      if (!disposed) { setError(String(reason)); setLoading(false) }
-    })
-    return () => {
-      disposed = true
-      loadGate.invalidate()
-      off?.()
-    }
-  }, [reload, refreshCandidates])
-
-  /** 行内「更新」：重读本机配置刷新已有连接的 Key 与地址。失败不破坏现有连接 */
-  const fetchCreds = useCallback(
-    async (id: string): Promise<FetchOutcome> => {
-      setFetchState((s) => ({ ...s, [id]: "loading" }))
-      try {
-        const r = await api.fetchCredentials(id)
-        setScanned(r.scanned)
-        if (r.ok) {
-          await reload()
-          return r.changed ? { kind: "updated" } : { kind: "same" }
-        }
-        // 后端把「本机配置指向别的服务」和「压根没找到」都塞在 message 里，按关键词分流
-        return r.message.includes(/* i18n-ignore */ "不同")
-          ? { kind: "mismatch", message: r.message }
-          : { kind: "notfound", message: r.message }
-      } catch (reason) {
-        return { kind: "error", message: String(reason) }
-      } finally {
-        setFetchState((s) => ({ ...s, [id]: "idle" }))
-      }
-    },
-    [reload],
-  )
-
-  const add = useCallback(
-    async (input: {
-      service?: string | null
-      protocol?: "openai" | "anthropic" | null
-      edition?: string | null
-      platform: string
-      kind: "auth" | "api"
-      name: string
-      secret?: string | null
-      base_url?: string | null
-      /** 手动添加的可选默认参数（画布 18） */
-      model?: string | null
-      effort?: string | null
-      context_1m?: boolean | null
-      serve?: boolean
-      models?: string[] | null
-    }) => {
-      await api.addConnection(input)
-      await reload()
-    },
-    [reload],
-  )
-
-  /** 移除只断开连接，历史统计保留 */
-  const remove = useCallback(
-    async (id: string) => {
-      await api.removeConnection(id)
-      await reload()
-    },
-    [reload],
-  )
-
-  const replaceApiKey = useCallback(async (id: string, secret: string) => {
-    await api.replaceApiKey(id, secret)
-    await reload()
-  }, [reload])
-
-  /** 改名只动显示名称；后端会同步刷新灵动岛的名称快照 */
-  const rename = useCallback(async (id: string, name: string) => {
-    await api.renameConnection(id, name)
-    await reload()
-  }, [reload])
-
-  const setPaused = useCallback(async (id: string, paused: boolean) => {
-    await api.setConnectionPaused(id, paused)
-    await reload()
-  }, [reload])
-
-  const readLocal = useCallback(async (platform: string, kind: "auth" | "api", name?: string, edition?: string, serve?: boolean) => {
-    const summary = await api.readLocalConnections(platform, kind, name, edition, serve)
-    await reload()
-    return summary
-  }, [reload])
-
-  return { readLocal, setPaused, connections, candidates, loading, candidateLoading, live, error, reload, refreshCandidates, fetchState, scanned, fetchCreds, add, remove, replaceApiKey, rename }
+  return {
+    readLocal,
+    setPaused,
+    connections,
+    candidates: snap.candidates,
+    loading: snap.loading,
+    candidateLoading: snap.candidateLoading,
+    live: snap.live,
+    error: snap.error,
+    reload,
+    refreshCandidates,
+    fetchState: snap.fetchState,
+    scanned: snap.scanned,
+    fetchCreds,
+    add,
+    remove,
+    replaceApiKey,
+    rename,
+  }
 }

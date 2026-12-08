@@ -19,6 +19,17 @@ pub(crate) enum Conversion {
     ResponsesToAnthropic,
 }
 
+/// 原始 Responses 请求里的自由格式工具名（复用共享 `ParsedBody`）。
+pub(crate) fn original_custom_tools_parsed(parsed: &super::body::ParsedBody) -> Vec<String> {
+    if !parsed.has_tools() {
+        return Vec::new();
+    }
+    parsed
+        .dom()
+        .map(|value| crate::gateway::responses_chat::custom_tool_names(value))
+        .unwrap_or_default()
+}
+
 /// 原始 Responses 请求里的自由格式工具名。
 pub(crate) fn original_custom_tools(body: &Bytes) -> Vec<String> {
     serde_json::from_slice::<Value>(body)
@@ -34,11 +45,11 @@ pub(crate) fn wire_label(protocol: CallerProtocol) -> &'static str {
     }
 }
 
-/// 这次转发经协议转换会省略哪些服务端工具；不经「转 Chat」的路径返回 None。
-pub(crate) fn dropped_tools_note(
+/// 这次转发经协议转换会省略哪些服务端工具；复用共享 `ParsedBody`，无 `tools` 时零反序列化。
+pub(crate) fn dropped_tools_note_parsed(
     protocol: CallerProtocol,
     entry: &route::PoolEntry,
-    body: &Bytes,
+    parsed: &super::body::ParsedBody,
 ) -> Option<String> {
     let converts_to_chat = match entry.kind.as_str() {
         "api" => match (protocol, entry.protocol.as_str()) {
@@ -51,13 +62,13 @@ pub(crate) fn dropped_tools_note(
         _ => matches!(entry.platform.as_str(), "gemini" | "workbuddy" | "qoder" | "trae" | "croli" | "mimo")
             && protocol != CallerProtocol::Chat,
     };
-    if !converts_to_chat {
+    if !converts_to_chat || !parsed.has_tools() {
         return None;
     }
-    let value: Value = serde_json::from_slice(body).ok()?;
+    let value = parsed.dom()?;
     let dropped = match protocol {
-        CallerProtocol::Anthropic => crate::gateway::translate::anthropic_tools_dropped_for_chat(&value),
-        CallerProtocol::Responses => crate::gateway::responses_chat::builtin_tools_dropped_for_chat(&value),
+        CallerProtocol::Anthropic => crate::gateway::translate::anthropic_tools_dropped_for_chat(value),
+        CallerProtocol::Responses => crate::gateway::responses_chat::builtin_tools_dropped_for_chat(value),
         CallerProtocol::Chat => return None,
     };
     (!dropped.is_empty()).then(|| format!("来源不支持，已省略服务端工具：{}", dropped.join("、")))
@@ -138,16 +149,31 @@ pub(crate) fn decide_api_conversion(
     }
 }
 
+pub(crate) fn encode_api_request_parsed(
+    conversion: Conversion,
+    protocol: CallerProtocol,
+    parsed: &super::body::ParsedBody,
+    path_and_query: &str,
+) -> Result<(super::body::ParsedBody, String), Response> {
+    match conversion {
+        Conversion::None => Ok((parsed.clone(), path_and_query.to_string())),
+        _ => {
+            let (bytes, path) = encode_api_request(conversion, protocol, parsed.as_bytes(), path_and_query)?;
+            Ok((super::body::ParsedBody::from_bytes(bytes), path))
+        }
+    }
+}
+
 pub(crate) fn encode_api_request(
     conversion: Conversion,
     protocol: CallerProtocol,
-    body: &Bytes,
+    body: &[u8],
     path_and_query: &str,
 ) -> Result<(Bytes, String), Response> {
     match conversion {
-        Conversion::None => Ok((body.clone(), path_and_query.to_string())),
+        Conversion::None => Ok((Bytes::copy_from_slice(body), path_and_query.to_string())),
         Conversion::ResponsesToChat | Conversion::AnthropicToChat => {
-            let chat = to_chat_body(protocol, body, true)?;
+            let chat = to_chat_body(protocol, &Bytes::copy_from_slice(body), true)?;
             Ok((chat, crate::gateway::responses_chat::chat_path(path_and_query)))
         }
         Conversion::ChatToAnthropic | Conversion::ResponsesToAnthropic => {
@@ -175,15 +201,26 @@ pub(crate) async fn decode_api_response(
     requested_model: &str,
     original_body: &Bytes,
 ) -> Response {
+    let original = super::body::ParsedBody::from_bytes(original_body.clone());
+    decode_api_response_parsed(conversion, protocol, response, requested_model, &original).await
+}
+
+pub(crate) async fn decode_api_response_parsed(
+    conversion: Conversion,
+    protocol: CallerProtocol,
+    response: Response,
+    requested_model: &str,
+    original: &super::body::ParsedBody,
+) -> Response {
     match conversion {
         Conversion::None => response,
         Conversion::ResponsesToChat | Conversion::AnthropicToChat => {
-            from_chat_response(protocol, response, requested_model, original_body).await
+            from_chat_response(protocol, response, requested_model, &original.clone_bytes()).await
         }
         Conversion::ChatToAnthropic => crate::gateway::translate::chat_response(response, requested_model).await,
         Conversion::ResponsesToAnthropic => {
             let chat_form = crate::gateway::translate::chat_response(response, requested_model).await;
-            crate::gateway::responses_chat::response_body(chat_form, original_custom_tools(original_body)).await
+            crate::gateway::responses_chat::response_body(chat_form, original_custom_tools_parsed(original)).await
         }
     }
 }

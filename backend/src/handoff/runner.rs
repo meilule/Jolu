@@ -7,7 +7,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::session_threads::Message;
-use super::baseline::{claude_baseline, codex_baseline, NativeBaseline};
+use super::baseline::NativeBaseline;
 use super::digest::{relevant_digests, reusable, DigestRow};
 use super::executor::{
     codex_config_text, codex_mcp_audit, executor_args, fork_args, kill_tree, CliExecutor, Totals,
@@ -15,9 +15,9 @@ use super::executor::{
 use super::facts::{extract_facts, render_facts, Facts};
 use super::input::{condense, display_range, estimate_tokens, recent_start};
 use super::pipeline::{
-    check_file_name, covered_range, estimate_generate, generate, generate_forked, platform_name,
-    refine, render_local_export, render_markdown, snapshot_hash, step, suggested_file_name,
-    ChatEvent, Draft, GenerateRequest, RenderMeta,
+    check_file_name, covered_range, estimate_generate, platform_name, refine, render_local_export,
+    render_markdown, snapshot_hash, step, suggested_file_name, ChatEvent, Draft, GenerateRequest,
+    RenderMeta,
 };
 use super::prompts::refine_prompt;
 use super::store::{
@@ -136,29 +136,57 @@ pub(crate) struct ChatPayload {
     pub(crate) event: ChatEvent,
 }
 
-/// 读出会话：源文件、详细解析的消息、工作目录；源文件不存在时为 None
+/// 读出会话：源文件、详细解析的消息、工作目录、原工具摘要（单次扫描文件，不重复读盘）；源文件不存在时为 None
 pub(crate) struct Loaded {
     pub(crate) path: PathBuf,
-    pub(crate) lines: Vec<String>,
     pub(crate) messages: Vec<Message>,
     pub(crate) cwd: Option<String>,
+    pub(crate) native: Option<NativeBaseline>,
+}
+
+fn extract_cwd_from_lines(lines: &[String]) -> Option<String> {
+    if crate::validation::isolated() {
+        return None;
+    }
+    #[derive(serde::Deserialize)]
+    struct Payload<'a> {
+        #[serde(borrow)]
+        cwd: Option<std::borrow::Cow<'a, str>>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Line<'a> {
+        #[serde(borrow)]
+        cwd: Option<std::borrow::Cow<'a, str>>,
+        #[serde(borrow)]
+        payload: Option<Payload<'a>>,
+    }
+    lines.iter().take(400).find_map(|line| {
+        if !line.contains("\"cwd\"") {
+            return None;
+        }
+        let parsed: Line<'_> = serde_json::from_str(line).ok()?;
+        parsed
+            .cwd
+            .or_else(|| parsed.payload.and_then(|p| p.cwd))
+            .map(|c| c.into_owned())
+    })
 }
 
 pub(crate) fn load_session(db: &Shared, platform: &str, session_id: &str) -> Result<Option<Loaded>, String> {
     let path = with_conn(db, |c| crate::session_threads::source_path(c, platform, session_id).map_err(|e| e.to_string()))?;
     let Some(path) = path else { return Ok(None) };
     let lines = crate::session_threads::read_lines(&path)?;
+    let cwd = extract_cwd_from_lines(&lines);
     let messages = crate::session_threads::parse_detail(platform, &lines);
-    let cwd = crate::session_threads::read_cwd(&path);
-    Ok(Some(Loaded { path, lines, messages, cwd }))
+    let native = native_if_missing_lines(platform, &lines);
+    Ok(Some(Loaded { path, messages, cwd, native }))
 }
 
-/// 原工具摘要只在压缩前的原文读不到时使用
-pub(crate) fn native_if_missing(platform: &str, lines: &[String]) -> Option<NativeBaseline> {
-    let text = lines.join("\n");
+/// 原工具摘要只在压缩前的原文读不到时使用（直接扫描行切片，不再拼接整份文本）
+pub(crate) fn native_if_missing_lines(platform: &str, lines: &[String]) -> Option<NativeBaseline> {
     let b = match platform {
-        "claude" => claude_baseline(&text),
-        "codex" => codex_baseline(&text),
+        "claude" => crate::handoff::baseline::claude_baseline_lines(lines),
+        "codex" => crate::handoff::baseline::codex_baseline_lines(lines),
         _ => None,
     }?;
     b.raw_missing().then_some(b)
@@ -209,7 +237,7 @@ pub(crate) async fn cmd_state(app: AppHandle, platform: String, session_id: Stri
             0
         } else {
             let facts = extract_facts(&loaded.messages, loaded.cwd.as_deref().map(Path::new), Some(&loaded.path));
-            estimate_generate(&msgs, &stored, &render_facts(&facts), native_if_missing(&platform, &loaded.lines).as_ref())
+            estimate_generate(&msgs, &stored, &render_facts(&facts), loaded.native.as_ref())
         };
         let digest_covered_to = reused.last().map(|r| r.to_idx + 1).unwrap_or(0);
         Ok(HandoffState {
@@ -265,8 +293,9 @@ pub(crate) async fn cmd_start(app: AppHandle, platform: String, session_id: Stri
         let facts = extract_facts(&loaded.messages, loaded.cwd.as_deref().map(Path::new), Some(&loaded.path));
         let stored = with_conn(&db, |c| load_digests(c, &platform, &session_id).map_err(|e| e.to_string()))?;
         let previous = with_conn(&db, |c| latest_handoff(c, &platform, &session_id).map_err(|e| e.to_string()))?.map(HandoffRecord::previous);
-        let native = native_if_missing(&platform, &loaded.lines);
-        let snapshot = snapshot_hash(&condense(&loaded.messages));
+        let native = loaded.native;
+        let msgs = condense(&loaded.messages);
+        let snapshot = snapshot_hash(&msgs);
 
         let job_id = format!("handoff-{}-{}", now_ms(), JOB_SEQ.fetch_add(1, Ordering::AcqRel));
         let job = Job {
@@ -299,7 +328,7 @@ pub(crate) async fn cmd_start(app: AppHandle, platform: String, session_id: Stri
         let id = job_id.clone();
         std::thread::Builder::new()
             .name("jolu-handoff".into())
-            .spawn(move || run_generate(app2, db, id, exec, req, forked))
+            .spawn(move || run_generate(app2, db, id, exec, req, msgs, forked))
             .map_err(|e| format!("启动压缩失败：{e}"))?;
         Ok(job_id)
     })
@@ -324,18 +353,19 @@ pub(crate) fn forward(app: &AppHandle, db: &Shared, job_id: &str, event: ChatEve
     }
 }
 
-pub(crate) fn run_generate(app: AppHandle, db: Shared, job_id: String, exec: CliExecutor, req: GenerateRequest, forked: bool) {
-    let (platform, session_id) = (req.platform.clone(), req.session_id.clone());
-    let messages = req.messages.clone();
+pub(crate) fn run_generate(app: AppHandle, db: Shared, job_id: String, exec: CliExecutor, req: GenerateRequest, msgs: Vec<crate::handoff::input::CondensedMsg>, forked: bool) {
     let emit = |event: ChatEvent| forward(&app, &db, &job_id, event);
     if exec.platform == "codex" {
         if let Some(note) = codex_mcp_audit(codex_config_text().as_deref()) {
             emit(step(note, 0, 0));
         }
     }
-    let result = if forked { generate_forked(&exec, req, &emit) } else { generate(&exec, req, &emit) };
-    let digests = with_conn(&db, |c| load_digests(c, &platform, &session_id).map_err(|e| e.to_string())).unwrap_or_default();
-    let msgs = condense(&messages);
+    let result = if forked {
+        crate::handoff::pipeline::generate_forked_borrowed(&exec, &req, &emit)
+    } else {
+        crate::handoff::pipeline::generate_with_condensed(&exec, &req, &msgs, &emit)
+    };
+    let digests = with_conn(&db, |c| load_digests(c, &req.platform, &req.session_id).map_err(|e| e.to_string())).unwrap_or_default();
     let active = reusable(&digests, &msgs, msgs.len()).0;
     let _ = with_job(&job_id, |job| {
         job.busy = false;
@@ -584,7 +614,7 @@ pub(crate) async fn cmd_render(app: AppHandle, platform: String, session_id: Str
             covered_to: latest.meta.covered_to,
             created_ms: latest.meta.created_ms,
             version: Some(latest.meta.version),
-            native_note: native_if_missing(&platform, &lines).is_some(),
+            native_note: native_if_missing_lines(&platform, &lines).is_some(),
         };
         Ok(render_markdown(&latest.narrative_md, &latest.facts, &meta))
     })

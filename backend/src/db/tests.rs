@@ -1488,3 +1488,270 @@ use rusqlite::{params, Connection};
             assert_eq!(live.active_sessions[0].state, "running");
         }
     }
+
+    #[test]
+    fn schema_user_version_gates_repeat_init_and_expression_indexes_are_used() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        init(&conn).unwrap();
+        let ver: i32 = conn.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+        assert!(ver >= 1);
+
+        let plan_all: String = conn
+            .prepare("EXPLAIN QUERY PLAN SELECT session_id FROM requests WHERE (ts + COALESCE(duration_ms, 0)) >= 100")
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(3))
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(plan_all.contains("idx_requests_end_ts"), "全平台应命中表达式索引：{plan_all}");
+
+        let plan_plat: String = conn
+            .prepare("EXPLAIN QUERY PLAN SELECT session_id FROM requests WHERE (ts + COALESCE(duration_ms, 0)) >= 100 AND platform = 'claude'")
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(3))
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(plan_plat.contains("idx_requests_platform_end_ts"), "单平台应命中复合表达式索引：{plan_plat}");
+
+        // 插入记录并验证 zcode 混合态分支（含无 session_id、running、done、跨 duration 长请求）
+        let now = Local::now().timestamp_millis();
+        let old = now - 600_000;
+        let rec = |key: &str, plat: &str, sid: Option<&str>, ts: i64, tot: i64| RequestRecord {
+            platform: plat.into(),
+            source: "local".into(),
+            dedup_key: key.into(),
+            session_id: sid.map(str::to_string),
+            ts,
+            model: None,
+            input_tokens: Some(tot),
+            output_tokens: Some(0),
+            cache_read_tokens: Some(0),
+            cache_write_tokens: Some(0),
+            total_tokens: Some(tot),
+            effort: None,
+        };
+        insert_records(
+            &mut conn,
+            &[
+                rec("z-null", "zcode", None, now, 11),
+                rec("z-old-run", "zcode", Some("s-run"), old, 22),
+                rec("t-dur", "trae", Some("s-dur"), old, 33),
+            ],
+        )
+        .unwrap();
+        conn.execute("UPDATE requests SET duration_ms = 650000 WHERE dedup_key = 't-dur'", []).unwrap();
+        set_session_activity(&conn, "zcode", "s-run", "running", now - 2_000).unwrap();
+
+        let z_live = live_usage(&conn, "zcode", None).unwrap();
+        assert_eq!(z_live.active_sessions.len(), 2);
+        assert!(z_live.active_sessions.iter().any(|s| s.session_id == "s-run" && s.state == "running"));
+        assert!(z_live.active_sessions.iter().any(|s| s.session_id.is_empty() && s.delta_tokens == 11));
+
+        let t_live = live_usage(&conn, "trae", None).unwrap();
+        assert_eq!(t_live.active_sessions.len(), 1);
+        assert_eq!(t_live.active_sessions[0].session_id, "s-dur");
+
+        let all_live = live_usage(&conn, "all", None).unwrap();
+        assert!(all_live.active_sessions.iter().any(|s| s.session_id == "s-dur"));
+    }
+
+    #[test]
+    fn v2_migration_sets_mmap_rebuilds_usage_events_and_keeps_rollups_consistent() {
+        let root = std::env::temp_dir().join(format!(
+            "jolu-v2-migrate-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("usage.db");
+
+        // 模拟 user_version=1 旧库：usage_events 无 AUTOINCREMENT，带旧触发器，无 rollup / session_summary
+        {
+            let raw = Connection::open(&path).unwrap();
+            raw.execute_batch(
+                "CREATE TABLE requests (
+                    id INTEGER PRIMARY KEY, platform TEXT NOT NULL, source TEXT NOT NULL,
+                    dedup_key TEXT NOT NULL, session_id TEXT, ts INTEGER NOT NULL, model TEXT,
+                    input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0,
+                    cache_read_tokens INTEGER NOT NULL DEFAULT 0, cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+                    total_tokens INTEGER NOT NULL DEFAULT 0,
+                    input_known INTEGER NOT NULL DEFAULT 1, output_known INTEGER NOT NULL DEFAULT 1,
+                    cache_read_known INTEGER NOT NULL DEFAULT 1, cache_write_known INTEGER NOT NULL DEFAULT 1,
+                    total_known INTEGER NOT NULL DEFAULT 1,
+                    effort TEXT, duration_ms INTEGER, first_token_ms INTEGER, status_code INTEGER,
+                    native_outcome TEXT, input_semantics TEXT NOT NULL DEFAULT 'unknown',
+                    connection_id TEXT, attribution_source TEXT, provider_key TEXT,
+                    upstream_model TEXT, served_model TEXT, cache_write_1h_tokens INTEGER NOT NULL DEFAULT 0,
+                    caller_key TEXT,
+                    UNIQUE(source, dedup_key)
+                 );
+                 CREATE TABLE usage_events (
+                    id INTEGER PRIMARY KEY, request_id INTEGER NOT NULL, platform TEXT NOT NULL,
+                    session_id TEXT, ts INTEGER NOT NULL, delta_total INTEGER NOT NULL, delta_fresh INTEGER,
+                    FOREIGN KEY(request_id) REFERENCES requests(id)
+                 );
+                 CREATE TABLE event_sequence(singleton INTEGER PRIMARY KEY CHECK(singleton=1), value INTEGER NOT NULL);
+                 INSERT INTO requests(id, platform, source, dedup_key, session_id, ts, model, input_tokens, output_tokens, total_tokens, input_semantics)
+                   VALUES(1, 'claude', 'local-session', 'k1', 's1', 3600000, 'claude-sonnet-4-5', 100, 20, 120, 'excludes_cache');
+                 INSERT INTO usage_events(id, request_id, platform, session_id, ts, delta_total, delta_fresh)
+                   VALUES(1, 1, 'claude', 's1', 3600000, 120, 120);
+                 INSERT INTO event_sequence(singleton, value) VALUES(1, 5);
+                 PRAGMA user_version = 1;",
+            )
+            .unwrap();
+        }
+
+        let mut writer = open(&path).unwrap();
+        let reader = open_reader(&path).unwrap();
+        let ver: i32 = writer.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+        assert_eq!(ver, 2);
+        let mmap_w: i64 = writer.pragma_query_value(None, "mmap_size", |r| r.get(0)).unwrap();
+        let mmap_r: i64 = reader.pragma_query_value(None, "mmap_size", |r| r.get(0)).unwrap();
+        assert!(mmap_w >= 0 && mmap_r >= 0);
+
+        // usage_events 升级为 AUTOINCREMENT，且保留旧序列上限 5
+        let ue_sql: String = writer
+            .query_row("SELECT sql FROM sqlite_master WHERE type='table' AND name='usage_events'", [], |r| r.get(0))
+            .unwrap();
+        assert!(ue_sql.to_ascii_uppercase().contains("AUTOINCREMENT"));
+
+        let c0 = live_usage(&reader, "claude", None).unwrap().cursor;
+        assert_eq!(c0, 5);
+
+        // 插入新行后 cursor 应严格大于 5（跳过已删除游标间隙）
+        insert_records(
+            &mut writer,
+            &[RequestRecord {
+                platform: "claude".into(),
+                source: "local-session".into(),
+                dedup_key: "k2".into(),
+                session_id: Some("s1".into()),
+                ts: 7_200_000,
+                model: Some("claude-sonnet-4-5".into()),
+                input_tokens: Some(40),
+                output_tokens: Some(10),
+                cache_read_tokens: Some(0),
+                cache_write_tokens: Some(0),
+                total_tokens: Some(50),
+                effort: None,
+            }],
+        )
+        .unwrap();
+        let after_ins = live_usage(&reader, "claude", Some(c0)).unwrap();
+        assert!(after_ins.cursor > c0);
+        assert_eq!(after_ins.delta_tokens, 50);
+
+        // 删除后 cursor 再次递增，再插入仍被 delta 捕到
+        writer.execute("DELETE FROM usage_events WHERE id = ?1", [after_ins.cursor]).unwrap();
+        let after_del = live_usage(&reader, "claude", Some(after_ins.cursor)).unwrap();
+        assert!(after_del.cursor > after_ins.cursor);
+
+        // 原生 SQL 插入触发 legacy_input_semantics 时，rollup 与 session_summary 仍应同步到 excludes_cache
+        writer
+            .execute(
+                "INSERT INTO requests(platform, source, dedup_key, session_id, ts, model, input_tokens, output_tokens, total_tokens)
+                 VALUES('claude', 'raw', 'k-raw', 's-raw', 3600000, 'claude-sonnet-4-5', 30, 10, 40)",
+                [],
+            )
+            .unwrap();
+        let (rollup_cnt, rollup_fresh): (i64, i64) = writer
+            .query_row(
+                "SELECT COALESCE(SUM(requests), 0), COALESCE(SUM(fresh_input_sum), 0)
+                 FROM usage_utc_hourly_rollup
+                 WHERE hour_utc = 1 AND platform = 'claude' AND input_semantics = 'excludes_cache'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((rollup_cnt, rollup_fresh), (2, 130));
+        let raw_ses_fresh: i64 = writer
+            .query_row(
+                "SELECT fresh_input_sum FROM session_summary WHERE platform='claude' AND session_id='s-raw'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(raw_ses_fresh, 30);
+
+        // 清理旧数据同步维护 rollup 与 session_summary
+        cleanup_history(&mut writer, 5_000_000).unwrap();
+        let rollup_reqs: i64 = writer
+            .query_row("SELECT COALESCE(SUM(requests), 0) FROM usage_utc_hourly_rollup", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rollup_reqs, 1);
+        let ses_reqs: i64 = writer
+            .query_row("SELECT req_count FROM session_summary WHERE platform='claude' AND session_id='s1'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ses_reqs, 1);
+
+        // 幂等重开
+        drop(reader);
+        drop(writer);
+        let reopened = open(&path).unwrap();
+        assert_eq!(
+            reopened.query_row("SELECT COALESCE(SUM(requests), 0) FROM usage_utc_hourly_rollup", [], |r| r.get::<_, i64>(0)).unwrap(),
+            1
+        );
+        drop(reopened);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn supersede_gateway_for_local_preserves_effort_without_overwriting_local_effort() {
+        let mut conn = open(std::path::Path::new(":memory:")).unwrap();
+        conn.execute(
+            "INSERT INTO requests(platform, source, dedup_key, caller_key, ts, effort, connection_id)
+             VALUES
+               ('claude', 'gateway-api', 'gw-k1', 'msg_sup_1', 1000, 'xhigh', 'c-1'),
+               ('claude', 'gateway-api', 'gw-k2', 'msg_sup_2', 2000, 'low', 'c-1')",
+            [],
+        )
+        .unwrap();
+
+        insert_records(
+            &mut conn,
+            &[
+                RequestRecord {
+                    platform: "claude".into(),
+                    source: LOCAL_SESSION_SOURCE.into(),
+                    dedup_key: "msg_sup_1".into(),
+                    session_id: Some("s1".into()),
+                    ts: 1000,
+                    model: Some("claude-opus-5-5".into()),
+                    input_tokens: Some(10),
+                    output_tokens: Some(5),
+                    cache_read_tokens: None,
+                    cache_write_tokens: None,
+                    total_tokens: Some(15),
+                    effort: None,
+                },
+                RequestRecord {
+                    platform: "claude".into(),
+                    source: LOCAL_SESSION_SOURCE.into(),
+                    dedup_key: "msg_sup_2".into(),
+                    session_id: Some("s1".into()),
+                    ts: 2000,
+                    model: Some("claude-opus-5-5".into()),
+                    input_tokens: Some(10),
+                    output_tokens: Some(5),
+                    cache_read_tokens: None,
+                    cache_write_tokens: None,
+                    total_tokens: Some(15),
+                    effort: Some("high".into()),
+                },
+            ],
+        )
+        .unwrap();
+
+        let e1: Option<String> = conn
+            .query_row("SELECT effort FROM requests WHERE source='local-session' AND dedup_key='msg_sup_1'", [], |r| r.get(0))
+            .unwrap();
+        let e2: Option<String> = conn
+            .query_row("SELECT effort FROM requests WHERE source='local-session' AND dedup_key='msg_sup_2'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(e1.as_deref(), Some("xhigh"));
+        assert_eq!(e2.as_deref(), Some("high"), "本机已有 effort 时不被网关值覆盖");
+    }

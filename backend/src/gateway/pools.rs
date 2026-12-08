@@ -115,6 +115,7 @@ pub fn set_models(
         params![pool_slug, disabled_json, manual_json],
     )
     .map_err(|e| e.to_string())?;
+    crate::gateway::runtime_state::invalidate_global();
     Ok(())
 }
 
@@ -236,6 +237,7 @@ pub fn prioritize_connection(conn: &Connection, connection_id: &str) -> Result<S
         rank += 1;
     }
     tx.commit().map_err(|e| e.to_string())?;
+    crate::gateway::runtime_state::invalidate_global();
     Ok(effective)
 }
 

@@ -4,21 +4,27 @@
 //! - 原值映射表只在进程内存，绝不落盘；上限 `MAX_VALUES`（200,000），超限淘汰一半并重建索引；
 //! - `sent_known` 双代冻结表保护 Prompt Cache 前缀，防止新学到的秘密回溯改写历史消息。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
-use std::sync::{LazyLock, Mutex, RwLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, RwLock};
 
+use regex::{RegexSet, RegexSetBuilder};
 use sha2::{Digest, Sha256};
 
+use super::records::Hit;
 use super::shape::{is_shape_eligible_kind, shaped_for};
 
 pub(crate) const MAX_VALUES: usize = 200_000;
 pub(crate) const SENT_GEN_LIMIT: usize = 65_536;
 pub(crate) const MIN_KNOWN_LEN: usize = 8;
+pub(crate) const BLOCK_CACHE_MIN_BYTES: usize = 512;
+pub(crate) const BLOCK_LRU_CAP: usize = 2048;
 
 const BASE32_LOWER: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
 
 static SECRET_KEY: LazyLock<RwLock<[u8; 32]>> = LazyLock::new(|| RwLock::new(random_key()));
+static SECRET_KEY_GEN: AtomicU64 = AtomicU64::new(1);
 
 fn random_key() -> [u8; 32] {
     let mut key = [0u8; 32];
@@ -67,6 +73,7 @@ pub(crate) fn init_key(data_dir: &Path) {
             if let Ok(mut guard) = SECRET_KEY.write() {
                 *guard = key;
             }
+            SECRET_KEY_GEN.fetch_add(1, Ordering::AcqRel);
             return;
         }
     }
@@ -83,6 +90,7 @@ pub(crate) fn init_key(data_dir: &Path) {
     if let Ok(mut guard) = SECRET_KEY.write() {
         *guard = key;
     }
+    SECRET_KEY_GEN.fetch_add(1, Ordering::AcqRel);
 }
 
 pub(crate) fn current_key() -> [u8; 32] {
@@ -140,6 +148,12 @@ pub(crate) struct KnownEntry {
     pub placeholder: String,
 }
 
+/// 已脱敏已知字面量的预编译单次多模式匹配器（`known_gen` 脏标记失效重建）。
+pub(crate) struct KnownMatcher {
+    pub set: Option<RegexSet>,
+    pub entries: Vec<(String, String, bool)>,
+}
+
 #[derive(Default)]
 pub(crate) struct StoreInner {
     /// 占位符或保形假值 -> 原值
@@ -150,6 +164,89 @@ pub(crate) struct StoreInner {
     pub kinds: HashSet<String>,
     /// 原值（长度 >= MIN_KNOWN_LEN 且非 TERM）-> (kind, 占位符)
     pub known: HashMap<String, KnownEntry>,
+    pub known_matcher: Option<Arc<KnownMatcher>>,
+    pub known_dirty: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct BlockCacheKey {
+    pub config_gen: u64,
+    pub key_gen: u64,
+    pub text_hash: [u8; 32],
+    pub len: usize,
+    pub escaped: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct CachedBlock {
+    pub masked_text: Option<String>,
+    pub hits: Vec<Hit>,
+    pub masked: usize,
+    pub warned: usize,
+    pub blocked: Vec<String>,
+    pub seen: Vec<(String, String)>,
+}
+
+/// 基于访问时间戳的有界 LRU 缓存（供 `freeze == true` 且 >= 512 B 历史块复用脱敏文本与命中摘要）。
+#[derive(Default)]
+struct BlockLru {
+    map: HashMap<BlockCacheKey, (u64, CachedBlock)>,
+    order: VecDeque<(BlockCacheKey, u64)>,
+    next_stamp: u64,
+}
+
+impl BlockLru {
+    fn compact(&mut self) {
+        let mut live: Vec<(u64, BlockCacheKey)> = self
+            .map
+            .iter()
+            .map(|(k, (s, _))| (*s, k.clone()))
+            .collect();
+        live.sort_unstable_by_key(|(s, _)| *s);
+        self.order.clear();
+        for (s, k) in live {
+            self.order.push_back((k, s));
+        }
+    }
+
+    fn get(&mut self, key: &BlockCacheKey) -> Option<CachedBlock> {
+        let (out, stamp) = {
+            let (stamp, val) = self.map.get_mut(key)?;
+            self.next_stamp = self.next_stamp.wrapping_add(1);
+            *stamp = self.next_stamp;
+            (val.clone(), *stamp)
+        };
+        self.order.push_back((key.clone(), stamp));
+        if self.order.len() > BLOCK_LRU_CAP * 4 {
+            self.compact();
+        }
+        Some(out)
+    }
+
+    fn put(&mut self, key: BlockCacheKey, val: CachedBlock) {
+        if !self.map.contains_key(&key) {
+            while self.map.len() >= BLOCK_LRU_CAP {
+                let Some((old_key, old_stamp)) = self.order.pop_front() else {
+                    break;
+                };
+                if self.map.get(&old_key).is_some_and(|(s, _)| *s == old_stamp) {
+                    self.map.remove(&old_key);
+                }
+            }
+        }
+        self.next_stamp = self.next_stamp.wrapping_add(1);
+        let stamp = self.next_stamp;
+        self.order.push_back((key.clone(), stamp));
+        self.map.insert(key, (stamp, val));
+        if self.order.len() > BLOCK_LRU_CAP * 4 {
+            self.compact();
+        }
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.map.len()
+    }
 }
 
 /// Prompt Cache 冻结表：记录某段文本首次发送时命中的 `known` 区间（仅存区间与种类，不存原值）。
@@ -181,16 +278,20 @@ impl SentKnown {
 
 pub(crate) struct MaskStore {
     key: Option<[u8; 32]>,
+    local_key_gen: AtomicU64,
     pub(crate) inner: Mutex<StoreInner>,
     sent_known: Mutex<SentKnown>,
+    block_cache: Mutex<BlockLru>,
 }
 
 impl MaskStore {
     pub(crate) fn new() -> Self {
         Self {
             key: None,
+            local_key_gen: AtomicU64::new(1),
             inner: Mutex::new(StoreInner::default()),
             sent_known: Mutex::new(SentKnown::default()),
+            block_cache: Mutex::new(BlockLru::default()),
         }
     }
 
@@ -198,8 +299,44 @@ impl MaskStore {
     pub(crate) fn with_key(key: [u8; 32]) -> Self {
         Self {
             key: Some(key),
+            local_key_gen: AtomicU64::new(1),
             inner: Mutex::new(StoreInner::default()),
             sent_known: Mutex::new(SentKnown::default()),
+            block_cache: Mutex::new(BlockLru::default()),
+        }
+    }
+
+    pub(crate) fn key_gen(&self) -> u64 {
+        let global = if self.key.is_some() {
+            0
+        } else {
+            SECRET_KEY_GEN.load(Ordering::Acquire)
+        };
+        let fixed = self
+            .key
+            .as_ref()
+            .map(|k| u64::from_le_bytes([k[0], k[1], k[2], k[3], k[4], k[5], k[6], k[7]]))
+            .unwrap_or(0);
+        (global << 32) ^ fixed ^ self.local_key_gen.load(Ordering::Acquire)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn bump_key_gen(&self) {
+        self.local_key_gen.fetch_add(1, Ordering::AcqRel);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn block_cache_len(&self) -> usize {
+        self.block_cache.lock().map(|g| g.len()).unwrap_or(0)
+    }
+
+    pub(crate) fn get_cached_block(&self, key: &BlockCacheKey) -> Option<CachedBlock> {
+        self.block_cache.lock().ok()?.get(key)
+    }
+
+    pub(crate) fn put_cached_block(&self, key: BlockCacheKey, val: CachedBlock) {
+        if let Ok(mut guard) = self.block_cache.lock() {
+            guard.put(key, val);
         }
     }
 
@@ -235,6 +372,7 @@ impl MaskStore {
         let mut inner = self.inner.lock().map_err(|_| ())?;
         if inner.values.len() >= MAX_VALUES {
             evict_half(&mut inner);
+            self.local_key_gen.fetch_add(1, Ordering::AcqRel);
         }
         let token = if shape && is_shape_eligible_kind(kind) {
             match shaped_for(&key, kind, value) {
@@ -254,7 +392,9 @@ impl MaskStore {
         inner.values.entry(token.clone()).or_insert_with(|| value.to_string());
         inner.kinds.insert(kind.to_string());
         if kind != "TERM" && value.len() >= MIN_KNOWN_LEN {
-            insert_known(&mut inner.known, value, kind, &token);
+            if insert_known(&mut inner.known, value, kind, &token) {
+                inner.known_dirty = true;
+            }
         }
         Ok(token)
     }
@@ -298,17 +438,40 @@ impl MaskStore {
         guard.kinds.iter().cloned().collect()
     }
 
-    pub(crate) fn snapshot_known(&self, secrets_only: bool) -> Vec<(String, String)> {
-        let guard = match self.inner.lock() {
+    pub(crate) fn known_matcher(&self) -> Option<Arc<KnownMatcher>> {
+        let mut guard = match self.inner.lock() {
             Ok(g) => g,
             Err(p) => p.into_inner(),
         };
-        guard
+        if guard.known.is_empty() {
+            return None;
+        }
+        if !guard.known_dirty {
+            if let Some(cached) = guard.known_matcher.as_ref() {
+                return Some(Arc::clone(cached));
+            }
+        }
+        let entries: Vec<(String, String, bool)> = guard
             .known
             .iter()
-            .filter(|(_, entry)| !secrets_only || !super::config::is_personal_kind(&entry.kind))
-            .map(|(val, entry)| (val.clone(), entry.kind.clone()))
-            .collect()
+            .map(|(val, entry)| {
+                let personal = super::config::is_personal_kind(&entry.kind);
+                (val.clone(), entry.kind.clone(), personal)
+            })
+            .collect();
+        let set = if entries.is_empty() {
+            None
+        } else {
+            let escaped: Vec<String> = entries.iter().map(|(val, _, _)| regex::escape(val)).collect();
+            RegexSetBuilder::new(&escaped)
+                .size_limit(8 * 1024 * 1024)
+                .build()
+                .ok()
+        };
+        let matcher = Arc::new(KnownMatcher { set, entries });
+        guard.known_matcher = Some(Arc::clone(&matcher));
+        guard.known_dirty = false;
+        Some(matcher)
     }
 
     pub(crate) fn get_sent_known(&self, hash: &[u8; 32]) -> Option<Vec<(usize, usize, String)>> {
@@ -322,14 +485,15 @@ impl MaskStore {
     }
 }
 
-fn insert_known(known: &mut HashMap<String, KnownEntry>, value: &str, kind: &str, token: &str) {
+fn insert_known(known: &mut HashMap<String, KnownEntry>, value: &str, kind: &str, token: &str) -> bool {
     match known.get(value) {
-        Some(existing) if existing.placeholder.as_str() <= token => {}
+        Some(existing) if existing.placeholder.as_str() <= token => false,
         _ => {
             known.insert(
                 value.to_string(),
                 KnownEntry { kind: kind.to_string(), placeholder: token.to_string() },
             );
+            true
         }
     }
 }
@@ -357,6 +521,7 @@ fn evict_half(inner: &mut StoreInner) {
             insert_known(&mut inner.known, &original, kind, &token);
         }
     }
+    inner.known_dirty = true;
 }
 
 fn kind_from_token(token: &str) -> Option<&str> {

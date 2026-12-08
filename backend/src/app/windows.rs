@@ -1,18 +1,327 @@
 //! 主面板、启动窗口、协议唤醒与原生窗口事件响应。
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 use tauri::{Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
-use crate::app::island::{clones as island_clones, dock, island_dock, pointer as island_pointer, DockHintEvent};
+use crate::app::island::{
+    bot_orb, clones as island_clones, dock, island_dock, pointer as island_pointer, DockHintEvent,
+};
 use crate::app::state::{
     Cfg, MainIntent, MAIN, MAIN_INTENT, MAIN_PLACEMENT, MAIN_READY, STARTUP, STARTUP_ERROR,
     STARTUP_READY, STARTUP_REQUESTED,
 };
 use crate::app::{main_window, toast_link, tray};
 use crate::{keep_awake, proxy, session_handoff, settings};
+
+#[cfg(target_os = "windows")]
+const MAIN_SUSPEND_DELAY: std::time::Duration = std::time::Duration::from_secs(20);
+
+static MAIN_HIDDEN: AtomicBool = AtomicBool::new(false);
+static MAIN_SUSPENDED: AtomicBool = AtomicBool::new(false);
+static MAIN_SUSPEND_GEN: AtomicU64 = AtomicU64::new(0);
+static SUSPEND_INHIBIT_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg(target_os = "windows")]
+mod webview2_suspend {
+    use std::cell::Cell;
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use windows::core::{BOOL, GUID, HRESULT, IUnknown, IUnknown_Vtbl, Interface};
+
+    const IID_ICOREWEBVIEW2_3: GUID = GUID::from_u128(0xa0d6df20_3b92_416d_aa0c_437a9c727857);
+    const IID_TRY_SUSPEND_HANDLER: GUID = GUID::from_u128(0x00f206a7_9d17_4605_91f6_4e8e4de192e3);
+    const SLOT_TRY_SUSPEND: usize = 68;
+    const SLOT_RESUME: usize = 69;
+    const E_NOINTERFACE: HRESULT = HRESULT(0x80004002_u32 as i32);
+    const E_POINTER: HRESULT = HRESULT(0x80004003_u32 as i32);
+
+    #[repr(C)]
+    struct TrySuspendHandlerVtbl {
+        base: IUnknown_Vtbl,
+        invoke: unsafe extern "system" fn(*mut c_void, HRESULT, BOOL) -> HRESULT,
+    }
+
+    #[repr(C)]
+    struct TrySuspendHandlerObj {
+        vtbl: &'static TrySuspendHandlerVtbl,
+        ref_count: AtomicU32,
+        callback: Cell<Option<Box<dyn FnOnce(bool)>>>,
+    }
+
+    impl TrySuspendHandlerObj {
+        const VTABLE: TrySuspendHandlerVtbl = TrySuspendHandlerVtbl {
+            base: IUnknown_Vtbl {
+                QueryInterface: Self::query_interface,
+                AddRef: Self::add_ref,
+                Release: Self::release,
+            },
+            invoke: Self::invoke,
+        };
+
+        fn into_raw(callback: impl FnOnce(bool) + 'static) -> *mut c_void {
+            Box::into_raw(Box::new(Self {
+                vtbl: &Self::VTABLE,
+                ref_count: AtomicU32::new(1),
+                callback: Cell::new(Some(Box::new(callback))),
+            })) as *mut c_void
+        }
+
+        unsafe extern "system" fn query_interface(
+            this: *mut c_void,
+            iid: *const GUID,
+            out: *mut *mut c_void,
+        ) -> HRESULT {
+            if out.is_null() {
+                return E_POINTER;
+            }
+            if iid.is_null() || this.is_null() {
+                unsafe { *out = std::ptr::null_mut() };
+                return E_POINTER;
+            }
+            let requested = unsafe { *iid };
+            if requested == IUnknown::IID || requested == IID_TRY_SUSPEND_HANDLER {
+                unsafe {
+                    Self::add_ref(this);
+                    *out = this;
+                }
+                HRESULT(0)
+            } else {
+                unsafe { *out = std::ptr::null_mut() };
+                E_NOINTERFACE
+            }
+        }
+
+        unsafe extern "system" fn add_ref(this: *mut c_void) -> u32 {
+            let obj = unsafe { &*(this as *const Self) };
+            obj.ref_count.fetch_add(1, Ordering::Relaxed) + 1
+        }
+
+        unsafe extern "system" fn release(this: *mut c_void) -> u32 {
+            let prev = unsafe { &*(this as *const Self) }
+                .ref_count
+                .fetch_sub(1, Ordering::AcqRel);
+            if prev == 1 {
+                drop(unsafe { Box::from_raw(this as *mut Self) });
+            }
+            prev.saturating_sub(1)
+        }
+
+        unsafe extern "system" fn invoke(
+            this: *mut c_void,
+            errorcode: HRESULT,
+            is_successful: BOOL,
+        ) -> HRESULT {
+            let obj = unsafe { &*(this as *const Self) };
+            if let Some(cb) = obj.callback.take() {
+                cb(errorcode.is_ok() && is_successful.as_bool());
+            }
+            HRESULT(0)
+        }
+    }
+
+    fn query_webview2_3(webview: &tauri::webview::PlatformWebview) -> Option<IUnknown> {
+        let controller = webview.controller();
+        let core = unsafe { controller.CoreWebView2() }.ok()?;
+        let unknown: &IUnknown = unsafe { &*((&core as *const _) as *const IUnknown) };
+        let mut raw: *mut c_void = std::ptr::null_mut();
+        let hr = unsafe {
+            (unknown.vtable().QueryInterface)(unknown.as_raw(), &IID_ICOREWEBVIEW2_3, &mut raw)
+        };
+        if hr.is_ok() && !raw.is_null() {
+            Some(unsafe { IUnknown::from_raw(raw) })
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn try_suspend(
+        webview: &tauri::webview::PlatformWebview,
+        on_done: impl FnOnce(bool) + 'static,
+    ) {
+        let controller = webview.controller();
+        if unsafe { controller.SetIsVisible(false) }.is_err() {
+            on_done(false);
+            return;
+        }
+        let Some(wv3) = query_webview2_3(webview) else {
+            let _ = unsafe { controller.SetIsVisible(true) };
+            on_done(false);
+            return;
+        };
+        let handler = TrySuspendHandlerObj::into_raw(on_done);
+        let hr = unsafe {
+            let vtbl = *(wv3.as_raw() as *const *const *const c_void);
+            let try_suspend_fn: unsafe extern "system" fn(*mut c_void, *mut c_void) -> HRESULT =
+                std::mem::transmute(*vtbl.add(SLOT_TRY_SUSPEND));
+            try_suspend_fn(wv3.as_raw(), handler)
+        };
+        if hr.is_err() {
+            let _ = unsafe { controller.SetIsVisible(true) };
+            if let Some(cb) = unsafe { &*(handler as *const TrySuspendHandlerObj) }
+                .callback
+                .take()
+            {
+                cb(false);
+            }
+        }
+        unsafe {
+            TrySuspendHandlerObj::release(handler);
+        }
+    }
+
+    pub(super) fn resume(webview: &tauri::webview::PlatformWebview) {
+        if let Some(wv3) = query_webview2_3(webview) {
+            unsafe {
+                let vtbl = *(wv3.as_raw() as *const *const *const c_void);
+                let resume_fn: unsafe extern "system" fn(*mut c_void) -> HRESULT =
+                    std::mem::transmute(*vtbl.add(SLOT_RESUME));
+                let _ = resume_fn(wv3.as_raw());
+            }
+        }
+        let _ = unsafe { webview.controller().SetIsVisible(true) };
+    }
+
+    pub(super) fn restore_visibility(webview: &tauri::webview::PlatformWebview) {
+        let _ = unsafe { webview.controller().SetIsVisible(true) };
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn should_attempt_suspend(expected_gen: u64) -> bool {
+    MAIN_SUSPEND_GEN.load(Ordering::Acquire) == expected_gen
+        && MAIN_HIDDEN.load(Ordering::Acquire)
+        && MAIN_READY.load(Ordering::Acquire)
+        && SUSPEND_INHIBIT_COUNT.load(Ordering::Acquire) == 0
+}
+
+#[cfg(target_os = "windows")]
+fn schedule_main_suspend(app: &tauri::AppHandle) {
+    let gen = MAIN_SUSPEND_GEN.fetch_add(1, Ordering::AcqRel) + 1;
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(MAIN_SUSPEND_DELAY).await;
+        if !should_attempt_suspend(gen) {
+            return;
+        }
+        let ui_app = handle.clone();
+        let _ = handle.run_on_main_thread(move || {
+            if !should_attempt_suspend(gen) {
+                return;
+            }
+            let Some(window) = ui_app.get_webview_window(MAIN) else {
+                return;
+            };
+            if window.is_visible().unwrap_or(true) {
+                return;
+            }
+            let cb_app = ui_app.clone();
+            let _ = window.with_webview(move |webview| {
+                if !should_attempt_suspend(gen) {
+                    return;
+                }
+                webview2_suspend::try_suspend(&webview, move |succeeded| {
+                    if !succeeded {
+                        if let Some(w) = cb_app.get_webview_window(MAIN) {
+                            let _ = w.with_webview(|wv| webview2_suspend::restore_visibility(&wv));
+                        }
+                        return;
+                    }
+                    if !should_attempt_suspend(gen) {
+                        resume_main_webview(&cb_app);
+                        return;
+                    }
+                    MAIN_SUSPENDED.store(true, Ordering::Release);
+                });
+            });
+        });
+    });
+}
+
+#[cfg(not(target_os = "windows"))]
+fn schedule_main_suspend(_app: &tauri::AppHandle) {}
+
+#[cfg(target_os = "windows")]
+fn resume_main_window(window: &WebviewWindow) {
+    MAIN_SUSPENDED.store(false, Ordering::Release);
+    let _ = window.with_webview(|webview| webview2_suspend::resume(&webview));
+}
+
+#[cfg(not(target_os = "windows"))]
+fn resume_main_window(_window: &WebviewWindow) {
+    MAIN_SUSPENDED.store(false, Ordering::Release);
+}
+
+fn resume_main_webview(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window(MAIN) {
+        resume_main_window(&window);
+    } else {
+        MAIN_SUSPENDED.store(false, Ordering::Release);
+    }
+}
+
+fn on_main_hidden(app: &tauri::AppHandle) {
+    MAIN_HIDDEN.store(true, Ordering::Release);
+    if SUSPEND_INHIBIT_COUNT.load(Ordering::Acquire) == 0 {
+        schedule_main_suspend(app);
+    } else {
+        MAIN_SUSPEND_GEN.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+fn on_main_showing(window: Option<&WebviewWindow>) {
+    let was_hidden = MAIN_HIDDEN.swap(false, Ordering::AcqRel);
+    let was_suspended = MAIN_SUSPENDED.swap(false, Ordering::AcqRel);
+    MAIN_SUSPEND_GEN.fetch_add(1, Ordering::AcqRel);
+    if let Some(window) = window {
+        if was_hidden || was_suspended {
+            resume_main_window(window);
+        }
+    }
+}
+
+fn on_main_destroyed() {
+    MAIN_HIDDEN.store(false, Ordering::Release);
+    MAIN_SUSPENDED.store(false, Ordering::Release);
+    MAIN_SUSPEND_GEN.fetch_add(1, Ordering::AcqRel);
+    SUSPEND_INHIBIT_COUNT.store(0, Ordering::Release);
+}
+
+fn decrement_inhibit_count() -> usize {
+    let mut current = SUSPEND_INHIBIT_COUNT.load(Ordering::Acquire);
+    loop {
+        if current == 0 {
+            return 0;
+        }
+        match SUSPEND_INHIBIT_COUNT.compare_exchange_weak(
+            current,
+            current - 1,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(prev) => return prev,
+            Err(observed) => current = observed,
+        }
+    }
+}
+
+pub(crate) fn apply_suspend_inhibit(app: &tauri::AppHandle, inhibit: bool) {
+    if inhibit {
+        SUSPEND_INHIBIT_COUNT.fetch_add(1, Ordering::AcqRel);
+        MAIN_SUSPEND_GEN.fetch_add(1, Ordering::AcqRel);
+        if MAIN_SUSPENDED.swap(false, Ordering::AcqRel) {
+            resume_main_webview(app);
+        }
+    } else {
+        let prev = decrement_inhibit_count();
+        if prev <= 1 && MAIN_HIDDEN.load(Ordering::Acquire) && MAIN_READY.load(Ordering::Acquire) {
+            schedule_main_suspend(app);
+        }
+    }
+}
 
 pub(crate) fn persist_main_placement(app: &tauri::AppHandle, placement: main_window::Placement) {
     if !placement.valid() {
@@ -29,12 +338,15 @@ fn schedule_persist_placement(window: &tauri::Window, placement: main_window::Pl
     let now = chrono::Utc::now().timestamp_millis();
     PENDING_PLACEMENT_MS.store(now, Ordering::Release);
     let handle = window.app_handle().clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(800));
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(800)).await;
         if PENDING_PLACEMENT_MS.load(Ordering::Acquire) != now {
             return;
         }
-        persist_main_placement(&handle, placement);
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            persist_main_placement(&handle, placement);
+        })
+        .await;
     });
 }
 
@@ -194,14 +506,17 @@ pub(crate) fn apply_main_zoom(window: &WebviewWindow, zoom: u16) -> Result<(), S
 pub(crate) fn show_main(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window(MAIN) {
         if MAIN_READY.load(Ordering::Acquire) {
+            on_main_showing(Some(&window));
             let _ = window.show();
             let _ = window.unminimize();
             let _ = window.set_focus();
         } else {
+            on_main_showing(None);
             let _ = show_startup(app);
         }
         return;
     }
+    on_main_showing(None);
     MAIN_READY.store(false, Ordering::Release);
     if let Err(error) = show_startup(app) {
         eprintln!("[启动] 无法显示启动窗口: {error}");
@@ -244,25 +559,54 @@ pub(crate) fn handle_window_event(window: &tauri::Window, event: &WindowEvent) {
         if let WindowEvent::ScaleFactorChanged { scale_factor, .. } = event {
             let _ = window.set_icon(tray::icon::taskbar(*scale_factor));
         }
+        if let WindowEvent::Focused(true) = event {
+            on_main_showing(window.app_handle().get_webview_window(MAIN).as_ref());
+        }
+        if let WindowEvent::Destroyed = event {
+            on_main_destroyed();
+        }
         if let WindowEvent::CloseRequested { api, .. } = event {
             if MAIN_READY.load(Ordering::Acquire) {
                 api.prevent_close();
                 if let Err(error) = window.hide() {
                     eprintln!("[窗口] 隐藏主面板失败: {error}");
+                } else {
+                    on_main_hidden(window.app_handle());
                 }
                 return;
             }
         }
     }
-    if island_clones::is_island_label(window.label()) {
+    let label = window.label();
+    if island_clones::is_island_label(label) || bot_orb::is_bot_orb_label(label) {
+        match event {
+            WindowEvent::Moved(position) => {
+                island_pointer::on_window_moved(window, position.x, position.y);
+            }
+            WindowEvent::Resized(_) => {
+                island_pointer::on_window_resized_or_scaled(window, None);
+            }
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                island_pointer::on_window_resized_or_scaled(window, Some(*scale_factor));
+            }
+            WindowEvent::Destroyed => {
+                island_pointer::clear_hit_region(label);
+                island_pointer::clear_window_geometry(label);
+            }
+            _ => {}
+        }
+    }
+    if island_clones::is_island_label(label) {
         if let WindowEvent::Focused(false) = event {
-            let id = island_clones::id_from_label(window.label()).flatten();
+            let id = island_clones::id_from_label(label).flatten();
             let _ = window.app_handle().emit(crate::events::ISLAND_BLUR, id);
         }
         if let WindowEvent::CloseRequested { api, .. } = event {
             api.prevent_close();
             if let Err(error) = window.hide() {
                 eprintln!("[窗口] 隐藏灵动岛失败: {error}");
+            } else {
+                island_pointer::set_window_visible(label, false);
             }
             return;
         }
@@ -363,5 +707,38 @@ mod tests {
         assert_eq!(fit_scale(1920.0, 1040.0), 1.0);
         let scale = fit_scale(1366.0, 728.0);
         assert!(scale < 1.0 && 720.0 * scale <= 728.0 * 0.9 + 0.01);
+    }
+
+    #[test]
+    fn suspend_guard_tracks_inhibit_and_hidden_generation() {
+        MAIN_READY.store(true, Ordering::Release);
+        MAIN_HIDDEN.store(false, Ordering::Release);
+        MAIN_SUSPENDED.store(false, Ordering::Release);
+        SUSPEND_INHIBIT_COUNT.store(0, Ordering::Release);
+        let gen = MAIN_SUSPEND_GEN.fetch_add(1, Ordering::AcqRel) + 1;
+        assert!(!should_attempt_suspend(gen), "未隐藏不可挂起");
+
+        MAIN_HIDDEN.store(true, Ordering::Release);
+        assert!(should_attempt_suspend(gen));
+
+        SUSPEND_INHIBIT_COUNT.store(1, Ordering::Release);
+        assert!(!should_attempt_suspend(gen), "有前端长任务阻塞时不可挂起");
+
+        SUSPEND_INHIBIT_COUNT.store(0, Ordering::Release);
+        assert!(should_attempt_suspend(gen));
+        assert!(!should_attempt_suspend(gen + 1), "过期代数不可挂起");
+
+        // 额外释放不会下溢
+        assert_eq!(decrement_inhibit_count(), 0);
+        assert_eq!(SUSPEND_INHIBIT_COUNT.load(Ordering::Acquire), 0);
+
+        SUSPEND_INHIBIT_COUNT.store(2, Ordering::Release);
+        assert_eq!(decrement_inhibit_count(), 2);
+        assert_eq!(SUSPEND_INHIBIT_COUNT.load(Ordering::Acquire), 1);
+        assert_eq!(decrement_inhibit_count(), 1);
+        assert_eq!(SUSPEND_INHIBIT_COUNT.load(Ordering::Acquire), 0);
+
+        MAIN_HIDDEN.store(false, Ordering::Release);
+        MAIN_READY.store(false, Ordering::Release);
     }
 }

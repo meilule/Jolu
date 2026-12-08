@@ -33,13 +33,16 @@ fn text_of(content: &Json) -> String {
     }
 }
 
+#[cfg(test)]
 fn lines_of(jsonl: &str) -> Vec<String> {
     jsonl.lines().map(String::from).collect()
 }
 
-pub fn claude_baseline(jsonl: &str) -> Option<NativeBaseline> {
-    let lines = lines_of(jsonl);
+pub(crate) fn claude_baseline_lines(lines: &[String]) -> Option<NativeBaseline> {
     let (at, summary) = lines.iter().enumerate().rev().find_map(|(i, line)| {
+        if !line.contains("\"isCompactSummary\"") {
+            return None;
+        }
         let v: Json = serde_json::from_str(line).ok()?;
         if v.get("isCompactSummary").and_then(Json::as_bool) != Some(true) {
             return None;
@@ -50,9 +53,11 @@ pub fn claude_baseline(jsonl: &str) -> Option<NativeBaseline> {
     Some(NativeBaseline { source: "claude-native", summary, boundary_idx: parse_detail("claude", &lines[..at]).len() })
 }
 
-pub fn codex_baseline(jsonl: &str) -> Option<NativeBaseline> {
-    let lines = lines_of(jsonl);
+pub(crate) fn codex_baseline_lines(lines: &[String]) -> Option<NativeBaseline> {
     let (at, summary) = lines.iter().enumerate().rev().find_map(|(i, line)| {
+        if !line.contains("\"compacted\"") {
+            return None;
+        }
         let v: Json = serde_json::from_str(line).ok()?;
         if v.get("type").and_then(Json::as_str) != Some("compacted") {
             return None;
@@ -61,6 +66,18 @@ pub fn codex_baseline(jsonl: &str) -> Option<NativeBaseline> {
         (!text.is_empty()).then_some((i, text))
     })?;
     Some(NativeBaseline { source: "codex-native", summary, boundary_idx: parse_detail("codex", &lines[..at]).len() })
+}
+
+#[cfg(test)]
+pub fn claude_baseline(jsonl: &str) -> Option<NativeBaseline> {
+    let lines = lines_of(jsonl);
+    claude_baseline_lines(&lines)
+}
+
+#[cfg(test)]
+pub fn codex_baseline(jsonl: &str) -> Option<NativeBaseline> {
+    let lines = lines_of(jsonl);
+    codex_baseline_lines(&lines)
 }
 
 #[cfg(test)]

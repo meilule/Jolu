@@ -54,12 +54,15 @@ pub(crate) fn build_upstream_headers(
 /// 改写请求体里的 model 字段，其余 JSON 键原样保留。
 /// 解析失败时返回 None（调用方应拿到 400，而不是把带 slug 的模型名发给上游）。
 pub(crate) fn rewrite_model(body: &[u8], model: &str) -> Option<Vec<u8>> {
-    let mut value: serde_json::Value = serde_json::from_slice(body).ok()?;
-    match value.get_mut("model")? {
-        serde_json::Value::String(current) => *current = model.to_string(),
-        _ => return None,
+    let parsed = crate::gateway::wire::body::ParsedBody::from_bytes(axum::body::Bytes::copy_from_slice(body));
+    let next = parsed.with_rewritten_model(model).ok()?;
+    let scan = parsed.top();
+    if scan.valid_object {
+        return scan.model.as_ref().map(|_| next.as_bytes().to_vec());
     }
-    serde_json::to_vec(&value).ok()
+    let val = parsed.dom()?;
+    val.get("model").and_then(serde_json::Value::as_str)?;
+    Some(next.as_bytes().to_vec())
 }
 
 /// 直通转发：`POST {base}{path}`，流式响应原样回传。
@@ -72,37 +75,71 @@ pub(crate) async fn forward(
     caller_headers: &HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
+    forward_parsed(
+        deps,
+        entry,
+        upstream_model,
+        method,
+        path_and_query,
+        caller_headers,
+        crate::gateway::wire::body::ParsedBody::from_bytes(body),
+    )
+    .await
+}
+
+/// 基于共享 `ParsedBody` 的直通转发：纯透传且模型一致或可原地切片时不重复 DOM 反序列化。
+pub(crate) async fn forward_parsed(
+    deps: Arc<ProxyDeps>,
+    entry: &PoolEntry,
+    upstream_model: String,
+    method: axum::http::Method,
+    path_and_query: &str,
+    caller_headers: &HeaderMap,
+    parsed: crate::gateway::wire::body::ParsedBody,
+) -> Response {
     let base = entry.base_url.as_deref().unwrap_or_default().trim_end_matches('/');
     let secret = entry.secret.as_deref().unwrap_or_default();
     let effective_path = crate::connections::strip_redundant_v1(base, &entry.protocol, path_and_query);
     let url = format!("{base}{effective_path}");
 
-    let mut rewritten = rewrite_model(&body, &upstream_model).unwrap_or_else(|| body.to_vec());
+    let body_bytes = parsed
+        .with_rewritten_model(&upstream_model)
+        .map(|p| p.clone_bytes())
+        .unwrap_or_else(|_| parsed.clone_bytes());
+    let mut rewritten_opt: Option<Vec<u8>> = None;
     if entry.protocol == "openai"
         && crate::gateway::chat_compat::is_chat_completions_path(effective_path)
     {
-        if let Some(cleaned) = crate::gateway::chat_compat::sanitize_bytes(Some(base), &rewritten) {
-            rewritten = cleaned;
+        if let Some(cleaned) = crate::gateway::chat_compat::sanitize_bytes(Some(base), &body_bytes) {
+            rewritten_opt = Some(cleaned);
         }
     }
+    let is_croli = entry.platform == "croli" || crate::croli_quota::is_croli_gateway_base(base);
+    let body_slice: &[u8] = rewritten_opt.as_deref().unwrap_or(&body_bytes);
     let mut headers = build_upstream_headers(caller_headers, &entry.protocol, secret);
-    if entry.platform == "croli" || crate::croli_quota::is_croli_gateway_base(base) {
-        rewritten = super::croli::ensure_stream_usage(&rewritten).to_vec();
+    if is_croli {
+        let ensured = super::croli::ensure_stream_usage(body_slice);
+        let final_vec = ensured.to_vec();
         super::croli::apply_signed_headers(
             &deps,
             entry,
             &method,
             &url,
-            &rewritten,
+            &final_vec,
             secret,
             &mut headers,
         )
         .await;
+        rewritten_opt = Some(final_vec);
     }
+    let outbound = match rewritten_opt {
+        Some(vec) => axum::body::Bytes::from(vec),
+        None => body_bytes,
+    };
 
     let mut request = deps.client.request(method, &url).headers(headers);
-    if !rewritten.is_empty() {
-        request = request.body(rewritten);
+    if !outbound.is_empty() {
+        request = request.body(outbound);
     }
 
     let started = std::time::Instant::now();

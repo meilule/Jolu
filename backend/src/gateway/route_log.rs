@@ -100,13 +100,14 @@ pub fn record_at(conn: &Connection, ts: i64, entry: NewEntry<'_>) -> Option<i64>
     insert_row(conn, ts, entry, masked_count, warned_count, mask_record_id)
 }
 
-fn insert_row(
+fn insert_row_with_prune(
     conn: &Connection,
     ts: i64,
     entry: NewEntry<'_>,
     masked_count: i64,
     warned_count: i64,
     mask_record_id: Option<i64>,
+    auto_prune: bool,
 ) -> Option<i64> {
     let result = conn.execute(
         "INSERT INTO gateway_route_log(ts, agent, requested_model, source, upstream_model, status_code, result, duration_ms,
@@ -143,76 +144,303 @@ fn insert_row(
             return None;
         }
     };
-    // 只保留最近 1000 行；每 50 次写清理一次，避免每条请求都做一次 NOT IN 子查询。
-    use std::sync::atomic::{AtomicU32, Ordering};
-    static WRITES: AtomicU32 = AtomicU32::new(0);
-    if WRITES.fetch_add(1, Ordering::Relaxed) % 50 == 49 {
-        let _ = conn.execute(
-            "DELETE FROM gateway_route_log WHERE id NOT IN (SELECT id FROM gateway_route_log ORDER BY id DESC LIMIT ?1)",
-            [KEEP_ROWS],
-        );
-        // 上下文快照与流水在同一处清理（执行文档 §6）
-        crate::gateway::context::store::prune(conn);
+    if auto_prune && bump_route_writes_and_should_prune(1) {
+        prune_route_tables(conn);
     }
     row_id
 }
 
+fn insert_row(
+    conn: &Connection,
+    ts: i64,
+    entry: NewEntry<'_>,
+    masked_count: i64,
+    warned_count: i64,
+    mask_record_id: Option<i64>,
+) -> Option<i64> {
+    insert_row_with_prune(conn, ts, entry, masked_count, warned_count, mask_record_id, true)
+}
+
+fn bump_route_writes_and_should_prune(count: u32) -> bool {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static WRITES: AtomicU32 = AtomicU32::new(0);
+    let prev = WRITES.fetch_add(count, Ordering::Relaxed);
+    (prev + count) / 50 > prev / 50
+}
+
+fn prune_route_tables(conn: &Connection) {
+    let _ = conn.execute(
+        "DELETE FROM gateway_route_log WHERE id NOT IN (SELECT id FROM gateway_route_log ORDER BY id DESC LIMIT ?1)",
+        [KEEP_ROWS],
+    );
+    // 上下文快照与流水在同一处清理（执行文档 §6）
+    crate::gateway::context::store::prune(conn);
+}
+
 type Db = std::sync::Arc<std::sync::Mutex<Connection>>;
 type Job = Box<dyn FnOnce() + Send>;
+pub(crate) type AfterCommit = Box<dyn FnOnce() + Send>;
+pub(crate) type DbOpFn = Box<dyn FnOnce(&Connection) -> Option<AfterCommit> + Send>;
 
-/// 把一次流水写入交给后台写入线程，立即返回。
-///
-/// ## 为什么不在请求里直接写
-///
-/// 网关和采集器共用同一把数据库锁（`ProxyDeps.db`），采集器扫描时会持锁较久。
-/// 请求处理跑在 tokio 工作线程上，在那里用 `std::sync::Mutex::lock()` 等锁会把工作线程
-/// 卡住，流式请求的首字也跟着推迟。所以请求路径只排队，由一个专门的线程等锁、写库。
-///
-/// ## 顺序
-///
-/// 只有一个写入线程，按提交顺序执行。「写一行 → 稍后改判这一行」因此天然有序，
-/// 改判任务执行时，前面那次写入已经完成，[`RowSlot`] 里已有行 id。
-///
-/// 线程起不来（极少见）时退回在当前线程执行，流水不会因此丢。
-/// 进程退出时队列里还没写完的几条会丢，这与原先「锁忙就跳过」的风险相当。
-pub(crate) fn submit(job: impl FnOnce() + Send + 'static) {
-    use std::sync::mpsc::{channel, Sender};
-    static WRITER: std::sync::OnceLock<Option<Sender<Job>>> = std::sync::OnceLock::new();
-    let writer = WRITER.get_or_init(|| {
-        let (tx, rx) = channel::<Job>();
-        std::thread::Builder::new()
-            .name("jolu-route-log".into())
-            .spawn(move || {
-                for job in rx {
-                    // 一个任务出错不能让写入线程退出，否则后面的流水全丢
-                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+const WRITER_QUEUE_CAP: usize = 4096;
+const BATCH_MAX_JOBS: usize = 32;
+const BATCH_COALESCE_WINDOW: std::time::Duration = std::time::Duration::from_millis(50);
+
+enum BatchItem {
+    RouteInsert {
+        db: Db,
+        ts: i64,
+        entry: OwnedEntry,
+        slot: RowSlot,
+        seq: u64,
+        tracked_client_key: Option<(String, i64)>,
+    },
+    DbOp {
+        db: Db,
+        op: DbOpFn,
+    },
+    Custom(Job),
+    #[cfg_attr(not(test), allow(dead_code))]
+    Flush(std::sync::mpsc::Sender<()>),
+}
+
+static PENDING_OK: std::sync::LazyLock<std::sync::Mutex<Vec<(u64, String, i64)>>> =
+    std::sync::LazyLock::new(Default::default);
+static PENDING_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn writer_sender() -> Option<&'static std::sync::mpsc::SyncSender<BatchItem>> {
+    use std::sync::mpsc::sync_channel;
+    static WRITER: std::sync::OnceLock<Option<std::sync::mpsc::SyncSender<BatchItem>>> =
+        std::sync::OnceLock::new();
+    WRITER
+        .get_or_init(|| {
+            let (tx, rx) = sync_channel::<BatchItem>(WRITER_QUEUE_CAP);
+            std::thread::Builder::new()
+                .name("jolu-route-log".into())
+                .spawn(move || run_batch_worker(rx))
+                .map_err(|error| eprintln!("[路由流水] 写入线程启动失败，改为同步写入：{error}"))
+                .ok()
+                .map(|_| tx)
+        })
+        .as_ref()
+}
+
+fn run_batch_worker(rx: std::sync::mpsc::Receiver<BatchItem>) {
+    loop {
+        let first = match rx.recv() {
+            Ok(item) => item,
+            Err(_) => break,
+        };
+        if let BatchItem::Flush(ack) = first {
+            let _ = ack.send(());
+            continue;
+        }
+        let mut batch = Vec::with_capacity(BATCH_MAX_JOBS);
+        batch.push(first);
+        let deadline = std::time::Instant::now() + BATCH_COALESCE_WINDOW;
+        let mut flush_ack = None;
+        while batch.len() < BATCH_MAX_JOBS {
+            let rem = deadline.saturating_duration_since(std::time::Instant::now());
+            if rem.is_zero() {
+                break;
+            }
+            match rx.recv_timeout(rem) {
+                Ok(BatchItem::Flush(ack)) => {
+                    flush_ack = Some(ack);
+                    break;
                 }
-            })
-            .map_err(|error| eprintln!("[路由流水] 写入线程启动失败，改为同步写入：{error}"))
-            .ok()
-            .map(|_| tx)
-    });
-    let job: Job = Box::new(job);
-    match writer {
-        Some(tx) => {
-            if let Err(std::sync::mpsc::SendError(job)) = tx.send(job) {
-                job();
+                Ok(item) => batch.push(item),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
             }
         }
-        None => job(),
+        execute_batch(batch);
+        if let Some(ack) = flush_ack {
+            let _ = ack.send(());
+        }
     }
 }
 
-/// 等写入队列里此前提交的任务全部执行完。测试在读流水之前调用。
-///
-/// 调用方不能持有任何排队任务要用的数据库锁，否则会互相等待。
+fn target_db(item: &BatchItem) -> Option<&Db> {
+    match item {
+        BatchItem::RouteInsert { db, .. } | BatchItem::DbOp { db, .. } => Some(db),
+        BatchItem::Custom(_) | BatchItem::Flush(_) => None,
+    }
+}
+
+fn execute_batch(batch: Vec<BatchItem>) {
+    let mut items = batch.into_iter().peekable();
+    while let Some(head) = items.next() {
+        let Some(db) = target_db(&head).cloned() else {
+            match head {
+                BatchItem::Custom(job) => {
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+                }
+                BatchItem::Flush(ack) => {
+                    let _ = ack.send(());
+                }
+                _ => {}
+            }
+            continue;
+        };
+        let mut group = vec![head];
+        while let Some(next) = items.peek() {
+            if target_db(next).is_some_and(|other| std::sync::Arc::ptr_eq(&db, other)) {
+                group.push(items.next().expect("peeked"));
+            } else {
+                break;
+            }
+        }
+        execute_db_group(&db, group);
+    }
+}
+
+fn execute_db_group(db: &Db, group: Vec<BatchItem>) {
+    let conn = match db.lock() {
+        Ok(conn) => conn,
+        Err(error) => {
+            eprintln!("[路由流水] 数据库锁不可用，批量写入跳过：{error}");
+            for item in group {
+                if let BatchItem::RouteInsert { seq, tracked_client_key: Some(_), .. } = item {
+                    clear_pending_ok(&[seq]);
+                }
+            }
+            return;
+        }
+    };
+
+    let mut after_commit: Vec<AfterCommit> = Vec::new();
+    let mut pending_seqs: Vec<u64> = Vec::new();
+    let mut route_writes = 0u32;
+
+    let run_items = |conn_ref: &Connection,
+                     group: Vec<BatchItem>,
+                     route_writes: &mut u32,
+                     pending_seqs: &mut Vec<u64>,
+                     after_commit: &mut Vec<AfterCommit>| {
+        for item in group {
+            match item {
+                BatchItem::RouteInsert {
+                    ts,
+                    entry,
+                    slot,
+                    seq,
+                    tracked_client_key,
+                    ..
+                } => {
+                    if tracked_client_key.is_some() {
+                        pending_seqs.push(seq);
+                    }
+                    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        insert_row_with_prune(
+                            conn_ref,
+                            ts,
+                            entry.borrowed(),
+                            entry.masked_count,
+                            entry.warned_count,
+                            entry.mask_record_id,
+                            false,
+                        )
+                    }));
+                    if let Ok(Some(id)) = res {
+                        slot.set(id);
+                        *route_writes += 1;
+                    }
+                }
+                BatchItem::DbOp { op, .. } => {
+                    if let Ok(Some(cb)) =
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| op(conn_ref)))
+                    {
+                        after_commit.push(cb);
+                    }
+                }
+                BatchItem::Custom(_) | BatchItem::Flush(_) => {}
+            }
+        }
+        if *route_writes > 0 && bump_route_writes_and_should_prune(*route_writes) {
+            prune_route_tables(conn_ref);
+        }
+    };
+
+    match conn.unchecked_transaction() {
+        Ok(tx) => {
+            run_items(&tx, group, &mut route_writes, &mut pending_seqs, &mut after_commit);
+            if let Err(error) = tx.commit() {
+                eprintln!("[路由流水] 批量事务提交失败：{error}");
+            }
+        }
+        Err(_) => {
+            run_items(&conn, group, &mut route_writes, &mut pending_seqs, &mut after_commit);
+        }
+    }
+    drop(conn);
+    clear_pending_ok(&pending_seqs);
+    for cb in after_commit {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(cb));
+    }
+}
+
+fn clear_pending_ok(seqs: &[u64]) {
+    if seqs.is_empty() {
+        return;
+    }
+    if let Ok(mut pending) = PENDING_OK.lock() {
+        pending.retain(|(seq, _, _)| !seqs.contains(seq));
+    }
+}
+
+fn enqueue_item(item: BatchItem) {
+    match writer_sender() {
+        Some(tx) => match tx.try_send(item) {
+            Ok(()) => {}
+            Err(std::sync::mpsc::TrySendError::Full(item)) => {
+                eprintln!("[路由流水] 写入队列已满（上限 {WRITER_QUEUE_CAP}），本次写入降级直写/丢弃");
+                if let BatchItem::RouteInsert { seq, tracked_client_key: Some(_), .. } = &item {
+                    clear_pending_ok(&[*seq]);
+                }
+            }
+            Err(std::sync::mpsc::TrySendError::Disconnected(item)) => execute_batch(vec![item]),
+        },
+        None => execute_batch(vec![item]),
+    }
+}
+
+/// 把一次非特定事务任务交给后台写入线程，立即返回。
+pub(crate) fn submit(job: impl FnOnce() + Send + 'static) {
+    enqueue_item(BatchItem::Custom(Box::new(job)));
+}
+
+/// 把同一把 DB 的写操作排进批处理写入器（每批最多 32 条或 50ms 合并为一个 SQLite 事务）。
+pub(crate) fn submit_db_op(
+    db: &Db,
+    op: impl FnOnce(&Connection) -> Option<AfterCommit> + Send + 'static,
+) {
+    enqueue_item(BatchItem::DbOp {
+        db: db.clone(),
+        op: Box::new(op),
+    });
+}
+
+/// 等写入队列里此前提交的任务全部执行完并提交事务。测试在读数据库断言之前调用。
 #[cfg(test)]
 pub(crate) fn flush() {
-    let (tx, rx) = std::sync::mpsc::channel();
-    submit(move || {
-        let _ = tx.send(());
-    });
-    let _ = rx.recv();
+    if let Some(tx) = writer_sender() {
+        let (ack_tx, ack_rx) = std::sync::mpsc::channel();
+        if tx.send(BatchItem::Flush(ack_tx)).is_ok() {
+            let _ = ack_rx.recv();
+        }
+    }
+}
+
+/// 批量写队列里尚未落库的该命名 Key 当日成功请求数（供无锁限额判定补齐窗口差）。
+pub(crate) fn pending_ok_for_client_key(name: &str, day_start_ms: i64) -> i64 {
+    let Ok(pending) = PENDING_OK.lock() else {
+        return 0;
+    };
+    pending
+        .iter()
+        .filter(|(_, k, ts)| k == name && *ts >= day_start_ms)
+        .count() as i64
 }
 
 /// 一条排队写入的流水写好后的行 id。写入失败、或还没轮到写时为空。
@@ -232,25 +460,24 @@ impl RowSlot {
 /// 排队写一条流水（时间在调用时取好）。写好后把行 id 填进返回的 [`RowSlot`]。
 pub(crate) fn queue_record(db: &Db, ts: i64, entry: OwnedEntry) -> RowSlot {
     let slot = RowSlot::default();
-    let (db, filled) = (db.clone(), slot.clone());
-    submit(move || {
-        let conn = match db.lock() {
-            Ok(conn) => conn,
-            Err(error) => {
-                eprintln!("[路由流水] 数据库锁不可用，记录写入失败：{error}");
-                return;
-            }
-        };
-        if let Some(id) = insert_row(
-            &conn,
-            ts,
-            entry.borrowed(),
-            entry.masked_count,
-            entry.warned_count,
-            entry.mask_record_id,
-        ) {
-            filled.set(id);
+    let seq = PENDING_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tracked_client_key = if entry.result == "ok" {
+        entry.client_key.as_ref().map(|k| (k.clone(), ts))
+    } else {
+        None
+    };
+    if let Some((k, t)) = tracked_client_key.as_ref() {
+        if let Ok(mut pending) = PENDING_OK.lock() {
+            pending.push((seq, k.clone(), *t));
         }
+    }
+    enqueue_item(BatchItem::RouteInsert {
+        db: db.clone(),
+        ts,
+        entry,
+        slot: slot.clone(),
+        seq,
+        tracked_client_key,
     });
     slot
 }
@@ -347,12 +574,36 @@ impl StreamEnd {
 /// 同一请求已经在流水里有一行 `ok`，再写一行会让「一次请求」变成两行——
 /// 正是 P1 反复要消除的「把尝试当请求」。改原行则保持一行一请求，`request_uid`
 /// 关联不变。行 id 经 [`RowSlot`] 传过来。
+pub(crate) fn queue_unfinished_mark(
+    db: &Db,
+    row: RowSlot,
+    end: StreamEnd,
+    notify: impl FnOnce(StreamEnd) + Send + 'static,
+) {
+    submit_db_op(db, move |conn| {
+        let id = row.get()?;
+        match mark_unfinished(conn, id, end) {
+            Ok(true) => {
+                eprintln!("[路由流水] 流式响应没有读完，第 {id} 行改判为 {}", end.result());
+                Some(Box::new(move || notify(end)))
+            }
+            Ok(false) => None,
+            Err(error) => {
+                eprintln!("[路由流水] 改判失败：{error}");
+                None
+            }
+        }
+    });
+}
+
+#[cfg(test)]
 pub(crate) struct CancelWatch {
     inner: axum::body::BodyDataStream,
     /// 流没有正常读完时执行，参数说明是哪种结局。`None` 表示已经自然结束（或已经执行过）。
     on_unfinished: Option<Box<dyn FnOnce(StreamEnd) + Send>>,
 }
 
+#[cfg(test)]
 impl CancelWatch {
     /// 包一层响应 body：流没有正常读完时执行 `on_unfinished`。
     ///
@@ -371,7 +622,6 @@ impl CancelWatch {
     ///
     /// 改判同样排队交给写入线程，`Drop` 里不等数据库锁。它排在这一行的写入之后，
     /// 执行时 `row` 里已有行 id；流水没写进库时 `row` 为空，什么都不做。
-    #[cfg(test)]
     pub(crate) fn watch(response: axum::response::Response, db: &Db, row: RowSlot) -> axum::response::Response {
         Self::watch_notify(response, db, row, |_| {})
     }
@@ -389,19 +639,7 @@ impl CancelWatch {
     ) -> axum::response::Response {
         let db = db.clone();
         Self::wrap(response, move |end| {
-            submit(move || {
-                let Some(id) = row.get() else { return };
-                let Ok(conn) = db.lock() else { return };
-                match mark_unfinished(&conn, id, end) {
-                    Ok(true) => {
-                        eprintln!("[路由流水] 流式响应没有读完，第 {id} 行改判为 {}", end.result());
-                        drop(conn);
-                        notify(end);
-                    }
-                    Ok(false) => {}
-                    Err(error) => eprintln!("[路由流水] 改判失败：{error}"),
-                }
-            })
+            queue_unfinished_mark(&db, row, end, notify);
         })
     }
 
@@ -412,6 +650,7 @@ impl CancelWatch {
     }
 }
 
+#[cfg(test)]
 impl futures_util::Stream for CancelWatch {
     type Item = Result<axum::body::Bytes, axum::Error>;
 
@@ -431,6 +670,7 @@ impl futures_util::Stream for CancelWatch {
     }
 }
 
+#[cfg(test)]
 impl Drop for CancelWatch {
     fn drop(&mut self) {
         self.finish(StreamEnd::Cancelled);
@@ -1436,5 +1676,66 @@ mod tests {
         assert_eq!((links[0].session_id.as_str(), links[0].connection_id.as_deref()), ("s2", Some("c1")));
         let s1c1 = links.iter().find(|l| l.session_id == "s1" && l.connection_id.as_deref() == Some("c1")).unwrap();
         assert_eq!((s1c1.requests, s1c1.requested_model.as_str()), (2, "kimi/b"));
+    }
+
+    #[test]
+    fn batch_writer_coalesces_mixed_jobs_into_one_transaction_and_flushes_large_batches() {
+        let conn = db();
+        conn.execute(
+            "INSERT INTO connections(id,platform,kind,name,created_ms,status) VALUES('c-batch','custom','api','Batch',1,'connected')",
+            [],
+        )
+        .unwrap();
+        let db = std::sync::Arc::new(std::sync::Mutex::new(conn));
+
+        // 超过 BATCH_MAX_JOBS (32) 的连续混合写入应分批提交且 flush() 必须全部落盘
+        let mut slots = Vec::new();
+        for i in 0..40 {
+            let slot = queue_record(
+                &db,
+                1_000 + i,
+                OwnedEntry {
+                    agent: Some("codex".into()),
+                    requested_model: "batch/m".into(),
+                    source: Some("batch".into()),
+                    upstream_model: Some("m".into()),
+                    status_code: Some(200),
+                    result: "ok".into(),
+                    duration_ms: Some(10),
+                    connection_id: Some("c-batch".into()),
+                    session_platform: None,
+                    session_id: None,
+                    client_key: None,
+                    request_id: Some(i),
+                    request_uid: Some(i),
+                    resolved_from: None,
+                    profile: None,
+                    decision: None,
+                    masked_count: 0,
+                    warned_count: 0,
+                    mask_record_id: None,
+                },
+            );
+            slots.push(slot);
+        }
+        submit_db_op(&db, |conn| {
+            let _ = conn.execute(
+                "UPDATE connections SET status = 'invalid' WHERE id = 'c-batch'",
+                [],
+            );
+            None
+        });
+        flush();
+
+        assert!(slots.iter().all(|s| s.get().is_some()));
+        let guard = db.lock().unwrap();
+        let count: i64 = guard
+            .query_row("SELECT COUNT(*) FROM gateway_route_log WHERE requested_model = 'batch/m'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 40);
+        let status: String = guard
+            .query_row("SELECT status FROM connections WHERE id = 'c-batch'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(status, "invalid");
     }
 }

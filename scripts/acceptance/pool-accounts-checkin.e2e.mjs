@@ -152,13 +152,13 @@ await import('/src/snapshot/entry.tsx');</script></body></html>`,
   for (const text of ["自动签到", "一键盖章", "添加签到账号", "去 ZCode 客户端领取"]) await visible(text)
   await shot("11-checkin-fusion-light.png")
 
-  // 点击一键盖章，验证待签礼券落印变成「已盖章」圆章！
+  // 点击一键盖章，验证待签礼券落印变成「已签到」圆章！
   const claimAllBtn = page.getByRole("button", { name: /一键盖章/ })
   if (await claimAllBtn.isEnabled()) {
     await claimAllBtn.click()
     await page.waitForTimeout(500)
   }
-  await visible("已盖章")
+  await visible("已签到")
   await shot("12-checkin-stamped.png")
 
   // 验证减少动效 + 深色模式在一键签到与账号管理下均正常渲染无报错

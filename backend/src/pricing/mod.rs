@@ -10,11 +10,15 @@
 //! 4. 上游回显模型（`served_model`）回退
 
 pub mod budget;
+pub mod spec;
 pub mod store;
 pub(crate) mod table;
 pub(crate) mod fx;
 pub mod upstream;
 mod normalize;
+
+pub use spec::*;
+use spec::free_applied_price;
 
 use crate::gateway::models_dev::{self, CachedCatalog, ModelCost, ModelCostTier};
 use rusqlite::Connection;
@@ -514,21 +518,7 @@ impl PriceResolver {
         if billing_mode == BillingMode::Free {
             return PriceResult {
                 cost: Some(0.0),
-                applied: Some(AppliedPrice {
-                    input: 0.0,
-                    cached_input: 0.0,
-                    output: 0.0,
-                    cache_write: Some(0.0),
-                    cache_write_1h: Some(0.0),
-                    source: "连接设为免费 / 计 $0".into(),
-                    source_kind: "connection_free".into(),
-                    pricing_model: primary.unwrap_or("free").to_string(),
-                    alias_from: None,
-                    multiplier: 0.0,
-                    billing_mode: billing_mode.as_str().into(),
-                    long_context: false,
-                    off_peak: false,
-                }),
+                applied: Some(free_applied_price(primary, billing_mode)),
                 unpriced_reason: None,
                 effective_model: primary.map(str::to_string),
             };

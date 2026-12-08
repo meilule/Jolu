@@ -64,10 +64,21 @@ fn rewrite_model_for_mimo(body: &[u8], upstream_model: &str, to_token_plan: bool
     (serde_json::to_vec(&value).unwrap_or_else(|_| body.to_vec()), target)
 }
 
-fn ensure_fresh_session(deps: &Arc<ProxyDeps>, id: &str, sealed: &str, session: Session) -> Result<Session, String> {
+fn is_session_fresh(session: &Session) -> bool {
     let now_ms = chrono::Utc::now().timestamp_millis();
-    if !session.cookies.is_empty() && now_ms < session.expires_at_ms - 600_000 {
+    !session.cookies.is_empty() && now_ms < session.expires_at_ms - 600_000
+}
+
+fn ensure_fresh_session(deps: &Arc<ProxyDeps>, id: &str, sealed: &str, session: Session) -> Result<Session, String> {
+    if is_session_fresh(&session) {
         return Ok(session);
+    }
+    if let Ok(conn) = deps.db.lock() {
+        if let Ok((latest_sealed, latest)) = bound(&conn, id) {
+            if latest_sealed != sealed && is_session_fresh(&latest) {
+                return Ok(latest);
+            }
+        }
     }
     match mimo::refresh_session(&session) {
         Ok(next) => {
@@ -200,12 +211,17 @@ pub(crate) async fn forward(
         Ok(pair) => pair,
         Err(reason) => return error_response(StatusCode::UNAUTHORIZED, &reason),
     };
-    let deps_refresh = deps.clone();
-    let cid = entry.connection_id.clone();
-    let session = match tokio::task::spawn_blocking(move || ensure_fresh_session(&deps_refresh, &cid, &sealed, session)).await {
-        Ok(Ok(s)) => s,
-        Ok(Err(reason)) => return error_response(StatusCode::BAD_GATEWAY, &reason),
-        Err(_) => return error_response(StatusCode::BAD_GATEWAY, "刷新小米 MiMo 会话异常"),
+    let session = if is_session_fresh(&session) {
+        session
+    } else {
+        let _guard = crate::gateway::subscription::lock(&entry.connection_id).await;
+        let deps_refresh = deps.clone();
+        let cid = entry.connection_id.clone();
+        match tokio::task::spawn_blocking(move || ensure_fresh_session(&deps_refresh, &cid, &sealed, session)).await {
+            Ok(Ok(s)) => s,
+            Ok(Err(reason)) => return error_response(StatusCode::BAD_GATEWAY, &reason),
+            Err(_) => return error_response(StatusCode::BAD_GATEWAY, "刷新小米 MiMo 会话异常"),
+        }
     };
 
     let requested_model = serde_json::from_slice::<Value>(&body)

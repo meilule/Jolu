@@ -5,6 +5,7 @@ import {
   buildUpdaterNotes,
   cleanSubject,
   findPreviousTag,
+  parseBodyDetails,
   parseCommitLog,
 } from "./release-notes.mjs"
 
@@ -32,6 +33,7 @@ test("parseCommitLog：分组 Conventional Commits、剔除 [skip ci] 与合并�
     scope: "ui",
     breaking: false,
     description: "修复客户端 Key 列表交互",
+    details: [],
   })
   assert.equal(parsed[1].type, "feat")
   assert.equal(parsed[2].type, "docs")
@@ -78,4 +80,36 @@ test("buildReleaseNotes：生成双语分组变更、下载表、SHA-256 校验�
   assert.match(md, /<summary>🔐 SHA-256 校验值 · Checksums<\/summary>/)
   assert.match(md, /abc123  Jolu-v0\.1\.16-Windows-x86_64-Setup\.exe/)
   assert.match(md, /\*\*完整变更记录 · Full Changelog\*\*: https:\/\/github\.com\/meilule\/Jolu\/compare\/v0\.1\.15\.\.\.v0\.1\.16/)
+})
+
+test("parseBodyDetails 与详细版发行说明：展开正文要点、过滤 trailer 并写入应用内摘要", () => {
+  const body = [
+    "- 用量统计：引入小时级预聚合表与混合查询，显著缩短长周期统计加载耗时",
+    "- 网关与 MCP：新增内存态快照、融合故障切换与 MCP 单进程多路复用",
+    "  支持慢工具阻塞时快工具乱序先行返回",
+    "Signed-off-by: Alice <alice@example.com>",
+    "",
+  ].join("\n")
+
+  assert.deepEqual(parseBodyDetails(body), [
+    "用量统计：引入小时级预聚合表与混合查询，显著缩短长周期统计加载耗时",
+    "网关与 MCP：新增内存态快照、融合故障切换与 MCP 单进程多路复用 支持慢工具阻塞时快工具乱序先行返回",
+  ])
+
+  const commits = parseCommitLog(`11223344556677\x1fperf: 引入小时预聚合与网关内存快照\x1f${body}\x1e`)
+  const md = buildReleaseNotes({
+    version: "0.1.25",
+    tag: "v0.1.25",
+    prevTag: "v0.1.24",
+    date: "2026-12-08",
+    commits,
+    assets: [],
+  })
+  assert.match(md, /- \*\*引入小时预聚合与网关内存快照\*\*（\[1122334\]\(https:\/\/github\.com\/meilule\/Jolu\/commit\/11223344556677\)）/)
+  assert.match(md, /\n  - 用量统计：引入小时级预聚合表与混合查询，显著缩短长周期统计加载耗时/)
+  assert.match(md, /\n  - 网关与 MCP：新增内存态快照、融合故障切换与 MCP 单进程多路复用/)
+
+  const updater = buildUpdaterNotes(commits, "v0.1.25")
+  assert.match(updater, /^引入小时预聚合与网关内存快照\n• 用量统计：/)
+  assert.match(updater, /\n• 网关与 MCP：/)
 })

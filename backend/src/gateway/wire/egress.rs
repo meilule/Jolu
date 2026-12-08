@@ -120,40 +120,124 @@ fn owned_entry(
     }
 }
 
-/// 流式响应包一层：没读完时改判流水，改判成功后补发同 `request_id` 的结束事件（P4 审计 D2）。
-pub(super) fn watch_stream(
+/// 流结束时要提交的未完成流水改判上下文（供 [`FusedEgressStream`] 合并）。
+pub(super) struct PendingWatch {
+    pub db: Arc<std::sync::Mutex<rusqlite::Connection>>,
+    pub row: crate::gateway::route_log::RowSlot,
+    pub on_activity: crate::gateway::activity::Emit,
+    pub request_id: u64,
+    pub meta: RouteMeta,
+    pub source: String,
+    pub status: u16,
+    pub started: std::time::Instant,
+}
+
+impl PendingWatch {
+    fn settle(self, end: crate::gateway::route_log::StreamEnd) {
+        let Self { db, row, on_activity, request_id, meta, source, status, started } = self;
+        crate::gateway::route_log::queue_unfinished_mark(&db, row, end, move |actual_end| {
+            crate::gateway::activity::emit_end(
+                &on_activity,
+                &crate::gateway::activity::RouteEnd {
+                    request_id,
+                    ts: chrono::Local::now().timestamp_millis(),
+                    agent: meta.agent.as_deref(),
+                    identified_by: meta.identified_by,
+                    unidentified_ua: meta.unidentified_ua.as_deref(),
+                    client_key: meta.client_key.as_deref(),
+                    requested_model: &meta.requested_model,
+                    source: Some(&source),
+                    upstream_model: None,
+                    status_code: Some(status),
+                    result: actual_end.result(),
+                    duration_ms: started.elapsed().as_millis() as i64,
+                    connection_id: meta.connection_id.as_deref(),
+                    session_platform: meta.session_platform(),
+                    session_id: meta.session_id(),
+                },
+            );
+        });
+    }
+}
+
+pub(super) fn pending_watch(
     deps: &Arc<ProxyDeps>,
-    response: Response,
+    response: &Response,
     row: crate::gateway::route_log::RowSlot,
     request_id: u64,
     meta: &RouteMeta,
     source: &str,
     started: std::time::Instant,
-) -> Response {
-    let (emit, meta, source) = (deps.on_activity.clone(), meta.clone(), source.to_string());
-    let status = response.status().as_u16();
-    crate::gateway::route_log::CancelWatch::watch_notify(response, &deps.db, row, move |end| {
-        crate::gateway::activity::emit_end(
-            &emit,
-            &crate::gateway::activity::RouteEnd {
-                request_id,
-                ts: chrono::Local::now().timestamp_millis(),
-                agent: meta.agent.as_deref(),
-                identified_by: meta.identified_by,
-                unidentified_ua: meta.unidentified_ua.as_deref(),
-                client_key: meta.client_key.as_deref(),
-                requested_model: &meta.requested_model,
-                source: Some(&source),
-                upstream_model: None,
-                status_code: Some(status),
-                result: end.result(),
-                duration_ms: started.elapsed().as_millis() as i64,
-                connection_id: meta.connection_id.as_deref(),
-                session_platform: meta.session_platform(),
-                session_id: meta.session_id(),
-            },
+) -> PendingWatch {
+    PendingWatch {
+        db: deps.db.clone(),
+        row,
+        on_activity: deps.on_activity.clone(),
+        request_id,
+        meta: meta.clone(),
+        source: source.to_string(),
+        status: response.status().as_u16(),
+        started,
+    }
+}
+
+/// 协议转换后要结算的调用方视角耗时状态（未并入流即被丢弃时自动结算）。
+pub(super) struct PendingCallerTiming {
+    deps: Arc<ProxyDeps>,
+    connection_id: String,
+    platform: &'static str,
+    upstream_model: String,
+    started: std::time::Instant,
+    status: i64,
+    armed: bool,
+}
+
+impl PendingCallerTiming {
+    fn settle_with(&mut self, head: &[u8], first_byte_ms: Option<i64>) {
+        if !self.armed {
+            return;
+        }
+        self.armed = false;
+        crate::gateway::adapter::settle_gateway_timing_with_model(
+            &self.deps,
+            &self.connection_id,
+            self.platform,
+            Some(&self.upstream_model),
+            head,
+            first_byte_ms,
+            self.started.elapsed().as_millis() as i64,
+            self.status,
         );
-    })
+    }
+}
+
+impl Drop for PendingCallerTiming {
+    fn drop(&mut self) {
+        self.settle_with(&[], None);
+    }
+}
+
+pub(super) fn pending_caller_timing(
+    deps: Arc<ProxyDeps>,
+    entry: &route::PoolEntry,
+    upstream_model: &str,
+    protocol: CallerProtocol,
+    started: std::time::Instant,
+    status: u16,
+) -> PendingCallerTiming {
+    let platform = match protocol {
+        CallerProtocol::Anthropic => "claude",
+        CallerProtocol::Responses | CallerProtocol::Chat => "codex",
+    };
+    PendingCallerTiming {
+        deps,
+        connection_id: entry.connection_id.clone(),
+        platform,
+        upstream_model: upstream_model.to_string(),
+        started,
+        status: i64::from(status),
+        armed: true,
+    }
 }
 
 /// 选中连接后的元数据（连接 id 只在命中来源时才有）。
@@ -161,102 +245,172 @@ pub(crate) fn linked(meta: &RouteMeta, entry: &route::PoolEntry) -> RouteMeta {
     RouteMeta { connection_id: Some(entry.connection_id.clone()), ..meta.clone() }
 }
 
-/// 协议转换后的响应流计时观察：提取面向调用方的去重键（如 msg_ / resp_）并回填首字与总耗时。
-pub(super) fn observe_caller_timing(
-    deps: Arc<ProxyDeps>,
-    entry: &route::PoolEntry,
-    upstream_model: &str,
-    protocol: CallerProtocol,
-    started: std::time::Instant,
-    response: Response,
-) -> Response {
-    let status = response.status().as_u16() as i64;
-    let (parts, body) = response.into_parts();
-    let platform = match protocol {
-        CallerProtocol::Anthropic => "claude",
-        CallerProtocol::Responses | CallerProtocol::Chat => "codex",
-    };
-    struct CallerTimed {
-        inner: axum::body::BodyDataStream,
-        deps: Arc<ProxyDeps>,
-        connection_id: String,
-        platform: &'static str,
-        upstream_model: String,
-        started: std::time::Instant,
-        status: i64,
-        first_byte_ms: Option<i64>,
-        head: Vec<u8>,
-        settled: bool,
-    }
-    impl CallerTimed {
-        fn settle(&mut self) {
-            if self.settled {
-                return;
-            }
-            self.settled = true;
-            crate::gateway::adapter::settle_gateway_timing_with_model(
-                &self.deps,
-                &self.connection_id,
-                self.platform,
-                Some(&self.upstream_model),
-                &self.head,
-                self.first_byte_ms,
-                self.started.elapsed().as_millis() as i64,
-                self.status,
-            );
+/// 单层融合出口流：把流中断改判、调用方计时、API 用量提取、上下文校准、预算回冲与并发槽持有
+/// 合并到同一个 `Body::from_stream` 中，`UsageMeter` 与头部分片每块最多扫描一次。
+struct FusedEgressStream {
+    inner: axum::body::BodyDataStream,
+    usage: Option<crate::gateway::budget::UsageMeter>,
+    need_head: bool,
+    started_for_head: std::time::Instant,
+    first_byte_ms: Option<i64>,
+    head: Vec<u8>,
+    caller_timing: Option<PendingCallerTiming>,
+    api_usage: Option<crate::gateway::subscription::ApiUsagePending>,
+    watch: Option<PendingWatch>,
+    capture: Option<crate::gateway::context::capture::Capture>,
+    budget: Option<(crate::gateway::budget::Reservation, Arc<std::sync::Mutex<rusqlite::Connection>>)>,
+    _slot: Option<tokio::sync::OwnedSemaphorePermit>,
+    success: bool,
+}
+
+impl FusedEgressStream {
+    fn settle_watch(&mut self, end: crate::gateway::route_log::StreamEnd) {
+        if let Some(watch) = self.watch.take() {
+            watch.settle(end);
         }
     }
-    impl futures_util::Stream for CallerTimed {
-        type Item = Result<axum::body::Bytes, axum::Error>;
-        fn poll_next(
-            mut self: std::pin::Pin<&mut Self>,
-            cx: &mut std::task::Context<'_>,
-        ) -> std::task::Poll<Option<Self::Item>> {
-            let polled = std::pin::Pin::new(&mut self.inner).poll_next(cx);
-            match &polled {
-                std::task::Poll::Ready(Some(Ok(bytes))) => {
-                    if !bytes.is_empty() && self.first_byte_ms.is_none() {
-                        self.first_byte_ms = Some(self.started.elapsed().as_millis() as i64);
+
+    fn settle_all(&mut self) {
+        if let Some(meter) = self.usage.as_mut() {
+            meter.finish();
+        }
+        if let Some(mut ct) = self.caller_timing.take() {
+            ct.settle_with(&self.head, self.first_byte_ms);
+        }
+        if let Some(au) = self.api_usage.take() {
+            if let Some(meter) = self.usage.as_mut() {
+                crate::gateway::subscription::settle_api_usage_from_meter(
+                    au,
+                    meter,
+                    self.first_byte_ms,
+                    &self.head,
+                );
+            }
+        }
+        if let Some(capture) = self.capture.take() {
+            if let Some(meter) = self.usage.as_ref() {
+                capture.finish_from_meter(meter, self.success);
+            } else {
+                capture.finish_from_meter(&crate::gateway::budget::UsageMeter::default(), false);
+            }
+        }
+        if let Some((reservation, db)) = self.budget.take() {
+            if let Some(meter) = self.usage.as_mut() {
+                crate::gateway::budget::settle_from_meter(reservation, db, meter, self.success);
+            }
+        }
+    }
+}
+
+impl futures_util::Stream for FusedEgressStream {
+    type Item = Result<axum::body::Bytes, axum::Error>;
+
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        let this = &mut *self;
+        let polled = std::pin::Pin::new(&mut this.inner).poll_next(cx);
+        match &polled {
+            std::task::Poll::Ready(Some(Ok(bytes))) => {
+                if let Some(meter) = this.usage.as_mut() {
+                    meter.feed(bytes);
+                }
+                if this.need_head {
+                    if !bytes.is_empty() && this.first_byte_ms.is_none() {
+                        this.first_byte_ms = Some(this.started_for_head.elapsed().as_millis() as i64);
                     }
-                    if self.head.len() < crate::proxy::HEAD_CAP {
-                        let room = crate::proxy::HEAD_CAP - self.head.len();
-                        self.head.extend_from_slice(&bytes[..bytes.len().min(room)]);
+                    if this.head.len() < crate::proxy::HEAD_CAP {
+                        let room = crate::proxy::HEAD_CAP - this.head.len();
+                        this.head.extend_from_slice(&bytes[..bytes.len().min(room)]);
                     }
                 }
-                std::task::Poll::Ready(None) | std::task::Poll::Ready(Some(Err(_))) => self.settle(),
-                std::task::Poll::Pending => {}
             }
-            polled
+            std::task::Poll::Ready(None) => {
+                // 自然读完：流没有未完成，清掉 watch 避免 Drop 改判为 cancelled。
+                this.watch = None;
+                this.settle_all();
+            }
+            std::task::Poll::Ready(Some(Err(_))) => {
+                this.settle_watch(crate::gateway::route_log::StreamEnd::Failed);
+                this.settle_all();
+            }
+            std::task::Poll::Pending => {}
         }
+        polled
     }
-    impl Drop for CallerTimed {
-        fn drop(&mut self) {
-            self.settle();
-        }
+}
+
+impl Drop for FusedEgressStream {
+    fn drop(&mut self) {
+        self.settle_watch(crate::gateway::route_log::StreamEnd::Cancelled);
+        self.settle_all();
     }
-    let stream = CallerTimed {
+}
+
+fn wrap_fused(
+    response: Response,
+    watch: Option<PendingWatch>,
+    api_usage: Option<crate::gateway::subscription::ApiUsagePending>,
+    caller_timing: Option<PendingCallerTiming>,
+    capture: Option<crate::gateway::context::capture::Capture>,
+    budget: Option<(crate::gateway::budget::Reservation, Arc<std::sync::Mutex<rusqlite::Connection>>)>,
+    slot: Option<tokio::sync::OwnedSemaphorePermit>,
+) -> Response {
+    if watch.is_none()
+        && api_usage.is_none()
+        && caller_timing.is_none()
+        && capture.is_none()
+        && budget.is_none()
+        && slot.is_none()
+    {
+        return response;
+    }
+    let success = response.status().is_success();
+    let need_usage = api_usage.is_some() || capture.is_some() || budget.is_some();
+    let need_head = api_usage.is_some() || caller_timing.is_some();
+    let started_for_head = api_usage
+        .as_ref()
+        .map(|a| a.started)
+        .or_else(|| caller_timing.as_ref().map(|c| c.started))
+        .unwrap_or_else(std::time::Instant::now);
+    let (parts, body) = response.into_parts();
+    let stream = FusedEgressStream {
         inner: body.into_data_stream(),
-        deps,
-        connection_id: entry.connection_id.clone(),
-        platform,
-        upstream_model: upstream_model.to_string(),
-        started,
-        status,
+        usage: need_usage.then(crate::gateway::budget::UsageMeter::default),
+        need_head,
+        started_for_head,
         first_byte_ms: None,
         head: Vec::new(),
-        settled: false,
+        caller_timing,
+        api_usage,
+        watch,
+        capture,
+        budget,
+        _slot: slot,
+        success,
     };
     Response::from_parts(parts, axum::body::Body::from_stream(stream))
 }
 
-pub(super) fn finalize(response: Response, prepared: PreparedRequest) -> Response {
-    let response = match prepared.capture.as_ref() {
-        Some(capture) => capture.meter(response),
-        None => response,
-    };
-    let response = match prepared.reservation {
-        Some(reservation) => crate::gateway::budget::meter(response, reservation, prepared.budget_db),
-        None => response,
-    };
-    crate::gateway::key_slots::hold(response, prepared.slot)
+/// 需要在响应侧恢复脱敏占位符时，先在恢复流内侧合并 watch / api_usage / caller_timing。
+pub(super) fn pre_restore_fused(
+    response: Response,
+    watch: Option<PendingWatch>,
+    api_usage: Option<crate::gateway::subscription::ApiUsagePending>,
+    caller_timing: Option<PendingCallerTiming>,
+) -> Response {
+    wrap_fused(response, watch, api_usage, caller_timing, None, None, None)
+}
+
+/// 最终单层融合收尾；无脱敏回填时把上游后全部流观察层合为唯一一层 `FusedEgressStream`。
+pub(super) fn finalize_fused(
+    response: Response,
+    prepared: PreparedRequest,
+    watch: Option<PendingWatch>,
+    api_usage: Option<crate::gateway::subscription::ApiUsagePending>,
+    caller_timing: Option<PendingCallerTiming>,
+) -> Response {
+    let budget = prepared.reservation.map(|r| (r, prepared.budget_db));
+    wrap_fused(response, watch, api_usage, caller_timing, prepared.capture, budget, prepared.slot)
 }

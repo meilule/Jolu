@@ -1,6 +1,9 @@
 //! 用户自定义脱敏词（含大小写不敏感、CJK 感知整词匹配与日期多格式扩展）及自定义规则。
 
-use regex::{Regex, RegexBuilder};
+use std::collections::VecDeque;
+use std::sync::{Arc, LazyLock, Mutex};
+
+use regex::{Regex, RegexBuilder, RegexSet, RegexSetBuilder};
 
 use super::config::{MaskConfig, MIN_CUSTOM_MATCH_LEN};
 
@@ -58,57 +61,166 @@ fn whole_word_ok(text: &str, start: usize, end: usize) -> bool {
     true
 }
 
-/// 收集自定义脱敏词命中（`TERM`）：支持日期多格式变体、大小写无关与整词边界。
-pub(crate) fn collect_word_spans(text: &str, cfg: &MaskConfig, out: &mut Vec<Span>) {
-    for raw in &cfg.words {
+#[derive(Debug)]
+enum WordMatcherKind {
+    Date { regex: Regex },
+    AnyCase { regex: Regex },
+    Literal { word: String },
+}
+
+#[derive(Debug)]
+pub(crate) struct CompiledWords {
+    set: Option<RegexSet>,
+    entries: Vec<WordMatcherKind>,
+}
+
+const COMPILED_WORDS_CACHE_CAP: usize = 32;
+static COMPILED_WORDS_CACHE: LazyLock<Mutex<VecDeque<(u64, Arc<CompiledWords>)>>> =
+    LazyLock::new(Default::default);
+
+fn hash_words_key(words: &[String], words_any_case: bool) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    let mix = |h: &mut u64, bytes: &[u8]| {
+        for &b in bytes {
+            *h ^= u64::from(b);
+            *h = h.wrapping_mul(0x100000001b3);
+        }
+        *h ^= 0xff;
+        *h = h.wrapping_mul(0x100000001b3);
+    };
+    mix(&mut h, &[words_any_case as u8]);
+    for w in words {
+        mix(&mut h, w.as_bytes());
+    }
+    h
+}
+
+pub(crate) fn compile_words(words: &[String], words_any_case: bool) -> CompiledWords {
+    let mut entries = Vec::new();
+    let mut set_patterns = Vec::new();
+    for raw in words {
         let word = raw.trim();
         if word.chars().count() < 2 {
             continue;
         }
         if let Some((y, m, d)) = parse_unambiguous_date(word) {
-            if let Some(re) = build_date_regex(y, m, d) {
-                for mat in re.find_iter(text) {
-                    if date_boundary_ok(text, mat.start(), mat.end()) {
-                        out.push(Span {
-                            start: mat.start(),
-                            end: mat.end(),
-                            kind: "TERM".into(),
-                            by: BY_WORD,
-                        });
-                    }
-                }
+            if let Some((pattern, regex)) = build_date_matcher(y, m, d) {
+                set_patterns.push(pattern);
+                entries.push(WordMatcherKind::Date { regex });
                 continue;
             }
         }
-        if cfg.words_any_case {
+        if words_any_case {
             let pattern = format!("(?i){}", regex::escape(word));
-            if let Ok(re) = RegexBuilder::new(&pattern).size_limit(256 * 1024).build() {
-                let mut offset = 0usize;
-                while offset < text.len() {
-                    let Some(mat) = re.find(&text[offset..]) else { break };
-                    let s = offset + mat.start();
-                    let e = offset + mat.end();
-                    if !cfg.words_whole || whole_word_ok(text, s, e) {
-                        out.push(Span { start: s, end: e, kind: "TERM".into(), by: BY_WORD });
-                        offset = e.max(next_char_boundary(text, s));
-                    } else {
-                        offset = next_char_boundary(text, s);
-                    }
-                }
+            if let Ok(regex) = RegexBuilder::new(&pattern).size_limit(256 * 1024).build() {
+                set_patterns.push(pattern);
+                entries.push(WordMatcherKind::AnyCase { regex });
             }
         } else {
+            set_patterns.push(regex::escape(word));
+            entries.push(WordMatcherKind::Literal { word: word.to_string() });
+        }
+    }
+    let set = if set_patterns.is_empty() {
+        None
+    } else {
+        RegexSetBuilder::new(&set_patterns)
+            .size_limit(2 * 1024 * 1024)
+            .build()
+            .ok()
+    };
+    CompiledWords { set, entries }
+}
+
+fn compiled_words_for(cfg: &MaskConfig) -> Arc<CompiledWords> {
+    if let Some(cw) = cfg.compiled_words.as_ref() {
+        return Arc::clone(cw);
+    }
+    let sig = hash_words_key(&cfg.words, cfg.words_any_case);
+    if let Ok(guard) = COMPILED_WORDS_CACHE.lock() {
+        if let Some((_, cached)) = guard.iter().find(|(k, _)| *k == sig) {
+            return Arc::clone(cached);
+        }
+    }
+    let built = Arc::new(compile_words(&cfg.words, cfg.words_any_case));
+    if let Ok(mut guard) = COMPILED_WORDS_CACHE.lock() {
+        if guard.iter().all(|(k, _)| *k != sig) {
+            if guard.len() >= COMPILED_WORDS_CACHE_CAP {
+                guard.pop_front();
+            }
+            guard.push_back((sig, Arc::clone(&built)));
+        }
+    }
+    built
+}
+
+fn match_word_entry(text: &str, entry: &WordMatcherKind, words_whole: bool, out: &mut Vec<Span>) {
+    match entry {
+        WordMatcherKind::Date { regex } => {
+            for mat in regex.find_iter(text) {
+                if date_boundary_ok(text, mat.start(), mat.end()) {
+                    out.push(Span {
+                        start: mat.start(),
+                        end: mat.end(),
+                        kind: "TERM".into(),
+                        by: BY_WORD,
+                    });
+                }
+            }
+        }
+        WordMatcherKind::AnyCase { regex } => {
             let mut offset = 0usize;
             while offset < text.len() {
-                let Some(rel) = text[offset..].find(word) else { break };
+                let Some(mat) = regex.find(&text[offset..]) else { break };
+                let s = offset + mat.start();
+                let e = offset + mat.end();
+                if !words_whole || whole_word_ok(text, s, e) {
+                    out.push(Span { start: s, end: e, kind: "TERM".into(), by: BY_WORD });
+                    offset = e.max(next_char_boundary(text, s));
+                } else {
+                    offset = next_char_boundary(text, s);
+                }
+            }
+        }
+        WordMatcherKind::Literal { word } => {
+            let mut offset = 0usize;
+            while offset < text.len() {
+                let Some(rel) = text[offset..].find(word.as_str()) else { break };
                 let s = offset + rel;
                 let e = s + word.len();
-                if !cfg.words_whole || whole_word_ok(text, s, e) {
+                if !words_whole || whole_word_ok(text, s, e) {
                     out.push(Span { start: s, end: e, kind: "TERM".into(), by: BY_WORD });
                     offset = e;
                 } else {
                     offset = next_char_boundary(text, s);
                 }
             }
+        }
+    }
+}
+
+/// 收集自定义脱敏词命中（`TERM`）：经预编译 `RegexSet` 单次筛查后再抽取位置，支持日期多格式、大小写无关与整词边界。
+pub(crate) fn collect_word_spans(text: &str, cfg: &MaskConfig, out: &mut Vec<Span>) {
+    if cfg.words.is_empty() {
+        return;
+    }
+    let compiled = compiled_words_for(cfg);
+    if compiled.entries.is_empty() {
+        return;
+    }
+    if let Some(set) = compiled.set.as_ref() {
+        let hits = set.matches(text);
+        if !hits.matched_any() {
+            return;
+        }
+        for idx in hits.iter() {
+            if let Some(entry) = compiled.entries.get(idx) {
+                match_word_entry(text, entry, cfg.words_whole, out);
+            }
+        }
+    } else {
+        for entry in &compiled.entries {
+            match_word_entry(text, entry, cfg.words_whole, out);
         }
     }
 }
@@ -249,7 +361,7 @@ fn parse_month_name(tok: &str) -> Option<u32> {
     None
 }
 
-fn build_date_regex(y: u32, m: u32, d: u32) -> Option<Regex> {
+fn build_date_matcher(y: u32, m: u32, d: u32) -> Option<(String, Regex)> {
     let mm = format!("{m:02}");
     let dd = format!("{d:02}");
     let m_pat = if m < 10 { format!("0?{m}") } else { mm.clone() };
@@ -276,7 +388,8 @@ fn build_date_regex(y: u32, m: u32, d: u32) -> Option<Regex> {
         alts.push(format!(r"{d_pat}[-/.]{m_pat}[-/.]{y}"));
     }
     let pattern = format!("(?i)(?:{})", alts.join("|"));
-    RegexBuilder::new(&pattern).size_limit(256 * 1024).build().ok()
+    let re = RegexBuilder::new(&pattern).size_limit(256 * 1024).build().ok()?;
+    Some((pattern, re))
 }
 
 /// 防止日期词误命中版本号（如 `1990.5.12.1`）或长数字的一部分。

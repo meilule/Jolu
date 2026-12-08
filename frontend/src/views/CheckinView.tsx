@@ -32,7 +32,26 @@ type CouponFilter = "all" | "ready" | "claimed" | "auto"
 type LogFilter = "all" | "today" | "errors" | "history"
 
 const PRIVACY_KEY = "jolu:checkin:hideAccounts"
+const CLAIM_CONCURRENCY = 4
 const checkinSource: typeof checkinApi = isTauri ? checkinApi : demoCheckinApi
+
+async function withSuspendInhibit<T>(fn: () => Promise<T>): Promise<T> {
+  if (!isTauri) return fn()
+  let acquired = false
+  try {
+    await invoke<void>("set_suspend_inhibit", { inhibit: true })
+    acquired = true
+  } catch {
+    // 非桌面端或宿主不支持防挂起指令时安全降级
+  }
+  try {
+    return await fn()
+  } finally {
+    if (acquired) {
+      void invoke<void>("set_suspend_inhibit", { inhibit: false }).catch(() => {})
+    }
+  }
+}
 
 interface CouponItem {
   key: string
@@ -106,12 +125,13 @@ export function CheckinView({ active = true, visible = true }: { active?: boolea
   const [statusFilter, setStatusFilter] = useState<CouponFilter>("all")
   const [logFilter, setLogFilter] = useState<LogFilter>("all")
   const [logOpen, setLogOpen] = useState(true)
-  const [, tick] = useState(0)
+  const [dayTick, tick] = useState(0)
   const alive = useRef(true)
   const operating = useRef(false)
   const activeRef = useRef(active)
   activeRef.current = active
   const pendingRefresh = useRef(false)
+  const lastFocusRefreshRef = useRef(0)
   const refreshRef = useRef<() => Promise<void>>(async () => {})
   const toast = useToast()
 
@@ -123,6 +143,7 @@ export function CheckinView({ active = true, visible = true }: { active?: boolea
     if (operating.current) return
     operating.current = true
     pendingRefresh.current = false
+    lastFocusRefreshRef.current = Date.now()
     if (alive.current) {
       setError(null)
       setActivity({ kind: "refresh", done: 0, total: 0, name: "" })
@@ -138,21 +159,25 @@ export function CheckinView({ active = true, visible = true }: { active?: boolea
       const targets = rows.filter((a) => a.connection_status !== "paused" && CHECKIN_EDITIONS.some((e) => e.manual && e.platform === a.platform && e.edition === a.edition))
       let cursor = 0
       let done = 0
-      await Promise.all(Array.from({ length: Math.min(3, targets.length) }, async () => {
-        while (alive.current && cursor < targets.length) {
-          const account = targets[cursor++]
-          let update: CheckinUpdate
-          try { update = await checkinSource.status(account.id) }
-          catch { update = failedUpdate(account, t("签到状态读取失败，请重新查询")) }
-          if (notify && alive.current && activeRef.current && update.account_key !== null) {
-            try { await api.connectionQuota(account.id, true) } catch { /* 额度区独立展示查询失败 */ }
-          }
-          if (!alive.current) return
-          rows = applyCheckinUpdate(rows, update)
-          setAccounts(rows)
-          setActivity({ kind: "refresh", done: ++done, total: targets.length, name: "" })
-        }
-      }))
+      if (targets.length > 0) {
+        await withSuspendInhibit(async () => {
+          await Promise.all(Array.from({ length: Math.min(3, targets.length) }, async () => {
+            while (alive.current && cursor < targets.length) {
+              const account = targets[cursor++]
+              let update: CheckinUpdate
+              try { update = await checkinSource.status(account.id) }
+              catch { update = failedUpdate(account, t("签到状态读取失败，请重新查询")) }
+              if (notify && alive.current && activeRef.current && update.account_key !== null) {
+                try { await api.connectionQuota(account.id, true) } catch { /* 额度区独立展示查询失败 */ }
+              }
+              if (!alive.current) return
+              rows = applyCheckinUpdate(rows, update)
+              setAccounts(rows)
+              setActivity({ kind: "refresh", done: ++done, total: targets.length, name: "" })
+            }
+          }))
+        })
+      }
       if (notify && alive.current) {
         const summary = checkinSummary(rows)
         const detail = summary.errors
@@ -192,14 +217,23 @@ export function CheckinView({ active = true, visible = true }: { active?: boolea
 
   useEffect(() => {
     if (!active) return
-    const onFocus = () => { if (document.visibilityState === "visible") void refresh() }
+    const onFocus = () => {
+      if (document.visibilityState !== "visible") return
+      const now = Date.now()
+      if (now - lastFocusRefreshRef.current < 15_000) return
+      lastFocusRefreshRef.current = now
+      void refresh()
+    }
     const timer = window.setInterval(() => {
       tick((value) => value + 1)
       if (document.visibilityState === "visible") void refresh()
     }, 60_000)
     window.addEventListener("focus", onFocus)
     document.addEventListener("visibilitychange", onFocus)
-    if (loaded && !operating.current) void refresh()
+    if (loaded && !operating.current) {
+      lastFocusRefreshRef.current = Date.now()
+      void refresh()
+    }
     return () => {
       window.clearInterval(timer)
       window.removeEventListener("focus", onFocus)
@@ -229,31 +263,45 @@ export function CheckinView({ active = true, visible = true }: { active?: boolea
     if (!targets.length) return
     operating.current = true
     let rows = accounts
+    let cursor = 0
     let finished = 0
     let claimed = 0
     let failures = 0
+    const activeNames = new Map<string, string>()
+    const currentName = () => activeNames.values().next().value ?? ""
     setActivity({ kind: "claim", done: 0, total: targets.length, name: "" })
     try {
-      for (const account of targets) {
-        if (!alive.current) break
-        if (!checkinTargets(rows).some((a) => a.id === account.id)) { finished++; continue }
-        setActivity({ kind: "claim", done: finished, total: targets.length, name: hidden ? t("账号") : account.name })
-        let update: CheckinUpdate
-        try { update = await checkinSource.claim(account.id, account.account_key!) }
-        catch { update = failedUpdate(account, t("领取结果尚未确认，请先刷新状态核实"), "unknown") }
-        rows = applyCheckinUpdate(rows, update)
-        if (update.outcome.state === "claimed") {
-          claimed++
-          if (alive.current) setFreshStamps((prev) => new Set(prev).add(account.id))
-        } else {
-          failures++
-        }
-        finished++
-        if (alive.current) {
-          setAccounts(rows)
-          setActivity({ kind: "claim", done: finished, total: targets.length, name: "" })
-        }
-      }
+      await withSuspendInhibit(async () => {
+        await Promise.all(Array.from({ length: Math.min(CLAIM_CONCURRENCY, targets.length) }, async () => {
+          while (alive.current && cursor < targets.length) {
+            const account = targets[cursor++]
+            if (!checkinTargets(rows).some((a) => a.id === account.id)) {
+              finished++
+              if (alive.current) setActivity({ kind: "claim", done: finished, total: targets.length, name: currentName() })
+              continue
+            }
+            const displayName = hidden ? t("账号") : account.name
+            activeNames.set(account.id, displayName)
+            if (alive.current) setActivity({ kind: "claim", done: finished, total: targets.length, name: displayName })
+            let update: CheckinUpdate
+            try { update = await checkinSource.claim(account.id, account.account_key!) }
+            catch { update = failedUpdate(account, t("领取结果尚未确认，请先刷新状态核实"), "unknown") }
+            finally { activeNames.delete(account.id) }
+            rows = applyCheckinUpdate(rows, update)
+            if (update.outcome.state === "claimed") {
+              claimed++
+              if (alive.current) setFreshStamps((prev) => new Set(prev).add(account.id))
+            } else {
+              failures++
+            }
+            finished++
+            if (alive.current) {
+              setAccounts(rows)
+              setActivity({ kind: "claim", done: finished, total: targets.length, name: currentName() })
+            }
+          }
+        }))
+      })
       if (alive.current) {
         const title = failures
           ? t("本次盖章完成：{claimed} 个已盖章，{failures} 个需处理", { claimed, failures })
@@ -351,7 +399,7 @@ export function CheckinView({ active = true, visible = true }: { active?: boolea
     operating.current = true
     setBatchDeleting(true)
     try {
-      const result = await removeAccounts(accepted, api.removeConnection)
+      const result = await withSuspendInhibit(() => removeAccounts(accepted, api.removeConnection))
       if (alive.current) {
         const deleted = new Set(result.deletedIds)
         setAccounts((rows) => rows.filter((row) => !deleted.has(row.id)))
@@ -413,9 +461,10 @@ export function CheckinView({ active = true, visible = true }: { active?: boolea
   const progressPercent = actionableTotal > 0 ? Math.round((summary.claimed / actionableTotal) * 100) : null
 
   const todayMidnightMs = useMemo(() => {
+    void dayTick
     const now = new Date()
     return new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
-  }, [])
+  }, [dayTick])
 
   const todayClaimedRewardText = useMemo(() => {
     const todayClaims = records.filter((r) => r.created_ms >= todayMidnightMs && r.outcome.state === "claimed" && r.outcome.reward !== null && r.platform !== "zcode")
@@ -692,7 +741,7 @@ export function CheckinView({ active = true, visible = true }: { active?: boolea
                     const isAuto = record.source === "auto"
                     const pillTone: StatusTone = claimed ? "success" : isZcode ? "info" : unauthorized ? "warning" : "neutral"
                     const pillText = claimed
-                      ? (isAuto ? t("自动盖章") : t("手动盖章"))
+                      ? (isAuto ? t("自动签到") : t("手动盖章"))
                       : isZcode
                         ? t("礼包提醒")
                         : unauthorized
@@ -882,6 +931,20 @@ function CheckinCouponCard({
   const entryTitle = `${t(entry.name)} ${t(entry.region)}`
   const weekDaysText = isEn ? (weekStat?.days ?? "—") : (weekStat?.days?.replace(/\s+/g, "") ?? "—")
   const monthDaysText = isEn ? (monthStat?.days ?? "—") : (monthStat?.days?.replace(/\s+/g, "") ?? "—")
+  const showOutcomeMessage = Boolean(
+    account &&
+      account.checked_at !== null &&
+      outcome &&
+      !ready &&
+      !claimed &&
+      !unauthorized &&
+      outcome.message.trim(),
+  )
+  const descText = unauthorized
+    ? t("凭证已过期，重登后恢复领取")
+    : showOutcomeMessage && outcome
+      ? translateDynamic(outcome.message)
+      : t(entry.description)
 
   return (
     <article
@@ -1046,8 +1109,14 @@ function CheckinCouponCard({
               </span>
             )}
           </div>
-          <span className={cn("truncate text-[10.5px]", unauthorized ? "font-medium text-jn-warning" : "text-jn-text-3")}>
-            {unauthorized ? t("凭证已过期，重登后恢复领取") : t(entry.description)}
+          <span
+            title={descText}
+            className={cn(
+              "line-clamp-2 text-[10.5px] leading-snug",
+              unauthorized ? "font-medium text-jn-warning" : showOutcomeMessage ? "text-jn-text-2" : "text-jn-text-3",
+            )}
+          >
+            {descText}
           </span>
         </div>
 
@@ -1062,7 +1131,7 @@ function CheckinCouponCard({
                   className="jn-coupon-stamp grid size-[82px] rotate-[10deg] place-items-center rounded-full"
                 >
                   <div className="flex size-[68px] flex-col items-center justify-center rounded-full border border-dashed border-jn-primary/70 text-center">
-                    <span className="text-[11px] leading-none font-extrabold tracking-wide text-jn-primary-ink">{t("已盖章")}</span>
+                    <span className="text-[11px] leading-none font-extrabold tracking-wide text-jn-primary-ink">{t("已签到")}</span>
                     <span className="mt-1 font-mono text-[9.5px] leading-none font-semibold text-jn-primary">{checkedTimeText}</span>
                   </div>
                 </div>

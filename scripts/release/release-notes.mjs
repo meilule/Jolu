@@ -7,6 +7,8 @@ import { pathToFileURL } from "node:url"
 const REPO_URL = "https://github.com/meilule/Jolu"
 const TAG_PATTERN = /^v(\d+)\.(\d+)\.(\d+)$/
 const CONVENTIONAL_PATTERN = /^([a-zA-Z]+)(?:\(([^)]+)\))?(!)?:\s*(.+)$/
+const TRAILER_PATTERN = /^[A-Za-z][A-Za-z0-9-]*:\s+\S/
+const BULLET_PATTERN = /^(?:[-*•]|\d+[.)])\s+(.+)$/
 
 export const INSTALLER_SPECS = [
   {
@@ -88,12 +90,57 @@ export function isNoiseCommit(subject) {
   return /^merge\b/i.test(subject) || /^merge[:\s]/i.test(subject)
 }
 
-/** 解析单条提交记录（type / scope / breaking / description） */
-export function parseCommitRecord({ hash, subject }) {
+/** 从提交正文中提取用户可读的要点列表（自动跳过 Git trailer 与纯 [skip ci] 行） */
+export function parseBodyDetails(body) {
+  if (!body || !body.trim()) return []
+  const items = []
+  let current = null
+
+  const flush = () => {
+    if (!current) return
+    const cleaned = cleanSubject(current)
+    if (cleaned) items.push(cleaned)
+    current = null
+  }
+
+  for (const rawLine of body.replace(/\r\n/g, "\n").split("\n")) {
+    const trimmed = rawLine.trim()
+    if (!trimmed) {
+      flush()
+      continue
+    }
+    if (/^BREAKING CHANGE:\s*/i.test(trimmed)) {
+      flush()
+      current = `⚠️ 破坏性变更：${trimmed.replace(/^BREAKING CHANGE:\s*/i, "").trim()}`
+      continue
+    }
+    if (TRAILER_PATTERN.test(trimmed)) {
+      flush()
+      continue
+    }
+    const bullet = BULLET_PATTERN.exec(trimmed)
+    if (bullet) {
+      flush()
+      current = bullet[1].trim()
+      continue
+    }
+    if (current) {
+      current = `${current} ${trimmed}`
+    } else {
+      current = trimmed
+    }
+  }
+  flush()
+  return items
+}
+
+/** 解析单条提交记录（type / scope / breaking / description / details） */
+export function parseCommitRecord({ hash, subject, body = "" }) {
   const cleaned = cleanSubject(subject)
   if (!cleaned || isNoiseCommit(cleaned)) return null
 
   const shortHash = hash.slice(0, 7)
+  const details = parseBodyDetails(body)
   const match = CONVENTIONAL_PATTERN.exec(cleaned)
   if (!match) {
     return {
@@ -103,6 +150,7 @@ export function parseCommitRecord({ hash, subject }) {
       scope: null,
       breaking: false,
       description: cleaned,
+      details,
     }
   }
   const [, rawType, scope = null, bang = "", description] = match
@@ -113,10 +161,11 @@ export function parseCommitRecord({ hash, subject }) {
     scope: scope?.trim() || null,
     breaking: bang === "!",
     description: description.trim(),
+    details,
   }
 }
 
-/** 解析以 ASCII 记录/字段分隔符导出的 git log 输出 */
+/** 解析以 ASCII 记录/字段分隔符导出的 git log 输出（兼容 2 字段与 3 字段含正文格式） */
 export function parseCommitLog(raw) {
   if (!raw?.trim()) return []
   return raw
@@ -124,8 +173,8 @@ export function parseCommitLog(raw) {
     .map((entry) => entry.trim())
     .filter(Boolean)
     .map((entry) => {
-      const [hash = "", subject = ""] = entry.split("\x1f")
-      return parseCommitRecord({ hash: hash.trim(), subject: subject.trim() })
+      const [hash = "", subject = "", body = ""] = entry.split("\x1f")
+      return parseCommitRecord({ hash: hash.trim(), subject: subject.trim(), body })
     })
     .filter(Boolean)
 }
@@ -143,8 +192,18 @@ export function buildUpdaterNotes(commits, tag) {
     .slice(0, 3)
   const picked = highlights.length > 0 ? highlights : commits.slice(0, 2)
   if (picked.length === 0) return `Jolu ${tag} 例行更新与稳定性优化`
+
+  // 单条或少量大提交带有正文要点时，直接展开要点，避免应用内弹窗只有一句话
+  const detailBullets = picked.flatMap((item) => item.details ?? [])
+  if (picked.length <= 2 && detailBullets.length > 0) {
+    const headline = picked.map((item) => item.description).join("；")
+    const lines = [headline, ...detailBullets.slice(0, 6).map((d) => `• ${d}`)]
+    const text = lines.join("\n")
+    return text.length > 420 ? `${text.slice(0, 417)}…` : text
+  }
+
   const joined = picked.map((item) => item.description).join("；")
-  return joined.length > 180 ? `${joined.slice(0, 177)}…` : joined
+  return joined.length > 240 ? `${joined.slice(0, 237)}…` : joined
 }
 
 /** 构造 GitHub Release 完整中英双语 Markdown 说明 */
@@ -173,7 +232,15 @@ export function buildReleaseNotes({ version, tag, prevTag = null, date, commits 
       const scopeBadge = item.scope ? `**${item.scope}**：` : ""
       const breakingBadge = item.breaking ? "⚠️ **破坏性变更** · " : ""
       const commitLink = item.hash ? `（[${item.shortHash}](${REPO_URL}/commit/${item.hash})）` : ""
-      lines.push(`- ${breakingBadge}${scopeBadge}${item.description}${commitLink}`)
+      const details = item.details ?? []
+      if (details.length > 0) {
+        lines.push(`- ${breakingBadge}${scopeBadge}**${item.description}**${commitLink}`)
+        for (const detail of details) {
+          lines.push(`  - ${detail}`)
+        }
+      } else {
+        lines.push(`- ${breakingBadge}${scopeBadge}${item.description}${commitLink}`)
+      }
     }
     lines.push("")
   }
@@ -247,7 +314,7 @@ function collectAssetsFromDir(dir) {
 
 function readGitCommits(prevTag) {
   const range = prevTag ? `${prevTag}..HEAD` : "HEAD"
-  const raw = execFileSync("git", ["log", range, "--no-merges", "--format=%H%x1f%s%x1e"], { encoding: "utf8" })
+  const raw = execFileSync("git", ["log", range, "--no-merges", "--format=%H%x1f%s%x1f%b%x1e"], { encoding: "utf8" })
   return parseCommitLog(raw)
 }
 

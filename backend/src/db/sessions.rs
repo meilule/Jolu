@@ -412,14 +412,40 @@ fn query_typed_or_recent_sessions(
     } else {
         "(r.ts + COALESCE(r.duration_ms, 0)) >= ?1"
     };
-    let sql = format!(
-        "SELECT r.session_id, s.title, {recent_tokens}, {last_seen}, s.activity_state, s.activity_updated_ms, s.turn_started_ms
-         FROM requests r
-         LEFT JOIN sessions s
-           ON s.platform = r.platform AND s.session_id = r.session_id
-         WHERE {cond}{clause}
-         GROUP BY r.session_id ORDER BY {last_seen} DESC"
-    );
+    let sql = if typed_states {
+        format!(
+            "WITH cand(session_id) AS (
+                SELECT DISTINCT session_id FROM requests
+                 WHERE platform = ?2 AND ts >= ?1 AND session_id IS NOT NULL
+                UNION
+                SELECT session_id FROM sessions
+                 WHERE platform = ?2
+                   AND ((activity_state = 'running' AND activity_updated_ms BETWEEN ?4 AND ?3)
+                     OR (activity_state IN ('done', 'failed') AND activity_updated_ms BETWEEN ?1 AND ?3))
+             )
+             SELECT r.session_id, s.title, {recent_tokens}, {last_seen} AS sort_ts,
+                    s.activity_state, s.activity_updated_ms, s.turn_started_ms
+             FROM cand
+             JOIN requests r ON r.platform = ?2 AND r.session_id = cand.session_id
+             LEFT JOIN sessions s ON s.platform = r.platform AND s.session_id = r.session_id
+             GROUP BY r.session_id
+             UNION ALL
+             SELECT NULL, NULL, SUM(r.total_tokens), MAX(r.ts) AS sort_ts, NULL, NULL, NULL
+             FROM requests r
+             WHERE r.platform = ?2 AND r.ts >= ?1 AND r.session_id IS NULL
+             GROUP BY r.session_id
+             ORDER BY sort_ts DESC"
+        )
+    } else {
+        format!(
+            "SELECT r.session_id, s.title, {recent_tokens}, {last_seen}, s.activity_state, s.activity_updated_ms, s.turn_started_ms
+             FROM requests r
+             LEFT JOIN sessions s
+               ON s.platform = r.platform AND s.session_id = r.session_id
+             WHERE {cond}{clause}
+             GROUP BY r.session_id ORDER BY {last_seen} DESC"
+        )
+    };
     let mut stmt = conn.prepare(&sql)?;
     let map = |r: &rusqlite::Row| -> rusqlite::Result<ActiveSession> {
         let sid: Option<String> = r.get(0)?;
@@ -496,7 +522,14 @@ pub fn live_usage(
     platform: &str,
     since: Option<i64>,
 ) -> rusqlite::Result<LiveUsage> {
-    let cursor: i64 = conn.query_row("SELECT value FROM event_sequence WHERE singleton=1", [], |r| r.get(0))?;
+    let cursor: i64 = conn.query_row(
+        "SELECT MAX(
+            COALESCE((SELECT value FROM event_sequence WHERE singleton = 1), 0),
+            COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'usage_events'), 0)
+         )",
+        [],
+        |r| r.get(0),
+    )?;
     let now_ms = Local::now().timestamp_millis();
 
     let delta_sessions = query_delta_sessions(conn, platform, since)?;
@@ -525,9 +558,20 @@ pub fn live_usage(
 
     for session in &mut active_sessions {
         if (lifecycle || session.state == "running") && session.started_at_ms.is_some() {
-            // 实时口径对齐终端：只算新鲜 Token（input+output），缓存重读不计。
+            // 实时口径对齐终端：只算新鲜 Token（input+output），缓存重读不计，走 idx_requests_session 索引。
             session.running_tokens = Some(conn.query_row(
-                "SELECT COALESCE(SUM(COALESCE(delta_fresh, delta_total)), 0) FROM usage_events
+                "SELECT COALESCE(SUM(
+                    CASE
+                        WHEN platform = 'codex' THEN MAX(input_tokens - cache_read_tokens - cache_write_tokens, 0) + output_tokens
+                        WHEN input_semantics = 'includes_cache' AND input_known = 1 AND output_known = 1 AND cache_read_known = 1
+                            THEN MAX(input_tokens - cache_read_tokens - CASE WHEN cache_write_known = 1 THEN cache_write_tokens ELSE 0 END, 0) + output_tokens
+                        WHEN input_semantics = 'excludes_cache' AND input_known = 1 AND output_known = 1
+                            THEN input_tokens + output_tokens
+                        WHEN source LIKE 'native:%' THEN 0
+                        ELSE input_tokens + output_tokens
+                    END
+                 ), 0)
+                 FROM requests
                  WHERE platform = ?3 AND session_id = ?1 AND ts >= ?2",
                 params![session.session_id, session.started_at_ms, platform],
                 |row| row.get::<_, i64>(0),

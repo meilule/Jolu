@@ -14,7 +14,7 @@ const CLIENT_KEY_ENTROPY: &[u8] = b"jolu-gateway-client-key-v1";
 
 /// 命名客户端 Key 的令牌前缀。与 `jolu-manual-` 不相交；`wire::agent_from_headers`
 /// 解析 `jolu-<agent>` 前缀时不会把 `client` 误认成 agent（不在 AGENTS 列表里）。
-const CLIENT_KEY_PREFIX: &str = "jolu-client-";
+pub(crate) const CLIENT_KEY_PREFIX: &str = "jolu-client-";
 
 /// Key 名称长度上限（字符数），对齐 magpie 对 name 的长度约束。
 const CLIENT_KEY_MAX_NAME: usize = 64;
@@ -89,6 +89,7 @@ fn rotate(conn: &Connection) -> Result<String, String> {
     // 单条原子更新；加密或写入失败时旧 Key 保持有效。
     conn.execute("INSERT INTO gateway_access(id,protected) VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET protected=excluded.protected", [protected])
         .map_err(|_| "无法保存网关密钥")?;
+    crate::gateway::runtime_state::invalidate_global();
     Ok(key)
 }
 
@@ -254,6 +255,7 @@ pub fn client_key_issue(
         ],
     )
     .map_err(|error| client_key_violation(&error, name))?;
+    crate::gateway::runtime_state::invalidate_global();
     Ok(IssuedClientKey { name: name.to_string(), key, tokens_per_day, requests_per_day, expires_ms, models, read_only })
 }
 
@@ -266,6 +268,7 @@ pub fn client_key_revoke(conn: &Connection, name: &str) -> Result<(), String> {
     if deleted == 0 {
         Err(format!("没有名为「{name}」的客户端 Key"))
     } else {
+        crate::gateway::runtime_state::invalidate_global();
         Ok(())
     }
 }
@@ -401,6 +404,7 @@ pub fn client_key_set_limits(
     if changed == 0 {
         return Err(format!("没有名为「{name}」的客户端 Key"));
     }
+    crate::gateway::runtime_state::invalidate_global();
     Ok(())
 }
 
@@ -422,6 +426,7 @@ pub fn client_key_set_concurrency(conn: &Connection, name: &str, cap: Option<i64
     if changed == 0 {
         return Err(format!("没有名为「{name}」的客户端 Key"));
     }
+    crate::gateway::runtime_state::invalidate_global();
     Ok(())
 }
 
@@ -440,6 +445,153 @@ fn client_key_usage(conn: &Connection, name: &str) -> Result<(Option<i64>, i64),
 /// 这把 Key 是不是网关认的命名客户端 Key（接线时 keyHolds 用）。读不出来按「不是」处理。
 pub(crate) fn is_client_key(conn: &Connection, supplied: &str) -> bool {
     client_store_init(conn).is_ok() && matches!(match_client_key(conn, supplied), Ok(Some(_)))
+}
+
+pub(crate) struct RawClientKeyRow {
+    pub name: String,
+    pub plaintext: String,
+    pub requests_per_day: Option<i64>,
+    pub expires_ms: Option<i64>,
+    pub models: Option<Vec<String>>,
+    pub read_only: bool,
+    pub max_concurrency: Option<u32>,
+    pub accounts: Option<Vec<String>>,
+    pub budget: crate::gateway::budget::KeyBudget,
+}
+
+fn is_missing_schema_err(err: &rusqlite::Error) -> bool {
+    let msg = err.to_string();
+    msg.contains("no such table") || msg.contains("no such column")
+}
+
+/// 纯只读读取手动网关密钥（不执行 CREATE TABLE，供只读连接快照使用）。
+pub(crate) fn load_manual_key_readonly(conn: &Connection) -> Result<Option<String>, String> {
+    let blob: Option<Vec<u8>> = match conn
+        .query_row("SELECT protected FROM gateway_access WHERE id=1", [], |r| r.get(0))
+        .optional()
+    {
+        Ok(val) => val,
+        Err(err) if is_missing_schema_err(&err) => return Ok(None),
+        Err(_) => return Err("无法读取网关密钥".into()),
+    };
+    blob.map(|bytes| {
+        let plain = crate::auth_snapshot::protect(&bytes, ENTROPY, false)?;
+        String::from_utf8(plain).map_err(|_| "网关密钥数据损坏".into())
+    })
+    .transpose()
+}
+
+/// 纯只读加载命名客户端 Key（不执行 CREATE/ALTER，供只读快照使用）。
+pub(crate) fn load_client_keys_readonly(conn: &Connection) -> Result<Vec<RawClientKeyRow>, String> {
+    let sql = "SELECT name, protected, requests_per_day, expires_ms, models_json, read_only, max_concurrency, accounts_json, tokens_per_day, tokens_per_week, tokens_per_month, cost_per_day, cost_per_week, cost_per_month FROM gateway_client_keys ORDER BY created_ms, name";
+    let mut stmt = match conn.prepare(sql) {
+        Ok(s) => s,
+        Err(err) if is_missing_schema_err(&err) => {
+            // 退化为无新列查询，或表不存在时直接返回空
+            return load_client_keys_legacy_readonly(conn);
+        }
+        Err(_) => return Err("无法读取网关客户端密钥".into()),
+    };
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<i64>>(2)?,
+                r.get::<_, Option<i64>>(3)?,
+                r.get::<_, Option<String>>(4)?,
+                r.get::<_, i64>(5)?,
+                r.get::<_, Option<i64>>(6)?,
+                r.get::<_, Option<String>>(7)?,
+                r.get::<_, Option<i64>>(8)?,
+                r.get::<_, Option<i64>>(9)?,
+                r.get::<_, Option<i64>>(10)?,
+                r.get::<_, Option<f64>>(11)?,
+                r.get::<_, Option<f64>>(12)?,
+                r.get::<_, Option<f64>>(13)?,
+            ))
+        })
+        .map_err(|_| "无法读取网关客户端密钥".to_string())?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (name, protected, requests_per_day, expires_ms, models_json, read_only, max_concurrency, accounts_json, t_day, t_week, t_month, c_day, c_week, c_month) =
+            row.map_err(|_| "无法读取网关客户端密钥".to_string())?;
+        let plaintext = decrypt_client_key(&name, &protected)?;
+        let models = models_json
+            .as_deref()
+            .and_then(|text| serde_json::from_str::<Vec<String>>(text).ok())
+            .filter(|list| !list.is_empty());
+        let accounts = accounts_json
+            .as_deref()
+            .and_then(|text| serde_json::from_str::<Vec<String>>(text).ok())
+            .filter(|list| !list.is_empty());
+        let cap = max_concurrency.and_then(|c| crate::gateway::key_slots::validate(Some(c)).ok().flatten());
+        out.push(RawClientKeyRow {
+            name,
+            plaintext,
+            requests_per_day,
+            expires_ms,
+            models,
+            read_only: read_only != 0,
+            max_concurrency: cap,
+            accounts,
+            budget: crate::gateway::budget::KeyBudget {
+                tokens_per_day: t_day,
+                tokens_per_week: t_week,
+                tokens_per_month: t_month,
+                cost_per_day: c_day,
+                cost_per_week: c_week,
+                cost_per_month: c_month,
+            },
+        });
+    }
+    Ok(out)
+}
+
+fn load_client_keys_legacy_readonly(conn: &Connection) -> Result<Vec<RawClientKeyRow>, String> {
+    let mut stmt = match conn.prepare("SELECT name, protected, tokens_per_day, requests_per_day, expires_ms, models_json, read_only FROM gateway_client_keys ORDER BY created_ms, name") {
+        Ok(s) => s,
+        Err(err) if is_missing_schema_err(&err) => return Ok(Vec::new()),
+        Err(_) => return Err("无法读取网关客户端密钥".into()),
+    };
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<i64>>(2)?,
+                r.get::<_, Option<i64>>(3)?,
+                r.get::<_, Option<i64>>(4)?,
+                r.get::<_, Option<String>>(5)?,
+                r.get::<_, Option<i64>>(6)?,
+            ))
+        })
+        .map_err(|_| "无法读取网关客户端密钥".to_string())?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (name, protected, t_day, requests_per_day, expires_ms, models_json, read_only) =
+            row.map_err(|_| "无法读取网关客户端密钥".to_string())?;
+        let plaintext = decrypt_client_key(&name, &protected)?;
+        let models = models_json
+            .as_deref()
+            .and_then(|text| serde_json::from_str::<Vec<String>>(text).ok())
+            .filter(|list| !list.is_empty());
+        out.push(RawClientKeyRow {
+            name,
+            plaintext,
+            requests_per_day,
+            expires_ms,
+            models,
+            read_only: read_only.unwrap_or(0) != 0,
+            max_concurrency: None,
+            accounts: None,
+            budget: crate::gateway::budget::KeyBudget {
+                tokens_per_day: t_day,
+                ..Default::default()
+            },
+        });
+    }
+    Ok(out)
 }
 
 fn match_client_key(conn: &Connection, supplied: &str) -> Result<Option<String>, String> {
@@ -462,7 +614,7 @@ fn match_client_key(conn: &Connection, supplied: &str) -> Result<Option<String>,
 /// 本地时区的「当日」窗口：(当日零点毫秒, 次日零点毫秒)。
 /// 限额按这个窗口计数与重置；DST 缺失的午夜按最早解释，再退回 UTC 解释
 /// ——只影响极端时区某一天的窗口边界，不改变计数口径。
-fn day_window(now: chrono::DateTime<chrono::Local>) -> (i64, i64) {
+pub(crate) fn day_window(now: chrono::DateTime<chrono::Local>) -> (i64, i64) {
     let midnight_ms = |date: chrono::NaiveDate| -> i64 {
         let naive = date.and_hms_opt(0, 0, 0).expect("00:00 是合法时刻");
         let resolved = match naive.and_local_timezone(*now.offset()) {
@@ -492,6 +644,7 @@ pub(crate) struct RequestLimitRefusal {
 }
 
 impl RequestLimitRefusal {
+    #[cfg(test)]
     fn denied(status: u16, message: String) -> Self {
         Self { message, status, retry_after_seconds: 0 }
     }
@@ -539,6 +692,7 @@ pub(crate) fn check_client_key_limit(
 /// 带请求上下文的限额检查：`model` 是请求的模型名（入口读 body 之前为 None，
 /// 这时跳过白名单，由 wire 层带模型名再查）；`is_write` 为 false 的读取类请求
 /// 只查过期，不受只读与当日请求数限制（读取不计费）。
+#[cfg(test)]
 pub(crate) fn check_client_key_limit_for(
     conn: &Connection,
     name: &str,

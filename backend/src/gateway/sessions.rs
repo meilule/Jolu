@@ -103,6 +103,14 @@ fn tokens(item: Option<&crate::session_threads::SessionItem>) -> SessionTokens {
 pub fn overview(conn: &Connection) -> rusqlite::Result<SessionsOverview> {
     // 先取在途快照：之后结束的请求会以更大的序号到达前端，不会被这份快照覆盖
     let (seq, in_flight) = crate::gateway::activity::live_snapshot();
+    overview_with_live(conn, seq, in_flight)
+}
+
+fn overview_with_live(
+    conn: &Connection,
+    seq: u64,
+    in_flight: Vec<LiveRequest>,
+) -> rusqlite::Result<SessionsOverview> {
     let at = chrono::Local::now().timestamp_millis();
     let links = crate::gateway::route_log::session_links(conn)?;
 
@@ -263,7 +271,7 @@ mod tests {
             [now],
         ).unwrap();
 
-        let before = overview(&conn).unwrap();
+        let before = overview_with_live(&conn, 0, Vec::new()).unwrap();
         assert!(
             before.sessions.is_empty(),
             "没有任何路由流水、在途请求或上下文快照时，本机会话不应混入模型路由活跃会话：{:?}",
@@ -284,7 +292,7 @@ mod tests {
             },
         ).unwrap();
 
-        let after = overview(&conn).unwrap();
+        let after = overview_with_live(&conn, 0, Vec::new()).unwrap();
         let ids: Vec<&str> = after.sessions.iter().map(|s| s.session_id.as_str()).collect();
         assert_eq!(ids.len(), 2, "只应返回 2 条经模型路由的会话，实际：{ids:?}");
         let claude = after.sessions.iter().find(|s| s.session_id == "routed-claude").unwrap();

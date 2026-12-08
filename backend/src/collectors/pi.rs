@@ -28,9 +28,10 @@
 //!   处理更安全——若上游把缓存算进 input，直接相加会重复计数。所以新输入 = `input - cacheRead`。
 //! - 会话标题：Pi 没有 `title` 字段，用首个 user 消息的前若干字代替（与 Codex 的做法一致）。
 
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::db::{RequestRecord, Store};
 use crate::sessions::types::SessionItem;
@@ -301,15 +302,6 @@ fn file_stamp(path: &Path) -> (i64, i64) {
     (meta.len() as i64, mtime)
 }
 
-fn save_stamp(conn: &rusqlite::Connection, key: &str, size: i64, time: i64) -> rusqlite::Result<()> {
-    conn.prepare_cached(
-        "INSERT INTO scan_state(path,offset,mtime,parser_initialized) VALUES(?1,?2,?3,1)
-         ON CONFLICT(path) DO UPDATE SET offset=?2,mtime=?3,parser_initialized=1",
-    )?
-    .execute(rusqlite::params![key, size, time])?;
-    Ok(())
-}
-
 struct ParsedPiFile {
     session_id: String,
     cwd: Option<String>,
@@ -329,143 +321,273 @@ fn pi_content_has_tool_call(content: &serde_json::Value) -> bool {
     })
 }
 
-fn parse_usage_file(path: &Path) -> Option<ParsedPiFile> {
-    let text = crate::steady::read_to_string(path).ok()?;
-    let mut session_id: Option<String> = None;
-    let mut cwd: Option<String> = None;
-    let mut title: Option<String> = None;
-    let mut prev_turn_ts: Option<i64> = None;
-    let mut state: Option<&'static str> = None;
-    let mut state_ts: Option<i64> = None;
-    let mut turn_started_ms: Option<i64> = None;
-    let mut records = Vec::new();
-    for (line_idx, line) in text.lines().enumerate() {
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else { continue };
-        match value.get("type").and_then(|t| t.as_str()) {
-            Some("session") => {
-                if let Ok(event) = serde_json::from_value::<SessionEvent>(value) {
-                    if !event.id.trim().is_empty() {
-                        session_id = Some(event.id);
-                    }
-                    cwd = event.cwd.filter(|c| !c.trim().is_empty());
-                }
-            }
-            Some("message") => {
-                let Ok(event) = serde_json::from_value::<MessageEvent>(value) else { continue };
-                let Some(message) = event.message else { continue };
-                let ts = ts_of(event.timestamp.as_deref());
-                if message.role == "user" {
-                    if title.is_none() {
-                        title = first_text(&message.content);
-                    }
-                    prev_turn_ts = ts;
-                    if let Some(t) = ts {
-                        if state != Some("running") {
-                            turn_started_ms = Some(t);
-                        }
-                        state = Some("running");
-                        state_ts = Some(state_ts.map_or(t, |old| old.max(t)));
-                    }
-                    continue;
-                }
-                if message.role != "assistant" {
-                    if let Some(t) = ts {
-                        prev_turn_ts = Some(t);
-                        if message.role == "toolResult" || message.role == "tool" {
-                            if state != Some("running") {
-                                turn_started_ms = Some(turn_started_ms.unwrap_or(t));
-                            }
-                            state = Some("running");
-                            state_ts = Some(state_ts.map_or(t, |old| old.max(t)));
-                        }
-                    }
-                    continue;
-                }
-                if let Some(t) = ts {
-                    let sr = message.stop_reason.as_deref().unwrap_or("");
-                    let has_tool = matches!(sr, "toolUse" | "tool_use" | "tool_calls")
-                        || pi_content_has_tool_call(&message.content);
-                    state = Some(if matches!(sr, "error" | "aborted") {
-                        "failed"
-                    } else if has_tool {
-                        if state != Some("running") {
-                            turn_started_ms = Some(turn_started_ms.unwrap_or(t));
-                        }
-                        "running"
-                    } else {
-                        "done"
-                    });
-                    state_ts = Some(state_ts.map_or(t, |old| old.max(t)));
-                }
-                let Some(usage) = message.usage else { continue };
-                let Some(ts) = ts else { continue };
-                let Some(sid) = session_id.as_ref() else { continue };
-                let input = usage.input.filter(|v| *v >= 0);
-                let output = usage.output.filter(|v| *v >= 0);
-                let cache_read = usage.cache_read.filter(|v| *v >= 0);
-                let cache_write = usage.cache_write.filter(|v| *v >= 0);
-                let reasoning = usage.reasoning.filter(|v| *v >= 0);
-                if [input, output, cache_read, cache_write, usage.total_tokens].iter().all(Option::is_none) {
-                    continue;
-                }
-                let includes_cache = pi_input_includes_cache(&usage);
-                let semantics = if includes_cache { "includes_cache" } else { "excludes_cache" };
-                let total = usage.total_tokens.filter(|v| *v >= 0).or_else(|| {
-                    input.zip(output).map(|(i, o)| {
-                        if includes_cache {
-                            i + o + cache_write.unwrap_or(0)
-                        } else {
-                            i + o + cache_read.unwrap_or(0) + cache_write.unwrap_or(0)
-                        }
-                    })
-                });
-                let duration_ms = prev_turn_ts
-                    .take()
-                    .and_then(|start| ts.checked_sub(start))
-                    .filter(|d| (100..=3_600_000).contains(d));
-                let dedup_suffix = event
-                    .id
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(String::from)
-                    .unwrap_or_else(|| format!("line-{line_idx}-{ts}"));
-                records.push(Record {
-                    request: RequestRecord {
-                        platform: "pi".into(),
-                        source: "native:pi:agent".into(),
-                        dedup_key: format!("{sid}:{dedup_suffix}"),
-                        session_id: Some(format!("pi:{sid}")),
-                        ts,
-                        model: message.model.filter(|m| !m.trim().is_empty()),
-                        input_tokens: input,
-                        output_tokens: output,
-                        cache_read_tokens: cache_read,
-                        cache_write_tokens: cache_write,
-                        total_tokens: total,
-                        effort: None,
-                    },
-                    input_semantics: semantics,
-                    credits: None,
-                    original_credits: None,
-                    billable: None,
-                    context_ratio: None,
-                    reasoning,
-                    tool: None,
-                    duration_ms,
-                    first_token_ms: None,
-                });
-            }
-            _ => {}
-        }
+const PI_SCAN_SCHEMA_VERSION: u8 = 2;
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+struct PiScanState {
+    #[serde(default)]
+    schema_version: u8,
+    resume_offset: i64,
+    session_id: Option<String>,
+    cwd: Option<String>,
+    title: Option<String>,
+    prev_turn_ts: Option<i64>,
+    state: Option<String>,
+    state_ts: Option<i64>,
+    turn_started_ms: Option<i64>,
+    next_line_idx: usize,
+    #[serde(default)]
+    current_effort: Option<String>,
+}
+
+fn pi_checkpoint_is_current(cp: &crate::db::ScanCheckpoint) -> bool {
+    cp.parser_extra
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<PiScanState>(raw).ok())
+        .is_some_and(|st| st.schema_version >= PI_SCAN_SCHEMA_VERSION)
+}
+
+fn str_to_activity(s: Option<&str>) -> Option<&'static str> {
+    match s {
+        Some("running") => Some("running"),
+        Some("done") => Some("done"),
+        Some("failed") => Some("failed"),
+        _ => None,
     }
-    Some(ParsedPiFile {
-        session_id: session_id?,
-        cwd,
-        title,
+}
+
+fn process_pi_line(
+    line: &str,
+    line_idx: usize,
+    st: &mut PiScanState,
+    state: &mut Option<&'static str>,
+    records: &mut Vec<Record>,
+) {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else { return };
+    match value.get("type").and_then(|t| t.as_str()) {
+        Some("thinking_level_change") => {
+            st.current_effort = value
+                .get("thinkingLevel")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty());
+        }
+        Some("session") => {
+            if let Ok(event) = serde_json::from_value::<SessionEvent>(value) {
+                if !event.id.trim().is_empty() {
+                    st.session_id = Some(event.id);
+                }
+                if let Some(cwd) = event.cwd.filter(|c| !c.trim().is_empty()) {
+                    st.cwd = Some(cwd);
+                }
+            }
+        }
+        Some("message") => {
+            let Ok(event) = serde_json::from_value::<MessageEvent>(value) else { return };
+            let Some(message) = event.message else { return };
+            let ts = ts_of(event.timestamp.as_deref());
+            if message.role == "user" {
+                if st.title.is_none() {
+                    st.title = first_text(&message.content);
+                }
+                st.prev_turn_ts = ts;
+                if let Some(t) = ts {
+                    if *state != Some("running") {
+                        st.turn_started_ms = Some(t);
+                    }
+                    *state = Some("running");
+                    st.state_ts = Some(st.state_ts.map_or(t, |old| old.max(t)));
+                }
+                return;
+            }
+            if message.role != "assistant" {
+                if let Some(t) = ts {
+                    st.prev_turn_ts = Some(t);
+                    if message.role == "toolResult" || message.role == "tool" {
+                        if *state != Some("running") {
+                            st.turn_started_ms = Some(st.turn_started_ms.unwrap_or(t));
+                        }
+                        *state = Some("running");
+                        st.state_ts = Some(st.state_ts.map_or(t, |old| old.max(t)));
+                    }
+                }
+                return;
+            }
+            if let Some(t) = ts {
+                let sr = message.stop_reason.as_deref().unwrap_or("");
+                let has_tool = matches!(sr, "toolUse" | "tool_use" | "tool_calls")
+                    || pi_content_has_tool_call(&message.content);
+                *state = Some(if matches!(sr, "error" | "aborted") {
+                    "failed"
+                } else if has_tool {
+                    if *state != Some("running") {
+                        st.turn_started_ms = Some(st.turn_started_ms.unwrap_or(t));
+                    }
+                    "running"
+                } else {
+                    "done"
+                });
+                st.state_ts = Some(st.state_ts.map_or(t, |old| old.max(t)));
+            }
+            let Some(usage) = message.usage else { return };
+            let Some(ts) = ts else { return };
+            let Some(sid) = st.session_id.as_ref() else { return };
+            let input = usage.input.filter(|v| *v >= 0);
+            let output = usage.output.filter(|v| *v >= 0);
+            let cache_read = usage.cache_read.filter(|v| *v >= 0);
+            let cache_write = usage.cache_write.filter(|v| *v >= 0);
+            let reasoning = usage.reasoning.filter(|v| *v >= 0);
+            if [input, output, cache_read, cache_write, usage.total_tokens].iter().all(Option::is_none) {
+                return;
+            }
+            let includes_cache = pi_input_includes_cache(&usage);
+            let semantics = if includes_cache { "includes_cache" } else { "excludes_cache" };
+            let total = usage.total_tokens.filter(|v| *v >= 0).or_else(|| {
+                input.zip(output).map(|(i, o)| {
+                    if includes_cache {
+                        i + o + cache_write.unwrap_or(0)
+                    } else {
+                        i + o + cache_read.unwrap_or(0) + cache_write.unwrap_or(0)
+                    }
+                })
+            });
+            let duration_ms = st
+                .prev_turn_ts
+                .take()
+                .and_then(|start| ts.checked_sub(start))
+                .filter(|d| (100..=3_600_000).contains(d));
+            let dedup_suffix = event
+                .id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .unwrap_or_else(|| format!("line-{line_idx}-{ts}"));
+            records.push(Record {
+                request: RequestRecord {
+                    platform: "pi".into(),
+                    source: "native:pi:agent".into(),
+                    dedup_key: format!("{sid}:{dedup_suffix}"),
+                    session_id: Some(format!("pi:{sid}")),
+                    ts,
+                    model: message.model.filter(|m| !m.trim().is_empty()),
+                    input_tokens: input,
+                    output_tokens: output,
+                    cache_read_tokens: cache_read,
+                    cache_write_tokens: cache_write,
+                    total_tokens: total,
+                    effort: st.current_effort.clone(),
+                },
+                input_semantics: semantics,
+                credits: None,
+                original_credits: None,
+                billable: None,
+                context_ratio: None,
+                reasoning,
+                tool: None,
+                duration_ms,
+                first_token_ms: None,
+            });
+        }
+        _ => {}
+    }
+}
+
+struct IncrementalPiResult {
+    parsed: Option<ParsedPiFile>,
+    checkpoint_extra: Option<String>,
+}
+
+fn parse_usage_incremental(
+    path: &Path,
+    size: i64,
+    mtime: i64,
+    saved: Option<&crate::db::ScanCheckpoint>,
+) -> IncrementalPiResult {
+    let mut st: PiScanState = saved
+        .filter(|cp| {
+            cp.parser_initialized
+                && !(cp.offset > size || (cp.offset == size && cp.offset > 0 && cp.mtime != mtime))
+        })
+        .and_then(|cp| cp.parser_extra.as_deref())
+        .and_then(|raw| serde_json::from_str::<PiScanState>(raw).ok())
+        .filter(|s| {
+            s.schema_version >= PI_SCAN_SCHEMA_VERSION
+                && s.resume_offset >= 0
+                && s.resume_offset <= size
+                && (s.resume_offset == 0 || {
+                    std::fs::File::open(path).ok().is_some_and(|mut f| {
+                        let mut b = [0u8; 1];
+                        f.seek(SeekFrom::Start(s.resume_offset as u64 - 1)).is_ok()
+                            && f.read_exact(&mut b).is_ok()
+                            && b[0] == b'\n'
+                    })
+                })
+        })
+        .unwrap_or_default();
+    st.schema_version = PI_SCAN_SCHEMA_VERSION;
+
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return IncrementalPiResult { parsed: None, checkpoint_extra: None };
+    };
+    if st.resume_offset > 0 && file.seek(SeekFrom::Start(st.resume_offset as u64)).is_err() {
+        st = PiScanState {
+            schema_version: PI_SCAN_SCHEMA_VERSION,
+            ..Default::default()
+        };
+        let _ = file.seek(SeekFrom::Start(0));
+    }
+
+    let mut reader = BufReader::new(file.take((size - st.resume_offset).max(0) as u64));
+    let mut state = str_to_activity(st.state.as_deref());
+    let mut records = Vec::new();
+    let mut bytes = Vec::new();
+    let mut committed_state: Option<PiScanState> = None;
+
+    loop {
+        bytes.clear();
+        let Ok(read) = reader.read_until(b'\n', &mut bytes) else { break };
+        if read == 0 {
+            break;
+        }
+        let ended_nl = bytes.ends_with(b"\n");
+        let raw = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
+        let raw = raw.strip_suffix(b"\r").unwrap_or(raw);
+        let Ok(line) = std::str::from_utf8(raw) else {
+            if ended_nl {
+                st.resume_offset += read as i64;
+                st.next_line_idx += 1;
+                st.state = state.map(str::to_string);
+                committed_state = Some(st.clone());
+            }
+            continue;
+        };
+        if !ended_nl {
+            if committed_state.is_none() {
+                st.state = state.map(str::to_string);
+                committed_state = Some(st.clone());
+            }
+            let idx = st.next_line_idx;
+            process_pi_line(line, idx, &mut st, &mut state, &mut records);
+            break;
+        }
+        let idx = st.next_line_idx;
+        process_pi_line(line, idx, &mut st, &mut state, &mut records);
+        st.resume_offset += read as i64;
+        st.next_line_idx += 1;
+        st.state = state.map(str::to_string);
+        committed_state = Some(st.clone());
+    }
+
+    let checkpoint_extra = serde_json::to_string(committed_state.as_ref().unwrap_or(&st)).ok();
+    let parsed = st.session_id.clone().map(|sid| ParsedPiFile {
+        session_id: sid,
+        cwd: st.cwd.clone(),
+        title: st.title.clone(),
         records,
-        activity: state.zip(state_ts).map(|(st, ts)| (st, ts, turn_started_ms)),
-    })
+        activity: state.zip(st.state_ts).map(|(act, ts)| (act, ts, st.turn_started_ms)),
+    });
+    IncrementalPiResult { parsed, checkpoint_extra }
 }
 
 /// 增量将 Pi 用量与会话元数据写入 `requests` / `sessions`（P2）。
@@ -489,11 +611,27 @@ pub(crate) fn scan_usage(db: &mut impl Store, home: &Path) -> Result<(usize, Vec
             }
             let stamp = file_stamp(&path);
             let key = format!("pi-usage:{}", path.to_string_lossy());
-            if db.write(|conn| crate::db::get_scan_state(conn, &key) == Some(stamp)) {
-                continue;
+            let saved = db.write(|conn| crate::db::get_scan_checkpoint(conn, &key));
+            if let Some(cp) = saved.as_ref() {
+                if cp.parser_initialized && cp.offset == stamp.0 && cp.mtime == stamp.1 && pi_checkpoint_is_current(cp) {
+                    continue;
+                }
             }
-            let Some(parsed) = parse_usage_file(&path) else {
-                let _ = db.write(|conn| save_stamp(conn, &key, stamp.0, stamp.1));
+            let res = parse_usage_incremental(&path, stamp.0, stamp.1, saved.as_ref());
+            let Some(parsed) = res.parsed else {
+                let _ = db.write(|conn| {
+                    crate::db::set_scan_checkpoint(
+                        conn,
+                        &key,
+                        &crate::db::ScanCheckpoint {
+                            offset: stamp.0,
+                            mtime: stamp.1,
+                            parser_initialized: true,
+                            parser_extra: res.checkpoint_extra,
+                            ..Default::default()
+                        },
+                    )
+                });
                 continue;
             };
             let prefixed_session = format!("pi:{}", parsed.session_id);
@@ -520,7 +658,18 @@ pub(crate) fn scan_usage(db: &mut impl Store, home: &Path) -> Result<(usize, Vec
                         crate::db::set_session_activity(&tx, "pi", &prefixed_session, "done", last_ts)
                             .map_err(|e| e.to_string())?;
                     }
-                    save_stamp(&tx, &key, stamp.0, stamp.1).map_err(|e| e.to_string())?;
+                    crate::db::set_scan_checkpoint(
+                        &tx,
+                        &key,
+                        &crate::db::ScanCheckpoint {
+                            offset: stamp.0,
+                            mtime: stamp.1,
+                            parser_initialized: true,
+                            parser_extra: res.checkpoint_extra.clone(),
+                            ..Default::default()
+                        },
+                    )
+                    .map_err(|e| e.to_string())?;
                     tx.commit().map_err(|e| e.to_string())?;
                     Ok(written)
                 })
@@ -645,6 +794,98 @@ mod tests {
         )
         .unwrap();
         assert_eq!(page.rows[0].duration_ms, Some(5_000));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn pi_incremental_appends_preserve_session_id_and_reset_on_shrink() {
+        use std::io::Write;
+        let root = std::env::temp_dir().join(format!("jolu-pi-incr-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join(".pi").join("agent").join("sessions").join("--proj--");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("2026-11-26T00-00-00-000Z_incr.jsonl");
+        std::fs::write(
+            &file,
+            concat!(
+                "{\"type\":\"session\",\"version\":3,\"id\":\"pi-incr-1\",\"timestamp\":\"2026-11-26T00:00:00.000Z\",\"cwd\":\"D:\\\\proj\"}\n",
+                "{\"type\":\"message\",\"id\":\"u1\",\"timestamp\":\"2026-11-26T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"hello\"}}\n",
+                "{\"type\":\"message\",\"id\":\"a1\",\"timestamp\":\"2026-11-26T00:00:03.000Z\",\"message\":{\"role\":\"assistant\",\"model\":\"m\",\"usage\":{\"input\":10,\"output\":5,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":15}}}\n",
+            ),
+        )
+        .unwrap();
+
+        let mut db = crate::db::open(Path::new(":memory:")).unwrap();
+        assert_eq!(scan_usage(&mut db, &root).unwrap().0, 1);
+
+        // 追加后续 assistant 消息：不包含首行 session 事件，必须依靠 checkpoint 记住 session_id
+        {
+            let mut f = std::fs::OpenOptions::new().append(true).open(&file).unwrap();
+            writeln!(
+                f,
+                "{{\"type\":\"message\",\"timestamp\":\"2026-11-26T00:00:10.000Z\",\"message\":{{\"role\":\"assistant\",\"model\":\"m\",\"usage\":{{\"input\":20,\"output\":8,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":28}}}}}}"
+            )
+            .unwrap();
+        }
+        assert_eq!(scan_usage(&mut db, &root).unwrap().0, 1);
+
+        // 文件被截断重写：安全重置到 offset 0
+        std::fs::write(
+            &file,
+            "{\"type\":\"session\",\"version\":3,\"id\":\"pi-incr-2\",\"timestamp\":\"2026-11-26T00:01:00.000Z\"}\n\
+             {\"type\":\"message\",\"id\":\"a2\",\"timestamp\":\"2026-11-26T00:01:02.000Z\",\"message\":{\"role\":\"assistant\",\"model\":\"m\",\"usage\":{\"input\":7,\"output\":3,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":10}}}\n",
+        )
+        .unwrap();
+        assert_eq!(scan_usage(&mut db, &root).unwrap().0, 1);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn pi_thinking_level_change_tracks_effort_and_v0_checkpoint_backfills() {
+        let root = std::env::temp_dir().join(format!("jolu-pi-effort-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join(".pi").join("agent").join("sessions").join("--proj--");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("2026-12-01T00-00-00-000Z_effort.jsonl");
+        std::fs::write(
+            &file,
+            [
+                r#"{"type":"session","version":3,"id":"pi-effort-1","timestamp":"2026-12-01T00:00:00.000Z","cwd":"D:\\proj"}"#,
+                r#"{"type":"thinking_level_change","id":"t1","timestamp":"2026-12-01T00:00:01.000Z","thinkingLevel":"high"}"#,
+                r#"{"type":"message","id":"a1","timestamp":"2026-12-01T00:00:02.000Z","message":{"role":"assistant","model":"deepseek-v4-flash","usage":{"input":100,"output":20,"cacheRead":0,"cacheWrite":0,"totalTokens":120}}}"#,
+                r#"{"type":"thinking_level_change","id":"t2","timestamp":"2026-12-01T00:00:03.000Z","thinkingLevel":"xhigh"}"#,
+                r#"{"type":"message","id":"a2","timestamp":"2026-12-01T00:00:04.000Z","message":{"role":"assistant","model":"deepseek-v4-flash","usage":{"input":200,"output":30,"cacheRead":0,"cacheWrite":0,"totalTokens":230}}}"#,
+            ]
+            .join("\n"),
+        )
+        .unwrap();
+
+        let mut db = crate::db::open(Path::new(":memory:")).unwrap();
+        assert_eq!(scan_usage(&mut db, &root).unwrap().0, 2);
+
+        let e1: Option<String> = db.query_row("SELECT effort FROM requests WHERE dedup_key='pi-effort-1:a1'", [], |r| r.get(0)).unwrap();
+        let e2: Option<String> = db.query_row("SELECT effort FROM requests WHERE dedup_key='pi-effort-1:a2'", [], |r| r.get(0)).unwrap();
+        assert_eq!(e1.as_deref(), Some("high"));
+        assert_eq!(e2.as_deref(), Some("xhigh"));
+
+        // 模拟老版本 schema_version=0 检查点且库里 effort 为 NULL：文件未变也应重扫一次回填
+        let key = format!("pi-usage:{}", file.to_string_lossy());
+        let old_extra = serde_json::json!({
+            "resume_offset": std::fs::metadata(&file).unwrap().len(),
+            "session_id": "pi-effort-1",
+            "next_line_idx": 5
+        })
+        .to_string();
+        db.execute("UPDATE requests SET effort = NULL WHERE platform = 'pi'", []).unwrap();
+        db.execute("UPDATE scan_state SET parser_extra = ?2 WHERE path = ?1", rusqlite::params![key, old_extra]).unwrap();
+
+        let (re_n, _) = scan_usage(&mut db, &root).unwrap();
+        assert_eq!(re_n, 2);
+        let e1_backfilled: Option<String> = db.query_row("SELECT effort FROM requests WHERE dedup_key='pi-effort-1:a1'", [], |r| r.get(0)).unwrap();
+        assert_eq!(e1_backfilled.as_deref(), Some("high"));
+
+        // 再次扫描保持幂等跳过
+        assert_eq!(scan_usage(&mut db, &root).unwrap().0, 0);
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

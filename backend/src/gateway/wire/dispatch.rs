@@ -7,8 +7,11 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use serde_json::Value;
 
+use super::body::ParsedBody;
 use super::codec::{self, Conversion};
-use super::egress::{begin_route, linked, observe_caller_timing, record_route, watch_stream};
+use super::egress::{
+    begin_route, linked, pending_caller_timing, pending_watch, record_route, PendingCallerTiming, PendingWatch,
+};
 use super::ingress::PreparedRequest;
 use super::select::CandidatePlan;
 use super::{error_response, note_outcome, now_ms, CallerProtocol};
@@ -17,22 +20,25 @@ use crate::gateway::adapter::registry::{self, with_thinking_repair};
 use crate::gateway::route;
 use crate::proxy::ProxyDeps;
 
+pub(super) struct DispatchOutcome {
+    pub response: Response,
+    pub watch: Option<PendingWatch>,
+    pub api_usage: Option<crate::gateway::subscription::ApiUsagePending>,
+    pub caller_timing: Option<PendingCallerTiming>,
+}
+
+impl DispatchOutcome {
+    fn plain(response: Response) -> Self {
+        Self { response, watch: None, api_usage: None, caller_timing: None }
+    }
+}
+
 /// 一轮回复最多读这么多（非流式的完整消息，含长文本与工具调用）。
 const ROUND_BODY_LIMIT: usize = 32 * 1024 * 1024;
 
 /// 可转移的上游错误：账号级失败（401/402/403）、限流（429/408）与服务端错误（5xx）。
 fn is_retryable_status(status: StatusCode) -> bool {
     status.is_server_error() || matches!(status.as_u16(), 401 | 402 | 403 | 408 | 429)
-}
-
-/// 把请求体 model 字段改写为候选成员的模型；已是同一字符串时零拷贝复用原字节。
-fn rewrite_body_model(body: &[u8], model: &str) -> Result<Bytes, String> {
-    let mut value: Value = serde_json::from_slice(body).map_err(|error| format!("请求体不是有效 JSON：{error}"))?;
-    if value.get("model").and_then(Value::as_str) == Some(model) {
-        return Ok(Bytes::copy_from_slice(body));
-    }
-    value["model"] = Value::String(model.to_string());
-    Ok(Bytes::from(value.to_string()))
 }
 
 fn bind_session_affinity(deps: &Arc<ProxyDeps>, session: &str, entry: &route::PoolEntry) {
@@ -61,12 +67,12 @@ fn restore_session_affinity(deps: &Arc<ProxyDeps>, session: &str, connection_id:
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn forward_api(
+async fn forward_api_parsed(
     deps: &Arc<ProxyDeps>,
     entry: &route::PoolEntry,
     protocol: CallerProtocol,
     upstream_model: &str,
-    body: &Bytes,
+    parsed: &ParsedBody,
     path_and_query: &str,
     headers: &HeaderMap,
     session: &str,
@@ -74,33 +80,40 @@ async fn forward_api(
     meta: &RouteMeta,
     started: std::time::Instant,
     requested_model: &str,
-) -> Response {
+    request_effort: Option<&str>,
+) -> DispatchOutcome {
     let conversion = match codec::decide_api_conversion(protocol, entry) {
         Ok(conv) => conv,
-        Err(err_resp) => return err_resp,
+        Err(err_resp) => return DispatchOutcome::plain(err_resp),
     };
-    let original_body = body.clone();
-    let (wire_body, path) = match codec::encode_api_request(conversion, protocol, body, path_and_query) {
+    let (wire_parsed, path) = match codec::encode_api_request_parsed(conversion, protocol, parsed, path_and_query) {
         Ok(pair) => pair,
-        Err(err_resp) => return err_resp,
+        Err(err_resp) => return DispatchOutcome::plain(err_resp),
     };
     let guard = begin_route(deps, request_id, meta, entry, started);
     let upstream_for_log = upstream_model.to_string();
     let path_ref = path.as_str();
+    let orig_ptr = wire_parsed.as_bytes().as_ptr() as usize;
+    let orig_len = wire_parsed.len();
     let response = with_thinking_repair(
         &entry.connection_id,
         entry.base_url.as_deref(),
         upstream_model,
-        &wire_body,
+        wire_parsed.bytes(),
         |b| {
-            crate::gateway::adapter::direct::forward(
+            let send_parsed = if (b.as_ptr() as usize) == orig_ptr && b.len() == orig_len {
+                wire_parsed.clone()
+            } else {
+                ParsedBody::from_bytes(b)
+            };
+            crate::gateway::adapter::direct::forward_parsed(
                 deps.clone(),
                 entry,
                 upstream_model.to_string(),
                 axum::http::Method::POST,
                 path_ref,
                 headers,
-                b,
+                send_parsed,
             )
         },
     )
@@ -113,31 +126,35 @@ async fn forward_api(
             CallerProtocol::Anthropic,
             requested_model.to_string(),
             Some(upstream_for_log.clone()),
+            request_effort.map(str::to_string),
             started,
             response,
         )
     } else {
         response
     };
-    let response = codec::decode_api_response(conversion, protocol, response, requested_model, &original_body).await;
-    let response = if conversion != Conversion::None {
-        observe_caller_timing(deps.clone(), entry, &upstream_for_log, protocol, started, response)
-    } else {
-        response
-    };
-    let response = if !is_reverse_anthropic {
-        crate::gateway::subscription::record_api_usage_on_end(
+    let response = codec::decode_api_response_parsed(conversion, protocol, response, requested_model, parsed).await;
+    let caller_timing = (conversion != Conversion::None).then(|| {
+        pending_caller_timing(
             deps.clone(),
-            entry.clone(),
+            entry,
+            &upstream_for_log,
             protocol,
-            requested_model.to_string(),
-            Some(upstream_for_log.clone()),
             started,
-            response,
+            response.status().as_u16(),
         )
-    } else {
-        response
-    };
+    });
+    let api_usage = (!is_reverse_anthropic && response.status().is_success()).then(|| {
+        crate::gateway::subscription::ApiUsagePending {
+            deps: deps.clone(),
+            entry: entry.clone(),
+            protocol: Some(protocol),
+            requested_model: requested_model.to_string(),
+            upstream_model: Some(upstream_for_log.clone()),
+            effort: request_effort.map(str::to_string),
+            started,
+        }
+    });
     guard.finish();
     let result = if response.status().is_success() { "ok" } else { "failed" };
     let row_id = record_route(
@@ -154,22 +171,24 @@ async fn forward_api(
     if response.status().is_success() {
         bind_session_affinity(deps, session, entry);
     }
-    watch_stream(deps, response, row_id, request_id, meta, &entry.slug, started)
+    let watch = pending_watch(deps, &response, row_id, request_id, meta, &entry.slug, started);
+    DispatchOutcome { response, watch: Some(watch), api_usage, caller_timing }
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn forward_subscription_attempt(
+async fn forward_subscription_attempt_parsed(
     deps: &Arc<ProxyDeps>,
     entry: &route::PoolEntry,
     protocol: CallerProtocol,
     upstream_model: &str,
-    body: &Bytes,
+    parsed: &ParsedBody,
     session: &str,
     request_id: u64,
     meta: &RouteMeta,
     started: std::time::Instant,
     requested_model: &str,
-) -> Response {
+    request_effort: Option<&str>,
+) -> DispatchOutcome {
     let response = match registry::check_protocol_support(&entry.platform, protocol) {
         Err(unsupported) => unsupported,
         Ok(()) => {
@@ -180,8 +199,9 @@ async fn forward_subscription_attempt(
                 protocol,
                 upstream_model,
                 requested_model,
-                body,
+                parsed.bytes(),
                 session,
+                request_effort,
                 started,
             )
             .await;
@@ -204,16 +224,17 @@ async fn forward_subscription_attempt(
     if response.status().is_success() {
         bind_session_affinity(deps, session, entry);
     }
-    watch_stream(deps, response, row_id, request_id, meta, &entry.slug, started)
+    let watch = pending_watch(deps, &response, row_id, request_id, meta, &entry.slug, started);
+    DispatchOutcome { response, watch: Some(watch), api_usage: None, caller_timing: None }
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn forward_one(
+async fn forward_one_parsed(
     deps: &Arc<ProxyDeps>,
     entry: &route::PoolEntry,
     protocol: CallerProtocol,
     upstream_model: &str,
-    body: &Bytes,
+    parsed: &ParsedBody,
     path_and_query: &str,
     headers: &HeaderMap,
     session: &str,
@@ -221,20 +242,21 @@ async fn forward_one(
     mut meta: RouteMeta,
     started: std::time::Instant,
     requested_model: &str,
-) -> Response {
-    if let Some(note) = codec::dropped_tools_note(protocol, entry, body) {
+    request_effort: Option<&str>,
+) -> DispatchOutcome {
+    if let Some(note) = codec::dropped_tools_note_parsed(protocol, entry, parsed) {
         meta.decision = Some(match meta.decision.take() {
             Some(decision) => format!("{decision} · {note}"),
             None => note,
         });
     }
     if entry.kind == "api" {
-        forward_api(
+        forward_api_parsed(
             deps,
             entry,
             protocol,
             upstream_model,
-            body,
+            parsed,
             path_and_query,
             headers,
             session,
@@ -242,38 +264,40 @@ async fn forward_one(
             &meta,
             started,
             requested_model,
+            request_effort,
         )
         .await
     } else {
-        forward_subscription_attempt(
+        forward_subscription_attempt_parsed(
             deps,
             entry,
             protocol,
             upstream_model,
-            body,
+            parsed,
             session,
             request_id,
             &meta,
             started,
             requested_model,
+            request_effort,
         )
         .await
     }
 }
 
-pub(super) async fn execute_with_failover(
+pub(super) async fn execute_with_failover_fused(
     deps: &Arc<ProxyDeps>,
     prepared: &PreparedRequest,
     plan: CandidatePlan,
     path_and_query: &str,
-) -> Response {
+) -> DispatchOutcome {
     let prior_bound = current_session_affinity(deps, &prepared.session);
     let mut keep_transient_bound: Option<String> = None;
     let total = plan.candidates.len();
     for (index, (entry, upstream_model)) in plan.candidates.into_iter().enumerate() {
         let last = index + 1 == total;
         let (upstream_model, member_effort) = crate::gateway::member_effort::split(&upstream_model);
-        let upstream_model = crate::gateway::model_name::align_for_entry(&deps.db, &entry, &upstream_model);
+        let upstream_model = crate::gateway::model_name::align_for_entry_cached(&prepared.snap, &entry, &upstream_model);
         if let Ok(mut cell) = prepared.routed.lock() {
             let priced_model = if upstream_model.is_empty() {
                 route::split_model_id(&prepared.model)
@@ -294,19 +318,15 @@ pub(super) async fn execute_with_failover(
         if !route::source_is_current(deps, &entry) {
             if last {
                 record_route(deps, prepared.request_id, &plan.meta, None, None, Some(503), "rejected", prepared.started);
-                return error_response(StatusCode::SERVICE_UNAVAILABLE, "来源已关闭或配置已变化，请刷新后重试");
+                return DispatchOutcome::plain(error_response(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "来源已关闭或配置已变化，请刷新后重试",
+                ));
             }
             eprintln!("[路由] 成员「{}」配置已变化，跳过换下一个候选", entry.slug);
             continue;
         }
-        let budget_block = deps.db.try_lock().ok().and_then(|conn| {
-            crate::pricing::budget::check_gateway_connection_budget(
-                &conn,
-                &entry.connection_id,
-                chrono::Utc::now().timestamp_millis(),
-            )
-        });
-        if let Some(reason) = budget_block {
+        if let Some(reason) = blocking_budget_reason(deps, prepared, &entry.connection_id) {
             if last {
                 record_route(
                     deps,
@@ -318,49 +338,131 @@ pub(super) async fn execute_with_failover(
                     "rejected",
                     prepared.started,
                 );
-                return error_response(StatusCode::TOO_MANY_REQUESTS, &reason);
+                return DispatchOutcome::plain(error_response(StatusCode::TOO_MANY_REQUESTS, &reason));
             }
             eprintln!("[路由] 成员「{}」{reason}，尝试下一个候选", entry.slug);
             continue;
         }
-        let meta = linked(&plan.meta, &entry);
-        let try_body = if upstream_model.is_empty() {
-            prepared.body.clone()
-        } else {
-            rewrite_body_model(&prepared.body, &upstream_model).unwrap_or_else(|_| prepared.body.clone())
-        };
-        let try_body = match (member_effort.as_deref(), prepared.inline_effort.as_deref()) {
-            (Some(effort), _) => crate::gateway::member_effort::apply(prepared.protocol, &try_body, effort),
-            (None, Some(effort)) => crate::gateway::model_name::apply_inline_effort(prepared.protocol, &try_body, effort),
-            (None, None) => try_body,
-        };
         let target_model = if upstream_model.is_empty() {
             prepared.model.as_str()
         } else {
             upstream_model.as_str()
         };
-        let native_tools = entry.platform == "claude"
-            || crate::gateway::thinking_guard::serves_claude(entry.base_url.as_deref(), target_model);
-        let response = if prepared.protocol == CallerProtocol::Anthropic && !native_tools {
-            let (deps_ref, entry_ref, upstream_ref, headers_ref, session_ref, model_ref, meta_ref) = (
-                deps,
-                &entry,
-                &upstream_model,
-                &prepared.headers,
-                &prepared.session,
-                &prepared.model,
-                &meta,
-            );
-            let (request_id, started, protocol) = (prepared.request_id, prepared.started, prepared.protocol);
-            with_tool_loop(&try_body, |round_body| {
+        let outcome = dispatch_candidate_attempt(
+            deps,
+            prepared,
+            &plan.meta,
+            &entry,
+            &upstream_model,
+            member_effort.as_deref(),
+            target_model,
+            path_and_query,
+        )
+        .await;
+        if !is_retryable_status(outcome.response.status()) || last {
+            if let Some(rec_id) = plan.meta.mask_record_id {
+                crate::gateway::mask::settle_route(rec_id, Some(&entry.slug), Some(target_model));
+            }
+            if outcome.response.status().is_success() {
+                if let Some(orig) = keep_transient_bound.as_deref() {
+                    restore_session_affinity(deps, &prepared.session, orig);
+                }
+            }
+            return outcome;
+        }
+        record_candidate_retry_failure(
+            deps,
+            prepared,
+            &entry,
+            &upstream_model,
+            member_effort.as_deref(),
+            outcome.response.status(),
+            prior_bound.as_deref(),
+            &mut keep_transient_bound,
+        );
+    }
+    DispatchOutcome::plain(error_response(StatusCode::SERVICE_UNAVAILABLE, "没有可用的候选成员"))
+}
+
+fn blocking_budget_reason(
+    deps: &Arc<ProxyDeps>,
+    prepared: &PreparedRequest,
+    connection_id: &str,
+) -> Option<String> {
+    if !prepared.snap.blocking_budget_conns.contains(connection_id) {
+        return None;
+    }
+    deps.runtime_state
+        .read_with(&deps.db, |conn| {
+            crate::pricing::budget::check_gateway_connection_budget(
+                conn,
+                connection_id,
+                chrono::Utc::now().timestamp_millis(),
+            )
+        })
+        .flatten()
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn dispatch_candidate_attempt(
+    deps: &Arc<ProxyDeps>,
+    prepared: &PreparedRequest,
+    plan_meta: &RouteMeta,
+    entry: &route::PoolEntry,
+    upstream_model: &str,
+    member_effort: Option<&str>,
+    target_model: &str,
+    path_and_query: &str,
+) -> DispatchOutcome {
+    let meta = linked(plan_meta, entry);
+    let try_parsed = if upstream_model.is_empty() {
+        prepared.parsed.clone()
+    } else {
+        prepared
+            .parsed
+            .with_rewritten_model(upstream_model)
+            .unwrap_or_else(|_| prepared.parsed.clone())
+    };
+    let try_parsed = match (member_effort, prepared.inline_effort.as_deref()) {
+        (Some(effort), _) => {
+            ParsedBody::from_bytes(crate::gateway::member_effort::apply(prepared.protocol, try_parsed.bytes(), effort))
+        }
+        (None, Some(effort)) => {
+            ParsedBody::from_bytes(crate::gateway::model_name::apply_inline_effort(prepared.protocol, try_parsed.bytes(), effort))
+        }
+        (None, None) => try_parsed,
+    };
+    let request_effort = member_effort
+        .map(str::to_string)
+        .or_else(|| prepared.inline_effort.clone())
+        .or_else(|| crate::gateway::member_effort::extract_request_effort(try_parsed.as_bytes()));
+    let native_tools = entry.platform == "claude"
+        || crate::gateway::thinking_guard::serves_claude(entry.base_url.as_deref(), target_model);
+    if prepared.protocol == CallerProtocol::Anthropic && !native_tools {
+        let (headers_ref, session_ref, model_ref, meta_ref) = (
+            &prepared.headers,
+            &prepared.session,
+            &prepared.model,
+            &meta,
+        );
+        let (request_id, started, protocol, effort_ref) = (
+            prepared.request_id,
+            prepared.started,
+            prepared.protocol,
+            request_effort.as_deref(),
+        );
+        with_tool_loop_within_parsed(
+            &try_parsed,
+            crate::gateway::tool_loop::LOOP_BUDGET,
+            |round_parsed| {
                 let meta = meta_ref.clone();
                 async move {
-                    forward_one(
-                        deps_ref,
-                        entry_ref,
+                    forward_one_parsed(
+                        deps,
+                        entry,
                         protocol,
-                        upstream_ref,
-                        &round_body,
+                        upstream_model,
+                        &round_parsed,
                         path_and_query,
                         headers_ref,
                         session_ref,
@@ -368,74 +470,78 @@ pub(super) async fn execute_with_failover(
                         meta,
                         started,
                         model_ref,
+                        effort_ref,
                     )
                     .await
                 }
-            })
-            .await
-        } else {
-            forward_one(
-                deps,
-                &entry,
-                prepared.protocol,
-                &upstream_model,
-                &try_body,
-                path_and_query,
-                &prepared.headers,
-                &prepared.session,
-                prepared.request_id,
-                meta,
-                prepared.started,
-                &prepared.model,
-            )
-            .await
-        };
-        if !is_retryable_status(response.status()) || last {
-            if let Some(rec_id) = plan.meta.mask_record_id {
-                crate::gateway::mask::settle_route(rec_id, Some(&entry.slug), Some(target_model));
-            }
-            if response.status().is_success() {
-                if let Some(orig) = keep_transient_bound.as_deref() {
-                    restore_session_affinity(deps, &prepared.session, orig);
-                }
-            }
-            return response;
-        }
-        if prior_bound.as_deref() == Some(entry.connection_id.as_str()) {
-            if response.status().is_server_error() || response.status() == StatusCode::REQUEST_TIMEOUT {
-                keep_transient_bound = prior_bound.clone();
-            } else {
-                keep_transient_bound = None;
-            }
-        }
-        if response.status() == StatusCode::TOO_MANY_REQUESTS {
-            if let Some(cooldowns) = deps.cooldowns.as_ref() {
-                if let Ok(mut guard) = cooldowns.lock() {
-                    let now = now_ms();
-                    if guard.remaining_ms(&entry.cred_key(), now) == 0 {
-                        guard.cool(&entry.cred_key(), now + 30_000);
-                    }
-                }
-            }
-        }
-        if let Some(group_slug) = prepared.model.strip_prefix("group/") {
-            let member_model = match member_effort.as_deref() {
-                Some(effort) => format!("{upstream_model}:{effort}"),
-                None => upstream_model.clone(),
-            };
-            crate::gateway::routing_groups::rest_member(
-                group_slug,
-                &entry.slug,
-                &member_model,
-                chrono::Utc::now().timestamp_millis(),
-            );
-        }
-        eprintln!("[路由] 成员「{}」返回 {}，转移下一个候选", entry.slug, response.status());
+            },
+        )
+        .await
+    } else {
+        forward_one_parsed(
+            deps,
+            entry,
+            prepared.protocol,
+            upstream_model,
+            &try_parsed,
+            path_and_query,
+            &prepared.headers,
+            &prepared.session,
+            prepared.request_id,
+            meta,
+            prepared.started,
+            &prepared.model,
+            request_effort.as_deref(),
+        )
+        .await
     }
-    error_response(StatusCode::SERVICE_UNAVAILABLE, "没有可用的候选成员")
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_candidate_retry_failure(
+    deps: &Arc<ProxyDeps>,
+    prepared: &PreparedRequest,
+    entry: &route::PoolEntry,
+    upstream_model: &str,
+    member_effort: Option<&str>,
+    status: StatusCode,
+    prior_bound: Option<&str>,
+    keep_transient_bound: &mut Option<String>,
+) {
+    if prior_bound == Some(entry.connection_id.as_str()) {
+        if status.is_server_error() || status == StatusCode::REQUEST_TIMEOUT {
+            *keep_transient_bound = prior_bound.map(str::to_string);
+        } else {
+            *keep_transient_bound = None;
+        }
+    }
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        if let Some(cooldowns) = deps.cooldowns.as_ref() {
+            if let Ok(mut guard) = cooldowns.lock() {
+                let now = now_ms();
+                if guard.remaining_ms(&entry.cred_key(), now) == 0 {
+                    guard.cool(&entry.cred_key(), now + 30_000);
+                }
+            }
+        }
+    }
+    if let Some(group_slug) = prepared.model.strip_prefix("group/") {
+        let member_model = match member_effort {
+            Some(effort) => format!("{upstream_model}:{effort}"),
+            None => upstream_model.to_string(),
+        };
+        crate::gateway::routing_groups::rest_member(
+            group_slug,
+            &entry.slug,
+            &member_model,
+            chrono::Utc::now().timestamp_millis(),
+        );
+    }
+    eprintln!("[路由] 成员「{}」返回 {}，转移下一个候选", entry.slug, status);
 }
 
 /// 替身工具循环：请求声明了联网服务端工具时，网关执行模型的调用并续问。
+#[cfg(test)]
 pub(super) async fn with_tool_loop<F, Fut>(body: &Bytes, send: F) -> Response
 where
     F: Fn(Bytes) -> Fut,
@@ -445,6 +551,7 @@ where
 }
 
 /// 同 [`with_tool_loop`]，整体时限可注入（测试用短时限）。
+#[cfg(test)]
 pub(super) async fn with_tool_loop_within<F, Fut>(
     body: &Bytes,
     budget: std::time::Duration,
@@ -454,50 +561,83 @@ where
     F: Fn(Bytes) -> Fut,
     Fut: std::future::Future<Output = Response>,
 {
+    let parsed = ParsedBody::from_bytes(body.clone());
+    with_tool_loop_within_parsed(&parsed, budget, |p| {
+        let fut = send(p.clone_bytes());
+        async move { DispatchOutcome::plain(fut.await) }
+    })
+    .await
+    .response
+}
+
+async fn with_tool_loop_within_parsed<F, Fut>(
+    parsed: &ParsedBody,
+    budget: std::time::Duration,
+    send: F,
+) -> DispatchOutcome
+where
+    F: Fn(ParsedBody) -> Fut,
+    Fut: std::future::Future<Output = DispatchOutcome>,
+{
     use crate::gateway::tool_loop;
-    let Ok(mut value) = serde_json::from_slice::<Value>(body) else {
-        return send(body.clone()).await;
-    };
-    let managed = tool_loop::managed_tools(&value);
-    if managed.is_empty() {
-        return send(body.clone()).await;
+    if !parsed.has_tools() {
+        return send(parsed.clone()).await;
     }
+    let Some(shared_val) = parsed.dom() else {
+        return send(parsed.clone()).await;
+    };
+    let managed = tool_loop::managed_tools(shared_val);
+    if managed.is_empty() {
+        return send(parsed.clone()).await;
+    }
+    let mut value = (**shared_val).clone();
     let streaming = tool_loop::rewrite_request(&mut value, &managed);
     let mut usage = tool_loop::Usage::default();
     let mut notes: Vec<String> = Vec::new();
     let loop_started = std::time::Instant::now();
     for round in 0..tool_loop::MAX_ROUNDS {
-        let request = serde_json::to_vec(&value).map(Bytes::from).unwrap_or_else(|_| body.clone());
-        let response = send(request).await;
-        if !response.status().is_success() {
-            return response;
+        let request = serde_json::to_vec(&value)
+            .map(|v| ParsedBody::from_value(Bytes::from(v), value.clone()))
+            .unwrap_or_else(|_| parsed.clone());
+        let outcome = send(request).await;
+        if !outcome.response.status().is_success() {
+            return outcome;
         }
-        let (parts, response_body) = response.into_parts();
+        let (parts, response_body) = outcome.response.into_parts();
         let Ok(bytes) = axum::body::to_bytes(response_body, ROUND_BODY_LIMIT).await else {
-            return error_response(StatusCode::BAD_GATEWAY, "上游回复读取失败");
+            return DispatchOutcome::plain(error_response(StatusCode::BAD_GATEWAY, "上游回复读取失败"));
         };
         let Ok(mut message) = serde_json::from_slice::<Value>(&bytes) else {
-            return Response::from_parts(parts, axum::body::Body::from(bytes));
+            return DispatchOutcome::plain(Response::from_parts(parts, axum::body::Body::from(bytes)));
         };
         tool_loop::add_usage(&mut usage, &message);
         let (calls, foreign) = tool_loop::calls_in(&message, &managed);
         if calls.is_empty() {
-            return deliver_message(tool_loop::finish(message, &notes, usage, &managed, None), streaming);
+            return DispatchOutcome::plain(deliver_message(
+                tool_loop::finish(message, &notes, usage, &managed, None),
+                streaming,
+            ));
         }
         if foreign {
             tool_loop::strip_managed(&mut message, &managed);
             notes.push("模型同时调用了工具自己的功能，联网调用本轮未执行".into());
-            return deliver_message(tool_loop::finish(message, &notes, usage, &managed, None), streaming);
+            return DispatchOutcome::plain(deliver_message(
+                tool_loop::finish(message, &notes, usage, &managed, None),
+                streaming,
+            ));
         }
         if round + 1 == tool_loop::MAX_ROUNDS {
-            return deliver_message(
+            return DispatchOutcome::plain(deliver_message(
                 tool_loop::finish(message, &notes, usage, &managed, Some(tool_loop::rounds_exhausted_note())),
                 streaming,
-            );
+            ));
         }
         if loop_started.elapsed() >= budget {
             let stop = tool_loop::budget_exhausted_note(budget);
-            return deliver_message(tool_loop::finish(message, &notes, usage, &managed, Some(stop)), streaming);
+            return DispatchOutcome::plain(deliver_message(
+                tool_loop::finish(message, &notes, usage, &managed, Some(stop)),
+                streaming,
+            ));
         }
         let mut results = Vec::new();
         for call in &calls {
@@ -508,7 +648,7 @@ where
         }
         tool_loop::append_round(&mut value, &message, &results);
     }
-    error_response(StatusCode::BAD_GATEWAY, "联网工具循环异常结束")
+    DispatchOutcome::plain(error_response(StatusCode::BAD_GATEWAY, "联网工具循环异常结束"))
 }
 
 fn deliver_message(message: Value, streaming: bool) -> Response {

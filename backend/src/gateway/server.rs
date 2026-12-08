@@ -142,8 +142,9 @@ fn authorize_and_limit(
     method: &axum::http::Method,
     path: &str,
 ) -> Result<Option<String>, GateFailure> {
-    let conn = deps.db.lock().map_err(|_| GateFailure::Store("网关状态暂不可用"))?;
-    let outcome = super::access::authorize_detail(&conn, token, path, deps.gateway_auth_relaxed)
+    let snap = deps.runtime_state.snapshot(&deps.db);
+    let outcome = snap
+        .authorize_detail(token, path, deps.gateway_auth_relaxed)
         .map_err(|_| GateFailure::Store("无法读取网关密钥，请在 Jolu 中重试"))?;
     if !outcome.allowed {
         return Err(GateFailure::Unauthorized);
@@ -151,15 +152,12 @@ fn authorize_and_limit(
     if let Some(name) = outcome.client_key.as_deref() {
         // 每个请求都查（过期的 Key 读模型清单也要拒）；读取类请求不受只读与
         // 当日请求数限制。模型白名单要等 wire 层读到模型名再查。
-        let verdict = super::access::check_client_key_limit_for(
-            &conn,
+        if let Some(refusal) = snap.check_client_key_limit_for(
             name,
             chrono::Local::now(),
             None,
             is_billable(method, path),
-        )
-        .map_err(|_| GateFailure::Store("无法读取网关客户端密钥，请在 Jolu 中重试"))?;
-        if let Some(refusal) = verdict {
+        ) {
             return Err(GateFailure::Limit(refusal));
         }
     }
@@ -280,18 +278,13 @@ fn now_ms() -> i64 {
 /// API 连接调 `fetch_models`（带 TTL 缓存）；订阅连接用内置清单；
 /// 拉取失败的连接不出现在列表里，其 slug 记入 `unavailable` 供诊断。
 async fn models(State(deps): State<Arc<ProxyDeps>>) -> Response {
-    let mut pool = {
-        let guard = match deps.pool_index() {
-            Ok(g) => g,
-            Err(_) => return error_json(StatusCode::SERVICE_UNAVAILABLE, "网关状态暂不可用"),
-        };
-        crate::gateway::route::pool_snapshot(&deps.db, guard)
-    };
-    // 分组顺序决定菜单顺序；未分组排在最后。分组只改顺序，不增删条目。
-    if let Ok(conn) = deps.db.try_lock() {
-        let order = crate::gateway::groups::source_order(&conn);
-        pool.sort_by_key(|entry| order.get(&entry.connection_id).copied().unwrap_or((i64::MAX, i64::MAX)));
+    if deps.pool_index().is_err() {
+        return error_json(StatusCode::SERVICE_UNAVAILABLE, "网关状态暂不可用");
     }
+    let snap = deps.runtime_state.snapshot(&deps.db);
+    let mut pool = snap.pool.clone();
+    // 分组顺序决定菜单顺序；未分组排在最后。分组只改顺序，不增删条目。
+    pool.sort_by_key(|entry| snap.source_order.get(&entry.connection_id).copied().unwrap_or((i64::MAX, i64::MAX)));
     let now = now_ms();
     let mut data: Vec<serde_json::Value> = Vec::new();
     let mut unavailable: Vec<String> = Vec::new();
@@ -315,7 +308,10 @@ async fn models(State(deps): State<Arc<ProxyDeps>>) -> Response {
                 });
             // TTL 外的清单还要用：上游这次查不到时，菜单 id 不能因一次失败消失
             let fallback = || {
-                load_models_json(&deps.db, &entry.connection_id)
+                snap.models_json_by_conn
+                    .get(&entry.connection_id)
+                    .filter(|l| !l.is_empty())
+                    .cloned()
                     .or_else(|| entry.model.clone().map(|model| vec![model]))
                     .unwrap_or_default()
             };
@@ -383,12 +379,16 @@ async fn models(State(deps): State<Arc<ProxyDeps>>) -> Response {
         } else if matches!(entry.platform.as_str(), "codex" | "grok" | "gemini" | "zcode" | "croli" | "mimo" | "minimax" | "codearts") && connected(&entry.status) {
             fetch_cached_subscription_models(&deps, entry, now).await
         } else if entry.platform == "codex" {
-            load_models_json(&deps.db, &entry.connection_id).unwrap_or_else(|| {
-                builtin_subscription_models(&entry.platform)
-                    .iter()
-                    .map(|m| m.to_string())
-                    .collect()
-            })
+            snap.models_json_by_conn
+                .get(&entry.connection_id)
+                .filter(|l| !l.is_empty())
+                .cloned()
+                .unwrap_or_else(|| {
+                    builtin_subscription_models(&entry.platform)
+                        .iter()
+                        .map(|m| m.to_string())
+                        .collect()
+                })
         } else {
             builtin_subscription_models(&entry.platform)
                 .iter()
@@ -421,7 +421,7 @@ async fn models(State(deps): State<Arc<ProxyDeps>>) -> Response {
             }));
         }
     }
-    finalize_models_data(&deps.db, &mut data);
+    finalize_models_data(&snap, &mut data);
     if data.is_empty() {
         if let Some(reason) = unavailable_reasons.values().next() {
             return error_json(StatusCode::BAD_GATEWAY, reason);
@@ -432,24 +432,14 @@ async fn models(State(deps): State<Arc<ProxyDeps>>) -> Response {
 }
 
 fn finalize_models_data(
-    db: &std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>,
+    snap: &crate::gateway::runtime_state::GatewaySnapshot,
     data: &mut Vec<serde_json::Value>,
 ) {
-    let Ok(conn) = db.try_lock() else {
-        for item in data.iter_mut() {
-            if let Some(obj) = item.as_object_mut() {
-                obj.remove("_conn_id");
-                obj.remove("_model");
-                obj.remove("_platform");
-            }
-        }
-        return;
-    };
-    let pool_slugs = crate::gateway::route::load_pool_slugs(&conn);
-    let pool_configs = crate::gateway::pools::load_configs(&conn);
-    let groups = crate::gateway::routing_groups::list(&conn).unwrap_or_default();
+    let pool_slugs = &snap.pool_slugs;
+    let pool_configs = &snap.pool_configs;
+    let groups = &snap.routing_groups_list;
     let mut hidden: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for group in &groups {
+    for group in groups {
         if !group.hide_members {
             continue;
         }
@@ -621,6 +611,7 @@ fn save_models_json(
     let Ok(json) = serde_json::to_string(models) else { return };
     if let Ok(conn) = db.try_lock() {
         let _ = conn.execute("UPDATE connections SET models_json = ?2 WHERE id = ?1", rusqlite::params![id, json]);
+        crate::gateway::runtime_state::invalidate_global();
     }
 }
 async fn split(request: Request) -> Result<(String, HeaderMap, axum::body::Bytes), Response> {
@@ -664,12 +655,7 @@ async fn serve(deps: Arc<ProxyDeps>, protocol: crate::gateway::wire::CallerProto
         Ok(parts) => parts,
         Err(response) => return response,
     };
-    let middlewares = deps
-        .db
-        .lock()
-        .ok()
-        .and_then(|conn| crate::gateway::middleware::list(&conn).ok())
-        .unwrap_or_default();
+    let middlewares = deps.runtime_state.snapshot(&deps.db).middlewares.clone();
     let hook_protocol = match protocol {
         CallerProtocol::Anthropic => "anthropic",
         CallerProtocol::Chat => "chat",
@@ -750,17 +736,12 @@ async fn gemini_generate(
 
 /// `GET /v1beta/models`：Gemini 格式的模型清单（只读缓存，不在这里打上游）。
 async fn gemini_models(State(deps): State<Arc<ProxyDeps>>) -> Response {
-    let mut pool = {
-        let guard = match deps.pool_index() {
-            Ok(g) => g,
-            Err(_) => return error_json(StatusCode::SERVICE_UNAVAILABLE, "网关状态暂不可用"),
-        };
-        crate::gateway::route::pool_snapshot(&deps.db, guard)
-    };
-    if let Ok(conn) = deps.db.try_lock() {
-        let order = crate::gateway::groups::source_order(&conn);
-        pool.sort_by_key(|entry| order.get(&entry.connection_id).copied().unwrap_or((i64::MAX, i64::MAX)));
+    if deps.pool_index().is_err() {
+        return error_json(StatusCode::SERVICE_UNAVAILABLE, "网关状态暂不可用");
     }
+    let snap = deps.runtime_state.snapshot(&deps.db);
+    let mut pool = snap.pool.clone();
+    pool.sort_by_key(|entry| snap.source_order.get(&entry.connection_id).copied().unwrap_or((i64::MAX, i64::MAX)));
     let now = now_ms();
     let mut models: Vec<serde_json::Value> = Vec::new();
     for entry in &pool {
@@ -774,7 +755,7 @@ async fn gemini_models(State(deps): State<Arc<ProxyDeps>>) -> Response {
                         .filter(|(at, _)| now - *at < MODEL_CACHE_TTL_MS)
                         .map(|(_, list)| list.clone())
                 })
-                .or_else(|| load_models_json(&deps.db, &entry.connection_id))
+                .or_else(|| snap.models_json_by_conn.get(&entry.connection_id).filter(|l| !l.is_empty()).cloned())
                 .or_else(|| entry.model.clone().map(|model| vec![model]))
                 .unwrap_or_default()
         } else {

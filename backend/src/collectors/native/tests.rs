@@ -1314,3 +1314,151 @@
         assert_eq!(day, "2026-03-10", "这条请求属于 3 月 10 日；按完成时间会错记到 3 月 11 日");
         std::fs::remove_dir_all(&root).unwrap();
     }
+
+    #[test]
+    fn zcode_incremental_scan_tracks_in_flight_long_requests_and_fallback_on_delete() {
+        let root = fixture_dir("zcode-incr");
+        let folder = root.join(".zcode/cli/db");
+        std::fs::create_dir_all(&folder).unwrap();
+        let db_path = folder.join("db.sqlite");
+        let now = chrono::Utc::now().timestamp_millis();
+        let old_ts = now - 3 * 3_600_000;
+        let half_hour_ago = now - 1_800_000;
+        {
+            let input = Connection::open(&db_path).unwrap();
+            input.execute_batch(
+                "CREATE TABLE session(id TEXT PRIMARY KEY, title TEXT, directory TEXT);
+                 CREATE TABLE model_usage(id TEXT PRIMARY KEY, session_id TEXT, model_id TEXT,
+                   status TEXT, started_at INTEGER, completed_at INTEGER, input_tokens INTEGER,
+                   output_tokens INTEGER, cache_read_input_tokens INTEGER, cache_creation_input_tokens INTEGER,
+                   provider_total_tokens INTEGER, computed_total_tokens INTEGER, reasoning_tokens INTEGER,
+                   raw_usage_json TEXT);",
+            ).unwrap();
+            input.execute("INSERT INTO session VALUES('s1','长会话','/repo/a')", []).unwrap();
+            input.execute(
+                "INSERT INTO model_usage(id,session_id,model_id,status,started_at,completed_at,input_tokens,output_tokens,provider_total_tokens)
+                 VALUES('u-old','s1','glm-4.7','completed',?1,?2,10,5,15)",
+                params![old_ts, old_ts + 1000],
+            ).unwrap();
+            input.execute(
+                "INSERT INTO model_usage(id,session_id,model_id,status,started_at,completed_at,input_tokens,output_tokens,provider_total_tokens)
+                 VALUES('u-long','s1','glm-4.7','running',?1,NULL,20,0,20)",
+                params![half_hour_ago],
+            ).unwrap();
+        }
+
+        let mut store = crate::db::open(Path::new(":memory:")).unwrap();
+        let source = Source {
+            id: "native:zcode:main".into(),
+            platform: "zcode".into(),
+            name: "ZCode".into(),
+            available: true,
+            capabilities: vec![],
+            reason: None,
+            path: db_path.clone(),
+        };
+        zcode(&mut store, &source).unwrap();
+        assert_eq!(backfill_zcode_cwd(&mut store, &root), 0, "zcode() 已同步写入 cwd");
+        assert_eq!(backfill_zcode_cwd(&mut store, &root), 0, "源库未变应直接命中戳记返回 0");
+
+        // 篡改 u-old 的 output_tokens 为 777：若后续增量扫描没有重扫全表，它应保持 777
+        store.execute("UPDATE requests SET output_tokens = 777 WHERE dedup_key = 'u-old'", []).unwrap();
+
+        // 睡眠 20ms 确保 mtime 变化；让 u-long 完成（30 分钟耗时 > 10 分钟），再新增 u-new
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        {
+            let input = Connection::open(&db_path).unwrap();
+            input.execute(
+                "UPDATE model_usage SET status = 'completed', completed_at = ?1, output_tokens = 99, provider_total_tokens = 119 WHERE id = 'u-long'",
+                params![now],
+            ).unwrap();
+            input.execute(
+                "INSERT INTO model_usage(id,session_id,model_id,status,started_at,completed_at,input_tokens,output_tokens,provider_total_tokens)
+                 VALUES('u-new','s1','glm-4.7','completed',?1,?2,30,12,42)",
+                params![now - 500, now],
+            ).unwrap();
+        }
+        zcode(&mut store, &source).unwrap();
+
+        let u_old_out: i64 = store.query_row("SELECT output_tokens FROM requests WHERE dedup_key='u-old'", [], |r| r.get(0)).unwrap();
+        assert_eq!(u_old_out, 777, "增量模式不应重扫 3 小时前的 u-old");
+        let (u_long_out, u_long_outcome): (i64, String) = store
+            .query_row("SELECT output_tokens, native_outcome FROM requests WHERE dedup_key='u-long'", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!((u_long_out, u_long_outcome.as_str()), (99, "success"), "跨 30 分钟长请求完成必须增量更新");
+        let u_new_out: i64 = store.query_row("SELECT output_tokens FROM requests WHERE dedup_key='u-new'", [], |r| r.get(0)).unwrap();
+        assert_eq!(u_new_out, 12);
+
+        // 模拟源库 30 天清理删除一条记录（COUNT(*) 变小）：自动回退全量读并恢复 u-old 的真实 output_tokens=5
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        {
+            let input = Connection::open(&db_path).unwrap();
+            input.execute("DELETE FROM model_usage WHERE id = 'u-new'", []).unwrap();
+        }
+        zcode(&mut store, &source).unwrap();
+        let u_old_restored: i64 = store.query_row("SELECT output_tokens FROM requests WHERE dedup_key='u-old'", [], |r| r.get(0)).unwrap();
+        assert_eq!(u_old_restored, 5, "源库行数减少时必须触发全量回退校对");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn zcode_variant_populates_effort_and_backfills_when_migration_pending() {
+        let root = fixture_dir("zcode-variant");
+        let folder = root.join(".zcode/cli/db");
+        std::fs::create_dir_all(&folder).unwrap();
+        let db_path = folder.join("db.sqlite");
+        let now = chrono::Utc::now().timestamp_millis();
+        {
+            let input = Connection::open(&db_path).unwrap();
+            input.execute_batch(
+                "CREATE TABLE session(id TEXT PRIMARY KEY, title TEXT, directory TEXT);
+                 CREATE TABLE model_usage(id TEXT PRIMARY KEY, session_id TEXT, model_id TEXT,
+                   status TEXT, started_at INTEGER, completed_at INTEGER, input_tokens INTEGER,
+                   output_tokens INTEGER, cache_read_input_tokens INTEGER, cache_creation_input_tokens INTEGER,
+                   provider_total_tokens INTEGER, computed_total_tokens INTEGER, reasoning_tokens INTEGER,
+                   raw_usage_json TEXT, variant TEXT);",
+            ).unwrap();
+            input.execute("INSERT INTO session VALUES('s1','ZCode 思考强度','/repo/z')", []).unwrap();
+            for (id, var, offset) in [
+                ("u-max", Some("MAX"), 4000i64),
+                ("u-dis", Some("disabled"), 3000),
+                ("u-empty", Some("  "), 2000),
+                ("u-null", None, 1000),
+            ] {
+                input.execute(
+                    "INSERT INTO model_usage(id,session_id,model_id,status,started_at,completed_at,input_tokens,output_tokens,provider_total_tokens,variant)
+                     VALUES(?1,'s1','deepseek-v4.1-flash','completed',?2,?3,100,20,120,?4)",
+                    params![id, now - offset, now - offset + 200, var],
+                ).unwrap();
+            }
+        }
+
+        let mut store = crate::db::open(Path::new(":memory:")).unwrap();
+        let source = Source {
+            id: "native:zcode:main".into(),
+            platform: "zcode".into(),
+            name: "ZCode".into(),
+            available: true,
+            capabilities: vec![],
+            reason: None,
+            path: db_path.clone(),
+        };
+        zcode(&mut store, &source).unwrap();
+
+        let effort_of = |s: &Connection, id: &str| -> Option<String> {
+            s.query_row("SELECT effort FROM requests WHERE dedup_key=?1", [id], |r| r.get(0)).unwrap()
+        };
+        assert_eq!(effort_of(&store, "u-max").as_deref(), Some("max"));
+        assert_eq!(effort_of(&store, "u-dis").as_deref(), Some("disabled"));
+        assert_eq!(effort_of(&store, "u-empty"), None);
+        assert_eq!(effort_of(&store, "u-null"), None);
+
+        // 模拟老版本升级（尚未写入 effort_migration 戳记，且增量 checkpoint 已存在）：下轮应全量重扫回填
+        store.execute("UPDATE requests SET effort = NULL WHERE dedup_key = 'u-max'", []).unwrap();
+        let mig_key = format!("{}#zcode-effort-v1", db_path.to_string_lossy());
+        store.execute("DELETE FROM scan_state WHERE path = ?1", [&mig_key]).unwrap();
+        zcode(&mut store, &source).unwrap();
+        assert_eq!(effort_of(&store, "u-max").as_deref(), Some("max"));
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }

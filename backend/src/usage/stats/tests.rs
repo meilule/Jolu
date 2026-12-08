@@ -647,3 +647,253 @@
         let page = calls(&conn, &StatsFilter { start: base, end: base + 86_400_000, ..Default::default() }, 1).unwrap();
         assert_eq!(page.rows[0].fresh_input, Some(200));
     }
+
+    fn assert_opt_f64_eq(a: Option<f64>, b: Option<f64>, ctx: &str) {
+        match (a, b) {
+            (None, None) => {}
+            (Some(x), Some(y)) => assert!((x - y).abs() < 1e-9, "{ctx}: {x} vs {y}"),
+            _ => panic!("{ctx}: {a:?} vs {b:?}"),
+        }
+    }
+
+    fn assert_cost_summary_eq(a: &CostSummary, b: &CostSummary, ctx: &str) {
+        assert!((a.amount - b.amount).abs() < 1e-9, "{ctx} amount: {} vs {}", a.amount, b.amount);
+        assert!((a.api_amount - b.api_amount).abs() < 1e-9, "{ctx} api_amount: {} vs {}", a.api_amount, b.api_amount);
+        assert!((a.subscription_amount - b.subscription_amount).abs() < 1e-9, "{ctx} sub_amount: {} vs {}", a.subscription_amount, b.subscription_amount);
+        assert_eq!(a.free_requests, b.free_requests, "{ctx} free_requests");
+        assert_eq!(a.priced_requests, b.priced_requests, "{ctx} priced_requests");
+        assert_eq!(a.requests, b.requests, "{ctx} requests");
+        assert!((a.credits - b.credits).abs() < 1e-9, "{ctx} credits: {} vs {}", a.credits, b.credits);
+        assert_eq!(a.credited_requests, b.credited_requests, "{ctx} credited_requests");
+        assert_opt_f64_eq(a.official_cost_usd, b.official_cost_usd, &format!("{ctx} official_cost"));
+        assert_eq!(a.official_synced_ms, b.official_synced_ms, "{ctx} official_synced_ms");
+        assert_opt_f64_eq(a.subscription_ref_amount, b.subscription_ref_amount, &format!("{ctx} sub_ref_amount"));
+        assert_opt_f64_eq(a.subscription_ref_credits, b.subscription_ref_credits, &format!("{ctx} sub_ref_credits"));
+        assert_eq!(a.unpriced_no_price, b.unpriced_no_price, "{ctx} unpriced_no_price");
+        assert_eq!(a.unpriced_no_usage, b.unpriced_no_usage, "{ctx} unpriced_no_usage");
+        assert_eq!(a.unpriced_partial, b.unpriced_partial, "{ctx} unpriced_partial");
+    }
+
+    fn assert_overview_eq(a: &Overview, b: &Overview, ctx: &str) {
+        assert_eq!(a.tokens, b.tokens, "{ctx} tokens");
+        assert_eq!(a.token_coverage.known_total, b.token_coverage.known_total, "{ctx} cov.known_total");
+        assert_eq!(a.token_coverage.known_requests, b.token_coverage.known_requests, "{ctx} cov.known_requests");
+        assert_opt_f64_eq(a.token_coverage.cache_hit_rate, b.token_coverage.cache_hit_rate, &format!("{ctx} cov.hit"));
+        assert_eq!(a.token_coverage.cache_requests, b.token_coverage.cache_requests, "{ctx} cov.cache_requests");
+        assert_eq!(a.provenance.origin, b.provenance.origin, "{ctx} prov.origin");
+        assert_eq!(a.provenance.data_at, b.provenance.data_at, "{ctx} prov.data_at");
+        assert_eq!(a.provenance.earliest_available, b.provenance.earliest_available, "{ctx} prov.earliest");
+        assert_eq!(a.provenance.window_start, b.provenance.window_start, "{ctx} prov.ws");
+        assert_eq!(a.provenance.window_end, b.provenance.window_end, "{ctx} prov.we");
+        assert_eq!(a.requests, b.requests, "{ctx} requests");
+        assert_eq!(a.failed, b.failed, "{ctx} failed");
+        assert_eq!(a.cancelled, b.cancelled, "{ctx} cancelled");
+        assert_eq!(a.unknown, b.unknown, "{ctx} unknown");
+        assert_opt_f64_eq(a.cache_hit_rate, b.cache_hit_rate, &format!("{ctx} cache_hit_rate"));
+        assert_cost_summary_eq(&a.cost, &b.cost, &format!("{ctx} cost"));
+        assert_eq!(a.previous_total, b.previous_total, "{ctx} previous_total");
+        assert_eq!(a.attributed, b.attributed, "{ctx} attributed");
+        assert_eq!(a.trend.bucket, b.trend.bucket, "{ctx} trend.bucket");
+        assert_eq!(a.trend.points.len(), b.trend.points.len(), "{ctx} trend.len");
+        for (i, (pa, pb)) in a.trend.points.iter().zip(&b.trend.points).enumerate() {
+            assert_eq!((pa.start, pa.end, &pa.label), (pb.start, pb.end, &pb.label), "{ctx} trend[{i}] bounds");
+            assert_eq!((pa.fresh_input, pa.output, pa.cache_read, pa.cache_write, pa.total),
+                       (pb.fresh_input, pb.output, pb.cache_read, pb.cache_write, pb.total), "{ctx} trend[{i}] split");
+            assert_eq!((pa.requests, pa.unknown_requests), (pb.requests, pb.unknown_requests), "{ctx} trend[{i}] reqs");
+            assert_opt_f64_eq(pa.cache_hit_rate, pb.cache_hit_rate, &format!("{ctx} trend[{i}] hit"));
+            assert!((pa.cost - pb.cost).abs() < 1e-9, "{ctx} trend[{i}] cost: {} vs {}", pa.cost, pb.cost);
+        }
+        assert_eq!(a.models.len(), b.models.len(), "{ctx} models.len");
+        for (i, (ma, mb)) in a.models.iter().zip(&b.models).enumerate() {
+            assert_eq!((&ma.platform, &ma.model, ma.requests, ma.tokens, ma.known_tokens, ma.known_requests, ma.priced_requests),
+                       (&mb.platform, &mb.model, mb.requests, mb.tokens, mb.known_tokens, mb.known_requests, mb.priced_requests),
+                       "{ctx} model[{i}]");
+            assert_opt_f64_eq(ma.cache_hit_rate, mb.cache_hit_rate, &format!("{ctx} model[{i}] hit"));
+            assert_opt_f64_eq(ma.avg_duration_ms, mb.avg_duration_ms, &format!("{ctx} model[{i}] dur"));
+            assert_opt_f64_eq(ma.cost, mb.cost, &format!("{ctx} model[{i}] cost"));
+            assert_eq!((&ma.price_source, &ma.price_checked), (&mb.price_source, &mb.price_checked), "{ctx} model[{i}] src");
+            assert_opt_f64_eq(ma.multiplier_hint, mb.multiplier_hint, &format!("{ctx} model[{i}] mult"));
+        }
+        assert_eq!(a.providers.len(), b.providers.len(), "{ctx} providers.len");
+        for (i, (pa, pb)) in a.providers.iter().zip(&b.providers).enumerate() {
+            assert_eq!((&pa.platform, pa.requests, pa.tokens, pa.known_tokens, pa.known_requests),
+                       (&pb.platform, pb.requests, pb.tokens, pb.known_tokens, pb.known_requests), "{ctx} provider[{i}]");
+            assert_cost_summary_eq(&pa.cost, &pb.cost, &format!("{ctx} provider[{i}] cost"));
+        }
+        assert_eq!(a.connections.len(), b.connections.len(), "{ctx} connections.len");
+        for (i, (ca, cb)) in a.connections.iter().zip(&b.connections).enumerate() {
+            assert_eq!((&ca.connection_id, &ca.name, &ca.platform, &ca.billing_mode, ca.requests, ca.priced_requests, ca.known_tokens),
+                       (&cb.connection_id, &cb.name, &cb.platform, &cb.billing_mode, cb.requests, cb.priced_requests, cb.known_tokens),
+                       "{ctx} conn[{i}]");
+            assert!((ca.price_multiplier - cb.price_multiplier).abs() < 1e-9);
+            assert!((ca.cost - cb.cost).abs() < 1e-9, "{ctx} conn[{i}] cost");
+            assert!((ca.credits - cb.credits).abs() < 1e-9, "{ctx} conn[{i}] credits");
+            assert_opt_f64_eq(ca.official_cost_usd, cb.official_cost_usd, &format!("{ctx} conn[{i}] official"));
+            assert_eq!((ca.official_synced_ms, ca.budget_daily_usd, ca.budget_monthly_usd),
+                       (cb.official_synced_ms, cb.budget_daily_usd, cb.budget_monthly_usd));
+        }
+        assert_eq!(a.sessions.len(), b.sessions.len(), "{ctx} sessions.len");
+        for (i, (sa, sb)) in a.sessions.iter().zip(&b.sessions).enumerate() {
+            assert_eq!((&sa.platform, &sa.session_id, &sa.title, sa.tokens, sa.unknown_requests, &sa.cwd),
+                       (&sb.platform, &sb.session_id, &sb.title, sb.tokens, sb.unknown_requests, &sb.cwd),
+                       "{ctx} session[{i}]");
+        }
+    }
+
+    fn assert_call_page_eq(a: &CallPage, b: &CallPage, ctx: &str) {
+        assert_eq!((a.total_count, a.unpriced_count, a.page, a.page_size, a.page_count, &a.models),
+                   (b.total_count, b.unpriced_count, b.page, b.page_size, b.page_count, &b.models), "{ctx} page meta");
+        assert_eq!(a.rows.len(), b.rows.len(), "{ctx} rows.len");
+        for (i, (ra, rb)) in a.rows.iter().zip(&b.rows).enumerate() {
+            assert_eq!(
+                (ra.id, &ra.call_id, &ra.source, ra.ts, &ra.platform, &ra.model, &ra.upstream_model, &ra.served_model, &ra.session_id),
+                (rb.id, &rb.call_id, &rb.source, rb.ts, &rb.platform, &rb.model, &rb.upstream_model, &rb.served_model, &rb.session_id),
+                "{ctx} row[{i}] id"
+            );
+            assert_eq!(
+                (ra.fresh_input, ra.cache_read, ra.cache_write, ra.cache_write_1h, ra.reasoning, ra.tool, ra.output, ra.total),
+                (rb.fresh_input, rb.cache_read, rb.cache_write, rb.cache_write_1h, rb.reasoning, rb.tool, rb.output, rb.total),
+                "{ctx} row[{i}] tokens"
+            );
+            assert_opt_f64_eq(ra.cost, rb.cost, &format!("{ctx} row[{i}] cost"));
+            assert_eq!(
+                (&ra.billing_mode, &ra.unpriced_reason, &ra.effort, ra.duration_ms, ra.first_token_ms, ra.status_code, ra.failed, ra.cancelled, ra.unknown, &ra.attribution),
+                (&rb.billing_mode, &rb.unpriced_reason, &rb.effort, rb.duration_ms, rb.first_token_ms, rb.status_code, rb.failed, rb.cancelled, rb.unknown, &rb.attribution),
+                "{ctx} row[{i}] meta"
+            );
+        }
+    }
+
+    fn assert_activity_eq(a: &Activity, b: &Activity, ctx: &str) {
+        assert_eq!((&a.first_date, &a.last_date, a.today_active_minutes, a.week_active_days, a.month_active_days),
+                   (&b.first_date, &b.last_date, b.today_active_minutes, b.week_active_days, b.month_active_days),
+                   "{ctx} activity meta");
+        assert_eq!(a.days.len(), b.days.len(), "{ctx} activity days.len");
+        for (i, (da, db)) in a.days.iter().zip(&b.days).enumerate() {
+            assert_eq!((&da.date, da.tokens, da.requests, da.unpriced_requests),
+                       (&db.date, db.tokens, db.requests, db.unpriced_requests), "{ctx} day[{i}]");
+            assert!((da.cost - db.cost).abs() < 1e-9, "{ctx} day[{i}] cost: {} vs {}", da.cost, db.cost);
+        }
+    }
+
+    #[test]
+    fn golden_equivalence_between_hybrid_rollup_and_legacy_queries() {
+        let day0 = local_ms(NaiveDate::from_ymd_opt(2026, 11, 7).unwrap()); // 周六（谷时）
+        let day2 = local_ms(NaiveDate::from_ymd_opt(2026, 11, 9).unwrap()); // 周一（峰时）
+        let hour = 3_600_000;
+        let conn_path = std::env::temp_dir().join(format!("jolu-golden-stats-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&conn_path);
+        let mut conn = crate::db::open(&conn_path).unwrap();
+
+        conn.execute(
+            "INSERT INTO connections(id,platform,kind,name,status,created_ms,billing_mode,price_multiplier,budget_daily_usd)
+             VALUES('c-api','claude','api','半价API','connected',1,'api',0.5,10.0),
+                   ('c-sub','claude','auth','订阅号','connected',1,'auto',1.0,NULL),
+                   ('c-free','codex','api','免费通道','connected',1,'free',1.0,NULL)",
+            [],
+        ).unwrap();
+        // 自定义长上下文阈值：同一小时内 40_000 与 60_000 跨越自定义阈值 50_000，测试 straddle 回退
+        crate::pricing::store::upsert_override(
+            &conn,
+            crate::pricing::store::PricingOverride {
+                scope: "*".into(),
+                model_id: "claude-sonnet-4-5".into(),
+                display_name: "Sonnet 4.5".into(),
+                input: 3.0,
+                output: 15.0,
+                cache_read: 0.3,
+                cache_write: Some(3.75),
+                cache_write_1h: Some(6.0),
+                long_ctx_threshold: Some(50_000),
+                long_ctx_input: Some(6.0),
+                long_ctx_output: Some(22.5),
+                long_ctx_cache_read: Some(0.6),
+                long_ctx_cache_write: Some(7.5),
+                disabled: false,
+                updated_ms: 0,
+            },
+        ).unwrap();
+
+        // 上期数据（非整小时偏移）与跨天/半小时边界样本
+        insert_records(&mut conn, &[
+            // 上一周期：精确落在 [day0 + 1800_000, day2 + 900_000) 的平移窗内
+            rec("claude", "prev-1", day0 - 86_400_000 + 2_000_000, "claude-sonnet-4-5", [Some(100), Some(20), Some(10), Some(0), Some(130)], Some("s-prev")),
+            // 非整点首尾小时 + 中间整小时
+            rec("claude", "edge-l", day0 + 1_900_000, "claude-sonnet-4-5", [Some(40_000), Some(100), Some(0), Some(0), Some(40_100)], Some("s-main")),
+            rec("claude", "mid-short", day0 + 3 * hour + 100, "claude-sonnet-4-5", [Some(40_000), Some(100), Some(10_000), Some(1_000), Some(51_100)], Some("s-main")),
+            rec("claude", "mid-long", day0 + 3 * hour + 200, "claude-sonnet-4-5", [Some(60_000), Some(100), Some(10_000), Some(1_000), Some(71_100)], Some("s-main")),
+            rec("claude", "mid-free", day0 + 4 * hour + 10, "claude-sonnet-4-5", [Some(500), Some(50), Some(0), Some(0), Some(550)], Some("s-free")),
+            rec("claude", "mid-sub", day0 + 5 * hour + 10, "claude-sonnet-4-5", [Some(1_000), Some(100), Some(0), Some(0), Some(1_100)], Some("s-sub")),
+            rec("codex", "mid-codex", day0 + 6 * hour + 10, "gpt-5", [Some(1_000), Some(50), Some(800), Some(0), Some(1_050)], Some("s-codex")),
+            rec("zcode", "mid-ds-off", day0 + 7 * hour + 10, "deepseek-v4-flash", [Some(10_000), Some(1_000), Some(0), Some(0), Some(11_000)], Some("s-z")),
+            rec("zcode", "edge-r-on", day2 + 7 * hour + 100_000, "deepseek-v4-flash", [Some(10_000), Some(1_000), Some(0), Some(0), Some(11_000)], Some("s-z")),
+            // 未知与退化行与未收录模型
+            rec("claude", "unk-partial", day0 + 8 * hour, "claude-sonnet-4-5", [Some(100), None, None, None, None], Some("s-unk")),
+            rec("claude", "unk-none", day0 + 9 * hour, "claude-sonnet-4-5", [None; 5], Some("s-unk")),
+            rec("claude", "no-price", day0 + 10 * hour, "unlisted-model-x", [Some(10), Some(5), Some(0), Some(0), Some(15)], Some("s-unk")),
+            rec("claude", "syn-degen", day0 + 11 * hour, "<synthetic>", [Some(0), Some(0), Some(0), Some(0), Some(0)], None),
+        ]).unwrap();
+        // 原生记录：Gemini reasoning/tool + >200k 长上下文、ZCode 积分与 cancelled/unknown
+        crate::source_store::write(&conn, &[
+            crate::source_store::Record {
+                request: rec("gemini", "gem-long", day0 + 12 * hour, "gemini-2.5-pro", [Some(210_000), Some(500), Some(10_000), None, Some(220_500)], Some("s-gem")),
+                input_semantics: "excludes_cache",
+                credits: None, original_credits: None, billable: None, context_ratio: None,
+                reasoning: Some(200), tool: Some(300), duration_ms: Some(1200), first_token_ms: Some(400),
+            },
+            crate::source_store::Record {
+                request: rec("workbuddy", "wb-sub-cr", day0 + 13 * hour, "glm-5.3", [None; 5], Some("s-wb")),
+                input_semantics: "unknown",
+                credits: Some(1.75), original_credits: Some(2.0), billable: Some(true), context_ratio: None,
+                reasoning: None, tool: None, duration_ms: None, first_token_ms: None,
+            },
+        ]).unwrap();
+
+        conn.execute("UPDATE requests SET connection_id='c-api', duration_ms=500, status_code=200, cache_write_1h_tokens=400 WHERE dedup_key IN ('mid-short','mid-long')", []).unwrap();
+        conn.execute("UPDATE requests SET connection_id='c-sub' WHERE dedup_key IN ('mid-sub','wb-sub-cr')", []).unwrap();
+        conn.execute("UPDATE requests SET connection_id='c-free' WHERE dedup_key = 'mid-free'", []).unwrap();
+        conn.execute("UPDATE requests SET connection_id='c-deleted' WHERE dedup_key = 'mid-codex'", []).unwrap();
+        conn.execute("UPDATE requests SET native_outcome='cancelled', status_code=500 WHERE dedup_key = 'unk-none'", []).unwrap();
+        crate::pricing::budget::record_official_cost(&conn, "c-api", 12.34, "test", day0 + 3 * hour).unwrap();
+
+        let non_aligned = filter(day0 + 1_800_000, day2 + 7 * hour + 900_000);
+        let cases = vec![
+            ("all", non_aligned.clone()),
+            ("api_scope", StatsFilter { billing_scope: Some("api".into()), ..non_aligned.clone() }),
+            ("sub_scope", StatsFilter { billing_scope: Some("subscription".into()), ..non_aligned.clone() }),
+            ("unattributed", StatsFilter { connections: vec![UNATTRIBUTED.into()], ..non_aligned.clone() }),
+            ("multi_conn_platform", StatsFilter { platform: Some("claude".into()), connections: vec!["c-api".into(), UNATTRIBUTED.into()], ..non_aligned.clone() }),
+            ("short_sub_hour", filter(day0 + 3 * hour + 50, day0 + 3 * hour + 250)),
+        ];
+        for (name, flt) in &cases {
+            let new_ov = overview(&conn, flt).unwrap();
+            let old_ov = overview_legacy(&conn, flt).unwrap();
+            assert_overview_eq(&new_ov, &old_ov, name);
+
+            for page_no in [1u32, 2u32] {
+                let new_pg = calls(&conn, flt, page_no).unwrap();
+                let old_pg = calls_legacy(&conn, flt, page_no).unwrap();
+                assert_call_page_eq(&new_pg, &old_pg, &format!("{name}-p{page_no}"));
+            }
+        }
+        let mut status_flt = non_aligned.clone();
+        for st in ["success", "error", "cancelled", "unknown"] {
+            status_flt.status = Some(st.into());
+            assert_call_page_eq(&calls(&conn, &status_flt, 1).unwrap(), &calls_legacy(&conn, &status_flt, 1).unwrap(), st);
+        }
+        status_flt.status = None;
+        status_flt.search = Some("mid-".into());
+        assert_call_page_eq(&calls(&conn, &status_flt, 1).unwrap(), &calls_legacy(&conn, &status_flt, 1).unwrap(), "search");
+
+        let act_now = day2 + 8 * hour;
+        assert_activity_eq(&activity(&conn, None, vec![], act_now).unwrap(), &activity_legacy(&conn, None, vec![], act_now).unwrap(), "activity-all");
+        assert_activity_eq(&activity(&conn, Some("claude".into()), vec!["c-api".into()], act_now).unwrap(), &activity_legacy(&conn, Some("claude".into()), vec!["c-api".into()], act_now).unwrap(), "activity-filtered");
+
+        // 清理后再验证与 legacy 一致
+        crate::db::cleanup_history(&mut conn, day0 + 5 * hour).unwrap();
+        assert_overview_eq(&overview(&conn, &non_aligned).unwrap(), &overview_legacy(&conn, &non_aligned).unwrap(), "after-cleanup");
+        assert_call_page_eq(&calls(&conn, &non_aligned, 1).unwrap(), &calls_legacy(&conn, &non_aligned, 1).unwrap(), "calls-after-cleanup");
+
+        drop(conn);
+        let _ = std::fs::remove_file(conn_path);
+    }

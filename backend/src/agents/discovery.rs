@@ -589,6 +589,7 @@ impl LookCache {
 }
 
 static LOOKS: std::sync::LazyLock<std::sync::Mutex<LookCache>> = std::sync::LazyLock::new(Default::default);
+static LOOK_REFRESH: std::sync::LazyLock<std::sync::Mutex<()>> = std::sync::LazyLock::new(Default::default);
 
 fn lock_looks(cache: &std::sync::Mutex<LookCache>) -> std::sync::MutexGuard<'_, LookCache> {
     cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -596,6 +597,7 @@ fn lock_looks(cache: &std::sync::Mutex<LookCache>) -> std::sync::MutexGuard<'_, 
 
 /// 缓存核心（纯逻辑，时间、取戳、查找都由调用方给，测试直接覆盖）。
 /// 照 magpie `looked`：取戳和查找都不在锁里做；跨过 forget、戳变了或戳不稳时问到的答案不留。
+#[cfg(test)]
 fn looked(
     cache: &std::sync::Mutex<LookCache>,
     key: &str,
@@ -604,21 +606,41 @@ fn looked(
     take_stamp: impl FnOnce() -> Stamp,
     ask: impl FnOnce(&[PathBuf]) -> Option<PathBuf>,
 ) -> Option<PathBuf> {
+    looked_sync(cache, None, key, env, now, take_stamp, ask)
+}
+
+fn looked_sync(
+    cache: &std::sync::Mutex<LookCache>,
+    refresh_lock: Option<&std::sync::Mutex<()>>,
+    key: &str,
+    env: &str,
+    now: std::time::Instant,
+    take_stamp: impl FnOnce() -> Stamp,
+    ask: impl FnOnce(&[PathBuf]) -> Option<PathBuf>,
+) -> Option<PathBuf> {
     let mut state = lock_looks(cache);
-    let stale = state.env != env || state.checked.is_none_or(|checked| now.saturating_duration_since(checked) >= LOOK_FRESH);
-    if stale {
+    let is_stale = |s: &LookCache| {
+        s.env != env || s.checked.is_none_or(|checked| now.saturating_duration_since(checked) >= LOOK_FRESH)
+    };
+    if is_stale(&state) {
         drop(state);
-        let stamp = take_stamp();
+        // 单飞取戳：并发探测启动时只由首个线程执行注册表 + 目录 stat，避免惊群重复扫 PATH
+        let _refresh_guard = refresh_lock.map(|m| m.lock().unwrap_or_else(|p| p.into_inner()));
         state = lock_looks(cache);
-        let text = if stamp.settled { stamp.text } else { String::new() };
-        // 环境变了（PATHEXT 不在戳文本里）、戳变了、戳不稳：之前的答案都不算数
-        if text != state.stamp || text.is_empty() || state.env != env {
-            state.answers.clear();
-            state.stamp = text;
+        if is_stale(&state) {
+            drop(state);
+            let stamp = take_stamp();
+            state = lock_looks(cache);
+            let text = if stamp.settled { stamp.text } else { String::new() };
+            // 环境变了（PATHEXT 不在戳文本里）、戳变了、戳不稳：之前的答案都不算数
+            if text != state.stamp || text.is_empty() || state.env != env {
+                state.answers.clear();
+                state.stamp = text;
+            }
+            state.fallback = stamp.fallback;
+            state.env = env.to_string();
+            state.checked = stamp.settled.then_some(now);
         }
-        state.fallback = stamp.fallback;
-        state.env = env.to_string();
-        state.checked = stamp.settled.then_some(now);
     }
     if let Some(answer) = state.answers.get(key) {
         return answer.clone();
@@ -667,13 +689,27 @@ fn local_app_data() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
 }
 
-/// 真机取戳：进程 PATH、通用兜底、注册表 PATH（只读这一次）、各家固定落点及桌面版哈希目录的根
+/// 真机取戳：进程 PATH、通用兜底、注册表 PATH（只读这一次）、各家固定落点及桌面版哈希目录的根。
+/// 返回去重后的现有兜底目录，跳过不存在目录以减少后续缺失命令查找的系统调用。
 fn take_stamp(home: &Path) -> Stamp {
-    let mut fallback = user_bin_dirs(home);
+    let mut raw_fallback = user_bin_dirs(home);
     #[cfg(windows)]
-    fallback.extend(registry_path_dirs());
+    raw_fallback.extend(registry_path_dirs());
+
+    let mut fallback = Vec::new();
+    let mut seen_fallback = std::collections::HashSet::new();
+    for dir in raw_fallback {
+        if seen_fallback.insert(dir.clone()) && dir.is_dir() {
+            fallback.push(dir);
+        }
+    }
+
     let mut dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|path| std::env::split_paths(&path).collect()).unwrap_or_default();
-    dirs.extend(fallback.iter().cloned());
+    for dir in user_bin_dirs(home) {
+        dirs.push(dir);
+    }
+    #[cfg(windows)]
+    dirs.extend(registry_path_dirs());
     let local = local_app_data();
     for spec in &SPECS {
         dirs.extend(vendor_bin_dirs(spec.bin, home, local.as_deref()));
@@ -682,7 +718,14 @@ fn take_stamp(home: &Path) -> Stamp {
         // 桌面版升级会在这里新建哈希子目录，根目录的修改时间跟着变
         dirs.push(local.join("OpenAI").join("Codex").join("bin"));
     }
-    let (text, settled) = stamp_of(&dirs, std::time::SystemTime::now());
+    let mut unique_dirs = Vec::with_capacity(dirs.len());
+    let mut seen_dirs = std::collections::HashSet::with_capacity(dirs.len());
+    for dir in dirs {
+        if seen_dirs.insert(dir.clone()) {
+            unique_dirs.push(dir);
+        }
+    }
+    let (text, settled) = stamp_of(&unique_dirs, std::time::SystemTime::now());
     Stamp { text, fallback, settled }
 }
 
@@ -691,13 +734,39 @@ pub(crate) fn forget_bin_lookups() {
     lock_looks(&LOOKS).forget();
 }
 
+/// 预先刷新一次目录戳缓存（供并发探测入口在起任务前单飞预热）。
+pub(crate) fn warm_bin_lookups(home: &Path) {
+    let env = look_env(home);
+    let now = std::time::Instant::now();
+    let _ = looked_sync(
+        &LOOKS,
+        Some(&LOOK_REFRESH),
+        "",
+        &env,
+        now,
+        || take_stamp(home),
+        |_| None,
+    );
+}
+
 /// 命令查找：进程 PATH 失败后，依次在 Windows 兜底目录、注册表 PATH、各家固定落点里找
 /// `name.exe` / `name.cmd` / `name.bat`。固定落点放最后：它是兜底，PATH 上有的优先。
 /// 结果按目录戳缓存（见上方 T5 说明）；「找不到」同样缓存。
 /// 非 Windows：进程 PATH 之后是 `user_bin_dirs` 的用户目录与 Homebrew 目录（同 magpie binAt 补 Homebrew）。
 pub(crate) fn find_bin(name: &str, home: &Path) -> Option<PathBuf> {
+    if name.is_empty() {
+        return None;
+    }
     let key = format!("{name}\0{}", home.to_string_lossy());
-    looked(&LOOKS, &key, &look_env(home), std::time::Instant::now(), || take_stamp(home), |fallback| find_bin_fresh(name, home, fallback))
+    looked_sync(
+        &LOOKS,
+        Some(&LOOK_REFRESH),
+        &key,
+        &look_env(home),
+        std::time::Instant::now(),
+        || take_stamp(home),
+        |fallback| find_bin_fresh(name, home, fallback),
+    )
 }
 
 /// 不经缓存的一次查找；`fallback` 是取戳时算好的通用兜底 + 注册表 PATH。

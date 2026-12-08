@@ -360,7 +360,7 @@ pub fn enter(app: &tauri::AppHandle, x: f64, y: f64) {
                 let _ = app.emit(crate::events::TRAY_SUMMARY_OPEN, ());
                 return;
             }
-            match WebviewWindowBuilder::new(&app, LABEL, WebviewUrl::App("index.html?window=tray-summary".into()))
+            match WebviewWindowBuilder::new(&app, LABEL, WebviewUrl::App("tray-summary.html".into()))
                 .title("Jolu Summary").inner_size(254.0, 150.0)
                 .decorations(false).transparent(true).shadow(false).resizable(false)
                 .skip_taskbar(true).always_on_top(true).visible(false).focused(false).focusable(false)

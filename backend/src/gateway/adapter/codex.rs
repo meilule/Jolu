@@ -924,6 +924,7 @@ mod tests {
                 let cooldowns = deps.cooldowns.as_ref().unwrap().lock().unwrap();
                 assert!(cooldowns.remaining_ms(&entry.cred_key(), now) > 0, "429 后必须按账号进入冷却");
             } else {
+                crate::gateway::route_log::flush();
                 let status: String = deps.db.lock().unwrap()
                     .query_row("SELECT status FROM connections WHERE id='c-codex'", [], |r| r.get(0)).unwrap();
                 assert_eq!(status, "invalid", "401 要标记 invalid");

@@ -1,13 +1,14 @@
 //! 额度、余额与 API 用量查询。
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tauri::{Emitter, Manager, State};
 
 use crate::app::state::{
     api_usage_cache_outcome, balance_cache_outcome, cached_native_quota, cached_query,
-    quota_cache_outcome, refresh_mode, with_database, Cfg, Db, QueryCache, Refresh,
-    API_USAGE_CACHE, BALANCE_CACHE, QUOTA_CACHE,
+    quota_cache_outcome, refresh_mode, with_database, with_reader, Cfg, Db, DbRead, QueryCache,
+    Refresh, API_USAGE_CACHE, BALANCE_CACHE, QUOTA_CACHE,
 };
 use crate::{
     coding_plan, connections, creds, db, grok_quota, native_sources, notify, platforms,
@@ -239,6 +240,108 @@ async fn browser_auth_quota(
     finish_quota_query(app, pool, id, expected, state).await
 }
 
+#[allow(clippy::too_many_arguments)]
+async fn native_or_local_quota(
+    app: tauri::AppHandle,
+    pool: Arc<Mutex<rusqlite::Connection>>,
+    id: String,
+    c: connections::Creds,
+    expected: connections::Creds,
+    route: quota_registry::QuotaRoute,
+    force: Refresh,
+    local_login_force: Refresh,
+) -> Result<quota::QuotaState, String> {
+    use quota_registry::QuotaRoute;
+    if validation::isolated() {
+        return Ok(quota::QuotaState::Unauthorized { reason: "隔离验收不读取原工具的真实登录".into() });
+    }
+    if matches!(route, QuotaRoute::NativeSource | QuotaRoute::QoderSource) {
+        let cache_id = id.clone();
+        let source_id = native_sources::monitor_id(&id).unwrap_or_default().to_string();
+        let platform = c.platform.clone();
+        let fetched = Arc::new(AtomicBool::new(false));
+        let fetched_flag = fetched.clone();
+        let state = tauri::async_runtime::spawn_blocking(move || {
+            // CLI 的登录由原工具管理，无法可靠取得身份摘要时不复用跨请求结果。
+            if platform == "qoder" {
+                if source_id == "native:qoder:cn" {
+                    return cached_native_quota(&QUOTA_CACHE, cache_id, force,
+                        || qoder_desktop::source_identity(&source_id),
+                        || {
+                            fetched_flag.store(true, Ordering::Release);
+                            qoder_quota::source_quota(&source_id)
+                        });
+                }
+                return cached_query(
+                    &QUOTA_CACHE,
+                    cache_id,
+                    local_login_force,
+                    quota_cache_outcome,
+                    || {
+                        fetched_flag.store(true, Ordering::Release);
+                        qoder_quota::source_quota(&source_id)
+                    },
+                );
+            }
+            cached_native_quota(&QUOTA_CACHE, cache_id, force,
+                || match platform.as_str() {
+                    "trae" => trae_quota::source_identity(&source_id),
+                    "workbuddy" => workbuddy_quota::source_identity(&source_id),
+                    _ => zcode_quota::account_identity(),
+                },
+                || {
+                    fetched_flag.store(true, Ordering::Release);
+                    match platform.as_str() {
+                        "trae" => trae_quota::source_quota(&source_id),
+                        "workbuddy" => workbuddy_quota::source_quota(&source_id),
+                        _ => zcode_quota::local_zcode_account_quota(),
+                    }
+                })
+        }).await.map_err(|e| e.to_string())?;
+        return finish_quota_query_with(app, pool, id, expected, state, fetched.load(Ordering::Acquire)).await;
+    }
+    // ZCode 本机登录（`monitor:native:zcode:main` 等普通连接）：与 `local_zcode_quota`
+    // 命令、上面 `monitor:native:zcode:account` 分支同一套缓存与退避，见
+    // `cached_zcode_connection_quota`；`force` 原样透传，保持 `Refresh` 的语义
+    // （Force 重查、MaxAge 按周期复用、限流退避对所有刷新都生效）。
+    if route == QuotaRoute::ZcodeLocal {
+        let fetched = Arc::new(AtomicBool::new(false));
+        let fetched_flag = fetched.clone();
+        let state = tauri::async_runtime::spawn_blocking(move || {
+            cached_zcode_connection_quota(
+                &QUOTA_CACHE,
+                force,
+                zcode_quota::account_identity,
+                || {
+                    fetched_flag.store(true, Ordering::Release);
+                    zcode_quota::local_zcode_quota()
+                },
+            )
+        }).await.map_err(|e| e.to_string())?;
+        return finish_quota_query_with(app, pool, id, expected, state, fetched.load(Ordering::Acquire)).await;
+    }
+    // 本机登录的订阅账号：短窗口（≤60s）复用查询结果，避免打开首页或切换 Tab 时反复冷启动原工具 CLI；用户点击强制刷新时立即穿透。
+    if let Some(local) = quota_registry::local_login(&c.platform).filter(|_| route == QuotaRoute::LocalLogin) {
+        let cache_id = format!("local-login:{}:{id}", c.platform);
+        let fetched = Arc::new(AtomicBool::new(false));
+        let fetched_flag = fetched.clone();
+        let state = tauri::async_runtime::spawn_blocking(move || {
+            cached_query(
+                &QUOTA_CACHE,
+                cache_id,
+                local_login_force,
+                quota_cache_outcome,
+                || {
+                    fetched_flag.store(true, Ordering::Release);
+                    local()
+                },
+            )
+        }).await.map_err(|e| e.to_string())?;
+        return finish_quota_query_with(app, pool, id, expected, state, fetched.load(Ordering::Acquire)).await;
+    }
+    Ok(quota::QuotaState::Unsupported {reason:platforms::limitation(&c.platform)})
+}
+
 /// 查某个连接的额度。
 ///
 /// 路由规则：填了 `base_url` 时先按域名识别编程套餐供应商（智谱/Kimi/MiniMax/
@@ -247,12 +350,19 @@ async fn browser_auth_quota(
 /// 连接返回「不支持」而非「凭证失效」——后者会让用户白跑一趟重新授权。
 #[tauri::command]
 pub(crate) async fn connection_quota(app: tauri::AppHandle, db: State<'_, Db>, id: String, force: bool, max_age_ms: Option<u64>) -> Result<quota::QuotaState, String> {
+    let local_login_force = refresh_mode(force, Some(max_age_ms.unwrap_or(60_000).min(60_000)));
     let force = refresh_mode(force, max_age_ms);
     let pool = db.0.clone();
     let lookup_id = id.clone();
-    let Some(c) = with_database(pool.clone(), move |conn| {
-        connections::query_creds(conn, &lookup_id)
-    }).await? else {
+    let Some(c) = (if let Some(reader) = app.try_state::<DbRead>() {
+        with_reader(reader.0.clone(), move |conn| {
+            connections::query_creds(conn, &lookup_id)
+        }).await?
+    } else {
+        with_database(pool.clone(), move |conn| {
+            connections::query_creds(conn, &lookup_id)
+        }).await?
+    }) else {
         return Ok(quota::QuotaState::Failed { reason: "连接不存在".into() });
     };
     let expected = c.clone();
@@ -264,59 +374,7 @@ pub(crate) async fn connection_quota(app: tauri::AppHandle, db: State<'_, Db>, i
     let route = quota_registry::route(&c.platform, &c.kind, &id, has_base_url);
     use quota_registry::QuotaRoute;
     if matches!(route, QuotaRoute::NativeSource | QuotaRoute::QoderSource | QuotaRoute::ZcodeLocal | QuotaRoute::LocalLogin | QuotaRoute::NativeUnsupported) {
-        if validation::isolated() {
-            return Ok(quota::QuotaState::Unauthorized { reason: "隔离验收不读取原工具的真实登录".into() });
-        }
-        if matches!(route, QuotaRoute::NativeSource | QuotaRoute::QoderSource) {
-            let cache_id = id.clone();
-            let source_id = native_sources::monitor_id(&id).unwrap_or_default().to_string();
-            let platform = c.platform.clone();
-            let state = tauri::async_runtime::spawn_blocking(move || {
-                // CLI 的登录由原工具管理，无法可靠取得身份摘要时不复用跨请求结果。
-                if platform == "qoder" {
-                    if source_id == "native:qoder:cn" {
-                        return cached_native_quota(&QUOTA_CACHE,cache_id,force,
-                            || qoder_desktop::source_identity(&source_id),
-                            || qoder_quota::source_quota(&source_id));
-                    }
-                    return qoder_quota::source_quota(&source_id);
-                }
-                cached_native_quota(&QUOTA_CACHE, cache_id, force,
-                    || match platform.as_str() {
-                        "trae" => trae_quota::source_identity(&source_id),
-                        "workbuddy" => workbuddy_quota::source_identity(&source_id),
-                        _ => zcode_quota::account_identity(),
-                    },
-                    || match platform.as_str() {
-                        "trae" => trae_quota::source_quota(&source_id),
-                        "workbuddy" => workbuddy_quota::source_quota(&source_id),
-                        _ => zcode_quota::local_zcode_account_quota(),
-                    })
-            }).await.map_err(|e| e.to_string())?;
-            return finish_quota_query(app, pool, id, expected, state).await;
-        }
-        // ZCode 本机登录（`monitor:native:zcode:main` 等普通连接）：与 `local_zcode_quota`
-        // 命令、上面 `monitor:native:zcode:account` 分支同一套缓存与退避，见
-        // `cached_zcode_connection_quota`；`force` 原样透传，保持 `Refresh` 的语义
-        // （Force 重查、MaxAge 按周期复用、限流退避对所有刷新都生效）。
-        if route == QuotaRoute::ZcodeLocal {
-            let state = tauri::async_runtime::spawn_blocking(move || {
-                cached_zcode_connection_quota(
-                    &QUOTA_CACHE,
-                    force,
-                    zcode_quota::account_identity,
-                    zcode_quota::local_zcode_quota,
-                )
-            }).await.map_err(|e| e.to_string())?;
-            return finish_quota_query(app, pool, id, expected, state).await;
-        }
-        // 本机登录的订阅账号：直接读原工具的登录状态查询（各模块只读、不写回凭证）
-        if let Some(local) = quota_registry::local_login(&c.platform).filter(|_| route == QuotaRoute::LocalLogin) {
-            // 这些来源没有保存到连接表的凭据快照，不能仅凭固定连接id缓存另一个本机登录。
-            let state = tauri::async_runtime::spawn_blocking(local).await.map_err(|e|e.to_string())?;
-            return finish_quota_query(app, pool, id, expected, state).await;
-        }
-        return Ok(quota::QuotaState::Unsupported {reason:platforms::limitation(&c.platform)});
+        return native_or_local_quota(app, pool, id, c, expected, route, force, local_login_force).await;
     }
     let Some(secret) = c.secret.filter(|s| !s.trim().is_empty()) else {
         return Ok(quota::QuotaState::Unauthorized {
@@ -333,12 +391,16 @@ pub(crate) async fn connection_quota(app: tauri::AppHandle, db: State<'_, Db>, i
     let conn_id_for_extras = id.clone();
     let pool_for_rotate = pool.clone();
     let quota_extras_raw = c.quota_extras.clone();
+    let fetched = Arc::new(AtomicBool::new(false));
+    let fetched_flag = fetched.clone();
     let state = tauri::async_runtime::spawn_blocking(move || cached_query(
         &QUOTA_CACHE,
         cache_id,
         force,
         quota_cache_outcome,
-        || match route {
+        || {
+            fetched_flag.store(true, Ordering::Release);
+            match route {
             QuotaRoute::ApiBaseUrl => {
                 let base = c.base_url.as_deref().unwrap_or_default();
                 if c.platform == "ollama" {
@@ -379,10 +441,11 @@ pub(crate) async fn connection_quota(app: tauri::AppHandle, db: State<'_, Db>, i
             _ => quota::QuotaState::Unsupported {
                 reason: format!("{} 暂未接入官方额度查询", c.platform),
             },
+        }
         },
     )).await.map_err(|e| e.to_string())?;
 
-    finish_quota_query(app, pool, id, expected, state).await
+    finish_quota_query_with(app, pool, id, expected, state, fetched.load(Ordering::Acquire)).await
 }
 
 /// 没有官方额度时（不支持 / 查询失败），用网关转发时读到的限流头观测兜底（4.3）。
@@ -407,14 +470,23 @@ pub(crate) async fn finish_quota_query(
     app: tauri::AppHandle, pool: Arc<Mutex<rusqlite::Connection>>, id: String,
     expected: connections::Creds, state: quota::QuotaState,
 ) -> Result<quota::QuotaState, String> {
+    finish_quota_query_with(app, pool, id, expected, state, true).await
+}
+
+async fn finish_quota_query_with(
+    app: tauri::AppHandle, pool: Arc<Mutex<rusqlite::Connection>>, id: String,
+    expected: connections::Creds, state: quota::QuotaState, persist_result: bool,
+) -> Result<quota::QuotaState, String> {
     let state = with_observation(&id, state);
-    let update_id = id.clone();
-    let lookup = pool.clone();
-    let success = matches!(state, quota::QuotaState::Ok { .. });
-    let unauthorized = matches!(state, quota::QuotaState::Unauthorized { .. });
-    let outcome = (success || unauthorized).then_some(success);
-    let changed = with_database(pool, move |conn| connections::record_query_result(conn, &update_id, &expected, outcome)).await?;
-    if changed { let _ = app.emit(crate::events::CONNECTIONS_CHANGED, ()); }
+    if persist_result {
+        let update_id = id.clone();
+        let expected_for_write = expected.clone();
+        let success = matches!(state, quota::QuotaState::Ok { .. });
+        let unauthorized = matches!(state, quota::QuotaState::Unauthorized { .. });
+        let outcome = (success || unauthorized).then_some(success);
+        let changed = with_database(pool, move |conn| connections::record_query_result(conn, &update_id, &expected_for_write, outcome)).await?;
+        if changed { let _ = app.emit(crate::events::CONNECTIONS_CHANGED, ()); }
+    }
     // 额度快照（路由分组 smart / pace / cap hold 的数据源）：按查询结果处置。
     //
     // 以前只在「能解析出重置时间」时写，于是两个坑：
@@ -453,12 +525,7 @@ pub(crate) async fn finish_quota_query(
         update_tray_icon(&app);
     }
     // 额度主动提醒（P2-2）：将尽 / 登录失效 / 连续失败；暂停查询的账号不会走到这里
-    let named = lookup.lock().ok().and_then(|conn| {
-        conn.query_row("SELECT name, platform FROM connections WHERE id = ?1", [&id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).ok()
-    });
-    if let Some((name, platform)) = named {
-        notify::check_quota(&app, &id, &name, &platform, &state);
-    }
+    notify::check_quota(&app, &id, &expected.name, &expected.platform, &state);
     Ok(state)
 }
 

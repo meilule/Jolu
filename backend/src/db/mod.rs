@@ -4,6 +4,7 @@ pub mod backup;
 pub mod conn;
 pub mod metrics;
 pub mod requests;
+pub mod rollup;
 pub mod schema;
 pub mod sessions;
 

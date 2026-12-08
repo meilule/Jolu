@@ -14,7 +14,7 @@ pub const CALL_TIMEOUT: Duration = Duration::from_secs(50);
 pub const IDLE_TTL: Duration = Duration::from_secs(600);
 
 struct ManagedStdio {
-    client: tokio::sync::Mutex<StdioClient>,
+    client: StdioClient,
     config_hash: String,
     last_used: Mutex<Instant>,
 }
@@ -53,6 +53,7 @@ pub struct RuntimeStats {
 
 pub struct McpRuntime {
     procs: tokio::sync::Mutex<HashMap<String, Arc<ManagedStdio>>>,
+    start_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     stats: Mutex<HashMap<String, RuntimeStats>>,
     reaper_started: std::sync::atomic::AtomicBool,
     idle_ttl: Duration,
@@ -68,6 +69,7 @@ impl McpRuntime {
     pub fn new(idle_ttl: Duration) -> Self {
         Self {
             procs: tokio::sync::Mutex::new(HashMap::new()),
+            start_locks: Mutex::new(HashMap::new()),
             stats: Mutex::new(HashMap::new()),
             reaper_started: std::sync::atomic::AtomicBool::new(false),
             idle_ttl,
@@ -116,8 +118,7 @@ impl McpRuntime {
             }
         }
         for (name, proc) in expired {
-            let mut client = proc.client.lock().await;
-            client.terminate().await;
+            proc.client.terminate().await;
             self.mark_stopped(&name);
         }
     }
@@ -129,15 +130,10 @@ impl McpRuntime {
         let res = match server.transport {
             McpTransport::Stdio => {
                 let proc = self.acquire_stdio(server).await?;
-                let mut client = proc.client.lock().await;
-                let tools = client.list_tools(LIST_TIMEOUT).await;
+                let tools = proc.client.list_tools(LIST_TIMEOUT).await;
                 touch_last_used(&proc);
-                if tools.is_err() {
-                    let alive = client.is_alive();
-                    drop(client);
-                    if !alive {
-                        self.drop_proc(&server.name).await;
-                    }
+                if tools.is_err() && !proc.client.is_alive() {
+                    self.drop_proc_if_same(&server.name, &proc).await;
                 }
                 tools
             }
@@ -152,19 +148,24 @@ impl McpRuntime {
     }
 
     /// 汇聚给调用方的全部工具（已去掉屏蔽项；局域网远端看不到本机命令型 server）。
+    /// 各服务并行探测，同时保留确定性的原始输出顺序。
     pub async fn hub_catalog(
         self: &Arc<Self>,
         servers: &[McpServerRecord],
         remote_caller: bool,
     ) -> Vec<HubTool> {
+        let eligible: Vec<&McpServerRecord> = servers
+            .iter()
+            .filter(|s| !(remote_caller && s.transport == McpTransport::Stdio))
+            .collect();
+        let results = futures_util::future::join_all(
+            eligible.iter().map(|s| self.probe_or_cached_tools(s)),
+        )
+        .await;
         let mut out = Vec::new();
-        for server in servers {
-            if remote_caller && server.transport == McpTransport::Stdio {
+        for (server, res) in eligible.into_iter().zip(results) {
+            let Ok(tools) = res else {
                 continue;
-            }
-            let tools = match self.probe_or_cached_tools(server).await {
-                Ok(list) => list,
-                Err(_) => continue,
             };
             for tool in tools {
                 if server.disabled_tools.iter().any(|d| d == &tool.name) {
@@ -224,12 +225,10 @@ impl McpRuntime {
         let res = match server.transport {
             McpTransport::Stdio => {
                 let proc = self.acquire_stdio(&server).await?;
-                let mut client = proc.client.lock().await;
-                let call = client.call_tool(&orig_tool, arguments, CALL_TIMEOUT).await;
+                let call = proc.client.call_tool(&orig_tool, arguments, CALL_TIMEOUT).await;
                 touch_last_used(&proc);
-                if call.is_err() && !client.is_alive() {
-                    drop(client);
-                    self.drop_proc(&server.name).await;
+                if call.is_err() && !proc.client.is_alive() {
+                    self.drop_proc_if_same(&server.name, &proc).await;
                 }
                 call
             }
@@ -255,8 +254,7 @@ impl McpRuntime {
             map.drain().collect()
         };
         for (name, proc) in all {
-            let mut client = proc.client.lock().await;
-            client.terminate().await;
+            proc.client.terminate().await;
             self.mark_stopped(&name);
         }
     }
@@ -350,34 +348,47 @@ impl McpRuntime {
         None
     }
 
+    fn start_lock_for(&self, name: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut guard = match self.start_locks.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        Arc::clone(
+            guard
+                .entry(name.to_string())
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+        )
+    }
+
     async fn acquire_stdio(
         self: &Arc<Self>,
         server: &McpServerRecord,
     ) -> Result<Arc<ManagedStdio>, String> {
         self.ensure_reaper();
         let wanted_hash = server_runtime_hash(server);
-        let existing = {
-            let map = self.procs.lock().await;
-            map.get(&server.name).cloned()
-        };
-        if let Some(proc) = existing {
-            if proc.config_hash == wanted_hash {
-                let alive = {
-                    let mut client = proc.client.lock().await;
-                    client.is_alive()
-                };
-                if alive {
-                    touch_last_used(&proc);
-                    return Ok(proc);
-                }
+        if let Some(proc) = self.procs.lock().await.get(&server.name).cloned() {
+            if proc.config_hash == wanted_hash && proc.client.is_alive() {
+                touch_last_used(&proc);
+                return Ok(proc);
             }
-            self.drop_proc(&server.name).await;
+        }
+
+        // 单飞启动守卫：同名 stdio 并发冷启动合并为唯一一次 spawn。
+        let start_lock = self.start_lock_for(&server.name);
+        let _guard = start_lock.lock().await;
+
+        if let Some(proc) = self.procs.lock().await.get(&server.name).cloned() {
+            if proc.config_hash == wanted_hash && proc.client.is_alive() {
+                touch_last_used(&proc);
+                return Ok(proc);
+            }
+            self.drop_proc_if_same(&server.name, &proc).await;
         }
 
         let client = StdioClient::spawn(server, wanted_hash.clone(), LIST_TIMEOUT).await?;
         let pid = client.pid;
         let managed = Arc::new(ManagedStdio {
-            client: tokio::sync::Mutex::new(client),
+            client,
             config_hash: wanted_hash,
             last_used: Mutex::new(Instant::now()),
         });
@@ -395,14 +406,28 @@ impl McpRuntime {
         Ok(managed)
     }
 
+    async fn drop_proc_if_same(&self, name: &str, target: &Arc<ManagedStdio>) {
+        let removed = {
+            let mut map = self.procs.lock().await;
+            if map.get(name).is_some_and(|cur| Arc::ptr_eq(cur, target)) {
+                map.remove(name)
+            } else {
+                None
+            }
+        };
+        if let Some(proc) = removed {
+            proc.client.terminate().await;
+            self.mark_stopped(name);
+        }
+    }
+
     async fn drop_proc(&self, name: &str) {
         let removed = {
             let mut map = self.procs.lock().await;
             map.remove(name)
         };
         if let Some(proc) = removed {
-            let mut client = proc.client.lock().await;
-            client.terminate().await;
+            proc.client.terminate().await;
         }
         self.mark_stopped(name);
     }

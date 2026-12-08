@@ -360,19 +360,24 @@ export function overallSpeed(row: { output: number | null; duration_ms: number |
   return row.output / (row.duration_ms / 1000)
 }
 
-const EFFORT_LABELS: Record<string, string> = {
-  minimal: i18nKey("最低"),
-  low: i18nKey("低"),
-  medium: i18nKey("中"),
-  high: i18nKey("高"),
-  xhigh: i18nKey("极高"),
-  max: i18nKey("最高"),
+const EFFORT_LABELS: Record<string, { label: string; ctx?: string }> = {
+  off: { label: i18nKey("关闭", "effort"), ctx: "effort" },
+  none: { label: i18nKey("关闭", "effort"), ctx: "effort" },
+  disabled: { label: i18nKey("关闭", "effort"), ctx: "effort" },
+  on: { label: i18nKey("开启", "effort"), ctx: "effort" },
+  minimal: { label: i18nKey("最低") },
+  low: { label: i18nKey("低") },
+  medium: { label: i18nKey("中") },
+  high: { label: i18nKey("高") },
+  xhigh: { label: i18nKey("极高") },
+  ultra: { label: i18nKey("超高", "effort"), ctx: "effort" },
+  max: { label: i18nKey("最高") },
 }
 
 export function effortLabel(effort: string | null): string {
   if (!effort) return DASH
-  const key = EFFORT_LABELS[effort.toLowerCase()]
-  return key ? t(key) : effort
+  const entry = EFFORT_LABELS[effort.toLowerCase()]
+  return entry ? t(entry.label, undefined, entry.ctx) : effort
 }
 
 /**

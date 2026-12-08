@@ -18,7 +18,7 @@ export interface LiveQuery<T> {
  * 避免后台数据持续变化时新请求不断顶掉旧请求、页面一直停在加载中。
  * 浏览器预览直接用示例数据；桌面端出错不回落示例。
  */
-export function useLiveQuery<T>(key: string, load: () => Promise<T>, demo: () => T, enabled = true): LiveQuery<T> {
+export function useLiveQuery<T>(key: string, load: () => Promise<T>, demo: () => T, enabled = true, staleTimeMs = 0): LiveQuery<T> {
   const [result, setResult] = useState<{ key: string; data: T | null }>(() => ({ key, data: queryCache.get<T>(key) }))
   const data = result.key === key ? result.data : queryCache.get<T>(key)
   const [loading, setLoading] = useState(isTauri)
@@ -30,17 +30,20 @@ export function useLiveQuery<T>(key: string, load: () => Promise<T>, demo: () =>
   loadRef.current = load
   demoRef.current = demo
   const revision = useRef(0)
+  const lastTick = useRef(tick)
   const inFlight = useRef(false)
   const queued = useRef(false)
 
   useEffect(() => {
+    const manualRevalidate = lastTick.current !== tick
+    lastTick.current = tick
     if (!enabled) return
+    const entry = queryCache.getEntry<T>(key)
     // key 变化（如翻页）：新 key 通常不在缓存里。这里保留上一次的数据作为占位，
     // 避免列表整块消失再出现（用户观感是「整页刷新」）。数据到达后再替换。
     setResult((previous) => {
-      if (previous.key === key) return previous
-      const cached = queryCache.get<T>(key)
-      return cached !== undefined ? { key, data: cached } : { key, data: previous.data }
+      if (previous.key === key && previous.data !== null) return previous
+      return entry !== null ? { key, data: entry.value } : { key, data: previous.data }
     })
     setError(null)
     const current = ++revision.current
@@ -48,6 +51,11 @@ export function useLiveQuery<T>(key: string, load: () => Promise<T>, demo: () =>
       const value = demoRef.current()
       queryCache.set(key, value)
       setResult({ key, data: value })
+      setLoading(false)
+      setRefreshing(false)
+      return
+    }
+    if (!manualRevalidate && staleTimeMs > 0 && entry !== null && Date.now() - entry.at < staleTimeMs) {
       setLoading(false)
       setRefreshing(false)
       return
@@ -80,7 +88,7 @@ export function useLiveQuery<T>(key: string, load: () => Promise<T>, demo: () =>
       inFlight.current = false
       queued.current = false
     }
-  }, [key, tick, enabled])
+  }, [key, tick, enabled, staleTimeMs])
 
   const revalidate = useCallback(() => {
     if (inFlight.current) queued.current = true

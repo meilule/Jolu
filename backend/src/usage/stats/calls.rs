@@ -1,4 +1,4 @@
-use rusqlite::Connection;
+use rusqlite::{types::Value, Connection};
 use serde::Serialize;
 use super::*;
 
@@ -94,7 +94,242 @@ pub struct CallPage {
 
 pub const CALL_PAGE_SIZE: u32 = 20;
 
+fn scope_allows(mode: crate::pricing::BillingMode, scope: Option<&str>) -> bool {
+    match scope {
+        Some("api") => mode == crate::pricing::BillingMode::Api,
+        Some("subscription") => mode == crate::pricing::BillingMode::Subscription,
+        _ => true,
+    }
+}
+
+fn count_via_raw_group(
+    conn: &Connection,
+    f: &StatsFilter,
+    eval: &mut hybrid::EvalCache,
+) -> rusqlite::Result<(i64, i64)> {
+    let (clause, args) = where_clause(f, true);
+    let sql = format!(
+        "SELECT r.platform, r.model, r.upstream_model, r.served_model,
+                r.connection_id, r.attribution_source, r.provider_key,
+                (r.input_known != 0 AND r.output_known != 0) AS io_known,
+                COUNT(*)
+         FROM requests r
+         WHERE {clause}
+         GROUP BY r.platform, r.model, r.upstream_model, r.served_model,
+                  r.connection_id, r.attribution_source, r.provider_key, io_known"
+    );
+    let scope = f.billing_scope.as_deref();
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(args), |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, Option<String>>(1)?,
+            r.get::<_, Option<String>>(2)?,
+            r.get::<_, Option<String>>(3)?,
+            r.get::<_, Option<String>>(4)?,
+            r.get::<_, Option<String>>(5)?,
+            r.get::<_, Option<String>>(6)?,
+            r.get::<_, i64>(7)? != 0,
+            r.get::<_, i64>(8)?,
+        ))
+    })?;
+    let (mut total_count, mut unpriced_count) = (0i64, 0i64);
+    for row in rows {
+        let (plat, model, up, served, cid, attr_src, prov, io_known, cnt) = row?;
+        let eid = eval.resolve_id(
+            &plat,
+            model.as_deref(),
+            up.as_deref(),
+            served.as_deref(),
+            cid.as_deref(),
+            attr_src.as_deref(),
+            prov.as_deref(),
+        );
+        let entry = eval.get(eid);
+        if !scope_allows(entry.spec.billing_mode, scope) {
+            continue;
+        }
+        total_count += cnt;
+        if !(io_known && entry.spec.is_priced_when_io_known()) {
+            unpriced_count += cnt;
+        }
+    }
+    Ok((total_count, unpriced_count))
+}
+
+fn count_via_hybrid(
+    conn: &Connection,
+    f: &StatsFilter,
+    eval: &mut hybrid::EvalCache,
+) -> rusqlite::Result<(i64, i64)> {
+    let bounds = hybrid::HourBoundaries::new(f.start, f.end);
+    let scope = f.billing_scope.as_deref();
+    let (mut total_count, mut unpriced_count) = (0i64, 0i64);
+
+    if let Some((hs, he)) = bounds.rollup_hours {
+        let (clause, args) = hybrid::rollup_where_clause(f, hs, he, true);
+        let sql = format!(
+            "SELECT platform, model, upstream_model, served_model,
+                    connection_id, attribution_source, provider_key,
+                    ((usage_mask & 3) = 3) AS io_known,
+                    SUM(requests)
+             FROM usage_utc_hourly_rollup
+             WHERE {clause}
+             GROUP BY platform, model, upstream_model, served_model,
+                      connection_id, attribution_source, provider_key, io_known"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(args), |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, String>(6)?,
+                r.get::<_, i64>(7)? != 0,
+                r.get::<_, i64>(8)?,
+            ))
+        })?;
+        for row in rows {
+            let (plat, m_enc, u_enc, s_enc, c_enc, a_enc, p_enc, io_known, cnt) = row?;
+            let eid = eval.resolve_id(
+                &plat,
+                crate::db::rollup::decode_opt_key(&m_enc),
+                crate::db::rollup::decode_opt_key(&u_enc),
+                crate::db::rollup::decode_opt_key(&s_enc),
+                crate::db::rollup::decode_opt_key(&c_enc),
+                crate::db::rollup::decode_opt_key(&a_enc),
+                crate::db::rollup::decode_opt_key(&p_enc),
+            );
+            let entry = eval.get(eid);
+            if !scope_allows(entry.spec.billing_mode, scope) {
+                continue;
+            }
+            total_count += cnt;
+            if !(io_known && entry.spec.is_priced_when_io_known()) {
+                unpriced_count += cnt;
+            }
+        }
+    }
+
+    for range in [bounds.left_raw, bounds.right_raw].into_iter().flatten() {
+        let sub = f.with_range(range.0, range.1);
+        let (t, u) = count_via_raw_group(conn, &sub, eval)?;
+        total_count += t;
+        unpriced_count += u;
+    }
+    Ok((total_count, unpriced_count))
+}
+
+const SELECT_CALL_COLS: &str =
+    "SELECT r.id, r.dedup_key, r.platform, r.model, r.ts, r.session_id,
+            r.input_tokens, r.output_tokens, r.cache_read_tokens, r.cache_write_tokens, r.total_tokens,
+            r.input_known, r.output_known, r.cache_read_known, r.cache_write_known, r.total_known,
+            r.input_semantics, r.effort, r.duration_ms, r.first_token_ms, r.status_code, r.native_outcome,
+            m.reasoning, m.tool, r.connection_id, r.provider_key,
+            r.source, r.upstream_model, r.served_model, r.cache_write_1h_tokens, m.credits,
+            r.attribution_source
+     FROM requests r LEFT JOIN request_metrics m ON m.request_id = r.id";
+
+fn fetch_page_rows(
+    conn: &Connection,
+    f: &StatsFilter,
+    offset: usize,
+    eval: &mut hybrid::EvalCache,
+) -> rusqlite::Result<Vec<CallRow>> {
+    let (clause, mut args) = where_clause(f, true);
+    let scope = f.billing_scope.as_deref();
+    if matches!(scope, None | Some("all")) {
+        let sql = format!(
+            "{SELECT_CALL_COLS} WHERE {clause} ORDER BY r.ts DESC, r.id DESC LIMIT ? OFFSET ?"
+        );
+        args.push(Value::Integer(i64::from(CALL_PAGE_SIZE)));
+        args.push(Value::Integer(offset as i64));
+        let reqs = super::query::map_raw_reqs(conn, &sql, args, eval, true, None)?;
+        return Ok(reqs.into_iter().map(CallRow::from).collect());
+    }
+
+    // 带 billing_scope 时按索引顺序扫出当前页的 20 个 id，再按主键拉回完整行并计价。
+    let scan_sql = format!(
+        "SELECT r.id, r.platform, r.model, r.connection_id, r.attribution_source, r.provider_key
+         FROM requests r
+         WHERE {clause}
+         ORDER BY r.ts DESC, r.id DESC"
+    );
+    let mut stmt = conn.prepare(&scan_sql)?;
+    let iter = stmt.query_map(rusqlite::params_from_iter(args), |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, Option<String>>(2)?,
+            r.get::<_, Option<String>>(3)?,
+            r.get::<_, Option<String>>(4)?,
+            r.get::<_, Option<String>>(5)?,
+        ))
+    })?;
+    let mut matched_ids = Vec::with_capacity(CALL_PAGE_SIZE as usize);
+    let mut seen = 0usize;
+    for row in iter {
+        let (id, plat, model, cid, attr_src, prov) = row?;
+        let eid = eval.resolve_id(
+            &plat,
+            model.as_deref(),
+            None,
+            None,
+            cid.as_deref(),
+            attr_src.as_deref(),
+            prov.as_deref(),
+        );
+        if !scope_allows(eval.get(eid).spec.billing_mode, scope) {
+            continue;
+        }
+        if seen >= offset {
+            matched_ids.push(id);
+            if matched_ids.len() == CALL_PAGE_SIZE as usize {
+                break;
+            }
+        }
+        seen += 1;
+    }
+    if matched_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let placeholders = vec!["?"; matched_ids.len()].join(",");
+    let fetch_sql = format!(
+        "{SELECT_CALL_COLS} WHERE r.id IN ({placeholders}) ORDER BY r.ts DESC, r.id DESC"
+    );
+    let id_args: Vec<Value> = matched_ids.into_iter().map(Value::Integer).collect();
+    let reqs = super::query::map_raw_reqs(conn, &fetch_sql, id_args, eval, true, None)?;
+    Ok(reqs.into_iter().map(CallRow::from).collect())
+}
+
 pub fn calls(conn: &Connection, f: &StatsFilter, page: u32) -> rusqlite::Result<CallPage> {
+    let mut eval = hybrid::EvalCache::load(conn);
+    let has_search = f.search.as_deref().map(str::trim).is_some_and(|s| !s.is_empty());
+    let (total_count, unpriced_count) = if has_search {
+        count_via_raw_group(conn, f, &mut eval)?
+    } else {
+        count_via_hybrid(conn, f, &mut eval)?
+    };
+    let page_count = (total_count as u32).div_ceil(CALL_PAGE_SIZE).max(1);
+    let page = page.clamp(1, page_count);
+    let rows = if total_count == 0 {
+        Vec::new()
+    } else {
+        fetch_page_rows(conn, f, ((page - 1) * CALL_PAGE_SIZE) as usize, &mut eval)?
+    };
+    let models = hybrid::collect_distinct_models_hybrid(
+        conn,
+        &StatsFilter { model: None, status: None, search: None, ..f.clone() },
+        true,
+    )?;
+    Ok(CallPage { rows, total_count, unpriced_count, page, page_size: CALL_PAGE_SIZE, page_count, models })
+}
+
+#[cfg(test)]
+pub(crate) fn calls_legacy(conn: &Connection, f: &StatsFilter, page: u32) -> rusqlite::Result<CallPage> {
     let reqs = load(conn, f, true, true)?;
     let total_count = reqs.len() as i64;
     let page_count = (reqs.len() as u32).div_ceil(CALL_PAGE_SIZE).max(1);

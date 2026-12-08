@@ -247,6 +247,12 @@ impl Usage {
             None => self.output_unknown = true,
         }
     }
+    pub(crate) fn merge(&mut self, other: &Usage) {
+        self.input += other.input;
+        self.output += other.output;
+        self.input_unknown |= other.input_unknown;
+        self.output_unknown |= other.output_unknown;
+    }
     pub(crate) fn input(&self) -> Option<u64> {
         (!self.input_unknown).then_some(self.input)
     }
@@ -309,7 +315,12 @@ pub(crate) fn ranges_text(ranges: &[(usize, usize)]) -> String {
 /// D-34：在原工具里分叉生成。原工具带着完整原会话（不落盘的分叉），只发一次提示词，不写段落纪要；
 /// 草稿的检查与普通压缩相同（八节齐全、没被截断、下一步引用用户原话的 #n）。
 /// 失败时先发出 `ChatEvent::Error` 再返回 Err
+#[cfg(test)]
 pub fn generate_forked(exec: &dyn Executor, req: GenerateRequest, emit: &dyn Fn(ChatEvent)) -> Result<Draft, String> {
+    generate_forked_borrowed(exec, &req, emit)
+}
+
+pub(crate) fn generate_forked_borrowed(exec: &dyn Executor, req: &GenerateRequest, emit: &dyn Fn(ChatEvent)) -> Result<Draft, String> {
     let fail = |text: String, retryable: bool| -> Result<Draft, String> {
         emit(ChatEvent::Error { text: text.clone(), retryable });
         Err(text)
@@ -346,15 +357,263 @@ pub fn generate_forked(exec: &dyn Executor, req: GenerateRequest, emit: &dyn Fn(
 
 /// 纯流程：复用或补齐纪要（每生成一份就通过 `DigestSaved` 交给调用方落库）、按需归并、合成、检查、降级。
 /// 失败时先发出 `ChatEvent::Error` 再返回 Err
+#[cfg(any(test, all(debug_assertions, feature = "handoff-eval")))]
 pub fn generate(exec: &dyn Executor, req: GenerateRequest, emit: &dyn Fn(ChatEvent)) -> Result<Draft, String> {
-    let fail = |text: String, retryable: bool| -> Result<Draft, String> {
-        emit(ChatEvent::Error { text: text.clone(), retryable });
-        Err(text)
+    let msgs = condense(&req.messages);
+    generate_with_condensed(exec, &req, &msgs, emit)
+}
+
+const DIGEST_CONCURRENCY: usize = 4;
+
+fn emit_handoff_error(emit: &dyn Fn(ChatEvent), text: String, retryable: bool) -> Result<(), String> {
+    emit(ChatEvent::Error { text: text.clone(), retryable });
+    Err(text)
+}
+
+fn make_digest_row(
+    req: &GenerateRequest,
+    msgs: &[CondensedMsg],
+    temp_id: &mut i64,
+    level: i64,
+    from: usize,
+    to: usize,
+    md: String,
+) -> DigestRow {
+    let row = DigestRow {
+        id: *temp_id,
+        platform: req.platform.clone(),
+        session_id: req.session_id.clone(),
+        level,
+        from_idx: from,
+        to_idx: to,
+        range_hash: range_hash(msgs, from, to),
+        tokens: estimate_tokens(&md),
+        digest_md: md,
+        source: "raw".into(),
+        rolled_into: None,
+        prompt_version: PROMPT_VERSION.into(),
+        created_ms: req.now_ms,
     };
+    *temp_id -= 1;
+    row
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_segment_attempt(
+    req: &GenerateRequest,
+    msgs: &[CondensedMsg],
+    seg: (usize, usize),
+    out: Result<Attempt, String>,
+    temp_id: &mut i64,
+    degrades: &mut usize,
+    segment_max: &mut usize,
+    done: &mut usize,
+    planned: usize,
+    stored: &mut Vec<DigestRow>,
+    active: &mut Vec<DigestRow>,
+    requeue: &mut Vec<(usize, usize)>,
+    emit: &dyn Fn(ChatEvent),
+) -> Result<(), String> {
+    let (a, b) = seg;
+    match out {
+        Err(e) => emit_handoff_error(emit, e, true),
+        Ok(Attempt::Ok(md)) => {
+            let row = make_digest_row(req, msgs, temp_id, LEVEL_SEGMENT, a, b, md);
+            emit(ChatEvent::DigestSaved(row.clone()));
+            stored.push(row.clone());
+            active.push(row);
+            *done += 1;
+            Ok(())
+        }
+        Ok(Attempt::Exceeded) => {
+            *degrades += 1;
+            if *degrades >= 3 || a == b {
+                return emit_handoff_error(emit, "会话过长，无法压缩".into(), false);
+            }
+            *segment_max /= 2;
+            emit(step(format!("整理 {} 的纪要时超出模型上下文，段长减半后重新切段…", range_ref(a, b)), *done, planned));
+            let mut parts = plan_segments(msgs, a, b, *segment_max);
+            if parts.len() < 2 {
+                let mid = a + (b - a) / 2;
+                parts = vec![(a, mid), (mid + 1, b)];
+            }
+            requeue.extend(parts);
+            Ok(())
+        }
+        Ok(Attempt::Rejected(r)) => emit_handoff_error(emit, format!("{} 的纪要未通过检查：{r}", range_ref(a, b)), true),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_digest_queue(
+    exec: &dyn Executor,
+    req: &GenerateRequest,
+    msgs: &[CondensedMsg],
+    mut queue: std::collections::VecDeque<(usize, usize)>,
+    temp_id: &mut i64,
+    usage: &mut Usage,
+    degrades: &mut usize,
+    segment_max: &mut usize,
+    stored: &mut Vec<DigestRow>,
+    active: &mut Vec<DigestRow>,
+    emit: &dyn Fn(ChatEvent),
+) -> Result<usize, String> {
+    let mut done = 0;
+    while !queue.is_empty() {
+        let take_n = queue.len().min(DIGEST_CONCURRENCY);
+        let mut batch = Vec::with_capacity(take_n);
+        for _ in 0..take_n {
+            if let Some(seg) = queue.pop_front() {
+                batch.push(seg);
+            }
+        }
+        let planned = done + batch.len() + queue.len() + 1;
+        let mut requeue = Vec::new();
+        if batch.len() == 1 {
+            let (a, b) = batch[0];
+            emit(step(format!("整理纪要 第 {}/{} 段（{}）…", done + 1, done + queue.len() + 1, range_ref(a, b)), done, planned));
+            let out = attempt(exec, &digest_prompt(msgs, a, b), &check_digest, usage);
+            handle_segment_attempt(req, msgs, (a, b), out, temp_id, degrades, segment_max, &mut done, planned, stored, active, &mut requeue, emit)?;
+        } else {
+            emit(step(format!("并行整理 {} 段纪要（{}）…", batch.len(), ranges_text(&batch)), done, planned));
+            let prompts: Vec<String> = batch.iter().map(|&(a, b)| digest_prompt(msgs, a, b)).collect();
+            let mut results: Vec<(usize, (usize, usize), Result<Attempt, String>, Usage)> = Vec::with_capacity(batch.len());
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = batch
+                    .iter()
+                    .zip(prompts.iter())
+                    .enumerate()
+                    .map(|(idx, (&seg, prompt))| {
+                        scope.spawn(move || {
+                            let mut local_usage = Usage::default();
+                            let out = attempt(exec, prompt, &check_digest, &mut local_usage);
+                            (idx, seg, out, local_usage)
+                        })
+                    })
+                    .collect();
+                for h in handles {
+                    if let Ok(item) = h.join() {
+                        results.push(item);
+                    }
+                }
+            });
+            results.sort_by_key(|(idx, _, _, _)| *idx);
+            for (_, seg, out, local_usage) in results {
+                usage.merge(&local_usage);
+                handle_segment_attempt(req, msgs, seg, out, temp_id, degrades, segment_max, &mut done, planned, stored, active, &mut requeue, emit)?;
+            }
+        }
+        for part in requeue.into_iter().rev() {
+            queue.push_front(part);
+        }
+    }
+    Ok(done)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rollup_excess_digests(
+    exec: &dyn Executor,
+    req: &GenerateRequest,
+    msgs: &[CondensedMsg],
+    rollup_limit: usize,
+    planned: usize,
+    temp_id: &mut i64,
+    usage: &mut Usage,
+    stored: &mut Vec<DigestRow>,
+    active: &mut Vec<DigestRow>,
+    emit: &dyn Fn(ChatEvent),
+) -> Result<(), String> {
+    let mut rollups = 0;
+    while let Some(ids) = needs_rollup(active, rollup_limit) {
+        rollups += 1;
+        if rollups > 8 {
+            break;
+        }
+        let group: Vec<DigestRow> = active.iter().filter(|r| ids.contains(&r.id)).cloned().collect();
+        let (a, b) = (group[0].from_idx, group[group.len() - 1].to_idx);
+        emit(step(format!("纪要较多，归并较早的 {} 份（{}）…", group.len(), range_ref(a, b)), planned - 1, planned));
+        match attempt(exec, &rollup_prompt(&group), &check_digest, usage) {
+            Err(e) => return emit_handoff_error(emit, e, true),
+            Ok(Attempt::Ok(md)) => {
+                let row = make_digest_row(req, msgs, temp_id, LEVEL_ROLLUP, a, b, md);
+                emit(ChatEvent::DigestSaved(row.clone()));
+                for r in stored.iter_mut().filter(|r| ids.contains(&r.id)) {
+                    r.rolled_into = Some(row.id);
+                }
+                stored.push(row.clone());
+                active.retain(|r| !ids.contains(&r.id));
+                active.push(row);
+                active.sort_by_key(|r| r.from_idx);
+            }
+            Ok(Attempt::Exceeded) => return emit_handoff_error(emit, "归并纪要时超出模型上下文".into(), true),
+            Ok(Attempt::Rejected(r)) => return emit_handoff_error(emit, format!("早期纪要未通过检查：{r}"), true),
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn synthesize_draft_attempt(
+    exec: &dyn Executor,
+    req: &GenerateRequest,
+    msgs: &[CondensedMsg],
+    facts_md: &str,
+    user_nos: &[usize],
+    active: &[DigestRow],
+    upto: usize,
+    planned: usize,
+    usage: &mut Usage,
+    emit: &dyn Fn(ChatEvent),
+) -> Result<Option<Draft>, String> {
+    let total = req.messages.len();
+    let recent_from = upto.max(active.last().map(|r| r.to_idx + 1).unwrap_or(0));
+    let mut digests: Vec<DigestRow> = req.native.iter().map(|n| native_row(n, req)).collect();
+    digests.extend(active.iter().cloned());
+    let prompt = synth_prompt(&req.target, &req.focus, facts_md, &digests, &serialize(msgs, recent_from, total - 1));
+    let synth_check = |raw: &str, stop: StopReason| check_output(raw, stop).and_then(|body| check_refs(&body, total, user_nos).map(|_| body));
+    let result = if estimate_tokens(&prompt) > INPUT_BUDGET {
+        Attempt::Exceeded
+    } else {
+        emit(step("合成交接草稿…", planned - 1, planned));
+        match attempt(exec, &prompt, &synth_check, usage) {
+            Ok(a) => a,
+            Err(e) => {
+                emit(ChatEvent::Error { text: e.clone(), retryable: true });
+                return Err(e);
+            }
+        }
+    };
+    match result {
+        Attempt::Ok(narrative) => {
+            emit(step("检查通过：章节齐全、没有被截断、下一步引用了 #n", planned, planned));
+            let draft = Draft {
+                round: 1,
+                path_warnings: unknown_paths(&narrative, &req.messages),
+                narrative_md: narrative,
+                input_tokens: usage.input(),
+                output_tokens: usage.output(),
+            };
+            emit(ChatEvent::Draft(draft.clone()));
+            Ok(Some(draft))
+        }
+        Attempt::Rejected(r) => {
+            let err = format!("草稿未通过检查：{r}");
+            emit(ChatEvent::Error { text: err.clone(), retryable: true });
+            Err(err)
+        }
+        Attempt::Exceeded => Ok(None),
+    }
+}
+
+pub(crate) fn generate_with_condensed(
+    exec: &dyn Executor,
+    req: &GenerateRequest,
+    msgs: &[crate::handoff::input::CondensedMsg],
+    emit: &dyn Fn(ChatEvent),
+) -> Result<Draft, String> {
     let total = req.messages.len();
     emit(step(format!("已抽取事实：{}", summary_line(&req.facts)), 0, 0));
-    let msgs = condense(&req.messages);
-    let snapshot = snapshot_hash(&msgs);
+    let snapshot = snapshot_hash(msgs);
     let reuse = req.previous.as_ref().filter(|p| p.matches(total, &req.focus, &snapshot));
     if let Some(prev) = reuse {
         emit(step("上次之后没有新消息，直接复用上一版叙述，不调用模型", 0, 0));
@@ -363,45 +622,27 @@ pub fn generate(exec: &dyn Executor, req: GenerateRequest, emit: &dyn Fn(ChatEve
         return Ok(draft);
     }
     if total == 0 {
-        return fail("会话没有可读的消息，无法压缩".into(), false);
+        let err = "会话没有可读的消息，无法压缩".to_string();
+        emit(ChatEvent::Error { text: err.clone(), retryable: false });
+        return Err(err);
     }
 
     let facts_md = render_facts(&req.facts);
     let user_nos = user_numbers(&req.facts);
-    let synth_check = |raw: &str, stop: StopReason| check_output(raw, stop).and_then(|body| check_refs(&body, total, &user_nos).map(|_| body));
     let mut stored = req.stored.clone();
     let mut temp_id = -1i64;
     let mut usage = Usage::default();
     let mut recent_tokens = RECENT_RAW_TOKENS;
     let mut rollup_limit = DIGEST_ROLLUP_TOKENS;
-    let mut make_row = |level: i64, from: usize, to: usize, md: String| -> DigestRow {
-        let row = DigestRow {
-            id: temp_id,
-            platform: req.platform.clone(),
-            session_id: req.session_id.clone(),
-            level,
-            from_idx: from,
-            to_idx: to,
-            range_hash: range_hash(&msgs, from, to),
-            tokens: estimate_tokens(&md),
-            digest_md: md,
-            source: "raw".into(),
-            rolled_into: None,
-            prompt_version: PROMPT_VERSION.into(),
-            created_ms: req.now_ms,
-        };
-        temp_id -= 1;
-        row
-    };
 
     // 降级次数：纪要段长减半、最近窗口减半、归并纪要各算一次；第 3 次仍超限报「会话过长，无法压缩」
     let mut degrades = 0usize;
     let mut segment_max = DIGEST_SEGMENT_TOKENS;
     let mut recent_halved = false;
     loop {
-        let upto = recent_start(&msgs, recent_tokens);
-        let (mut active, need) = reusable(&stored, &msgs, upto);
-        let mut queue: std::collections::VecDeque<(usize, usize)> = need.iter().flat_map(|&(a, b)| plan_segments(&msgs, a, b, segment_max)).collect();
+        let upto = recent_start(msgs, recent_tokens);
+        let (mut active, need) = reusable(&stored, msgs, upto);
+        let queue: std::collections::VecDeque<(usize, usize)> = need.iter().flat_map(|&(a, b)| plan_segments(msgs, a, b, segment_max)).collect();
         let reused_text = match (active.first(), active.last()) {
             (Some(a), Some(b)) => format!("复用 {} 份纪要（{}）", active.len(), range_ref(a.from_idx, b.to_idx)),
             _ => "没有可复用的纪要".into(),
@@ -409,109 +650,37 @@ pub fn generate(exec: &dyn Executor, req: GenerateRequest, emit: &dyn Fn(ChatEve
         let new_text = if queue.is_empty() { "新增消息都在最近原文里".to_string() } else { format!("整理新增 {}", ranges_text(&need)) };
         emit(step(format!("{reused_text}，{new_text} …"), 0, queue.len() + 1));
 
-        let mut done = 0;
-        while let Some((a, b)) = queue.pop_front() {
-            let planned = done + queue.len() + 2;
-            emit(step(format!("整理纪要 第 {}/{} 段（{}）…", done + 1, done + queue.len() + 1, range_ref(a, b)), done, planned));
-            match attempt(exec, &digest_prompt(&msgs, a, b), &check_digest, &mut usage) {
-                Err(e) => return fail(e, true),
-                Ok(Attempt::Ok(md)) => {
-                    let row = make_row(LEVEL_SEGMENT, a, b, md);
-                    emit(ChatEvent::DigestSaved(row.clone()));
-                    stored.push(row.clone());
-                    active.push(row);
-                    done += 1;
-                }
-                Ok(Attempt::Exceeded) => {
-                    degrades += 1;
-                    if degrades >= 3 || a == b {
-                        return fail("会话过长，无法压缩".into(), false);
-                    }
-                    segment_max /= 2;
-                    emit(step(format!("整理 {} 的纪要时超出模型上下文，段长减半后重新切段…", range_ref(a, b)), done, planned));
-                    let mut parts = plan_segments(&msgs, a, b, segment_max);
-                    if parts.len() < 2 {
-                        let mid = a + (b - a) / 2;
-                        parts = vec![(a, mid), (mid + 1, b)];
-                    }
-                    for part in parts.into_iter().rev() {
-                        queue.push_front(part);
-                    }
-                }
-                Ok(Attempt::Rejected(r)) => return fail(format!("{} 的纪要未通过检查：{r}", range_ref(a, b)), true),
-            }
-        }
+        let done = run_digest_queue(
+            exec, req, msgs, queue, &mut temp_id, &mut usage, &mut degrades, &mut segment_max,
+            &mut stored, &mut active, emit,
+        )?;
         let planned = done + 1;
         active.sort_by_key(|r| r.from_idx);
 
-        let mut rollups = 0;
-        while let Some(ids) = needs_rollup(&active, rollup_limit) {
-            rollups += 1;
-            if rollups > 8 {
-                break;
-            }
-            let group: Vec<DigestRow> = active.iter().filter(|r| ids.contains(&r.id)).cloned().collect();
-            let (a, b) = (group[0].from_idx, group[group.len() - 1].to_idx);
-            emit(step(format!("纪要较多，归并较早的 {} 份（{}）…", group.len(), range_ref(a, b)), planned - 1, planned));
-            match attempt(exec, &rollup_prompt(&group), &check_digest, &mut usage) {
-                Err(e) => return fail(e, true),
-                Ok(Attempt::Ok(md)) => {
-                    let row = make_row(LEVEL_ROLLUP, a, b, md);
-                    emit(ChatEvent::DigestSaved(row.clone()));
-                    for r in stored.iter_mut().filter(|r| ids.contains(&r.id)) {
-                        r.rolled_into = Some(row.id);
-                    }
-                    stored.push(row.clone());
-                    active.retain(|r| !ids.contains(&r.id));
-                    active.push(row);
-                    active.sort_by_key(|r| r.from_idx);
-                }
-                Ok(Attempt::Exceeded) => return fail("归并纪要时超出模型上下文".into(), true),
-                Ok(Attempt::Rejected(r)) => return fail(format!("早期纪要未通过检查：{r}"), true),
-            }
+        rollup_excess_digests(
+            exec, req, msgs, rollup_limit, planned, &mut temp_id, &mut usage,
+            &mut stored, &mut active, emit,
+        )?;
+
+        if let Some(draft) = synthesize_draft_attempt(
+            exec, req, msgs, &facts_md, &user_nos, &active, upto, planned, &mut usage, emit,
+        )? {
+            return Ok(draft);
         }
 
-        let recent_from = upto.max(active.last().map(|r| r.to_idx + 1).unwrap_or(0));
-        let mut digests: Vec<DigestRow> = req.native.iter().map(|n| native_row(n, &req)).collect();
-        digests.extend(active.iter().cloned());
-        let prompt = synth_prompt(&req.target, &req.focus, &facts_md, &digests, &serialize(&msgs, recent_from, total - 1));
-        let result = if estimate_tokens(&prompt) > INPUT_BUDGET {
-            Attempt::Exceeded
+        degrades += 1;
+        if degrades >= 3 {
+            let err = "会话过长，无法压缩".to_string();
+            emit(ChatEvent::Error { text: err.clone(), retryable: false });
+            return Err(err);
+        }
+        if !recent_halved {
+            recent_tokens /= 2;
+            recent_halved = true;
+            emit(step("输入超出模型上下文，最近原文窗口减半后重试…", 0, 0));
         } else {
-            emit(step("合成交接草稿…", planned - 1, planned));
-            match attempt(exec, &prompt, &synth_check, &mut usage) {
-                Ok(a) => a,
-                Err(e) => return fail(e, true),
-            }
-        };
-        match result {
-            Attempt::Ok(narrative) => {
-                emit(step("检查通过：章节齐全、没有被截断、下一步引用了 #n", planned, planned));
-                let draft = Draft {
-                    round: 1,
-                    path_warnings: unknown_paths(&narrative, &req.messages),
-                    narrative_md: narrative,
-                    input_tokens: usage.input(),
-                    output_tokens: usage.output(),
-                };
-                emit(ChatEvent::Draft(draft.clone()));
-                return Ok(draft);
-            }
-            Attempt::Rejected(r) => return fail(format!("草稿未通过检查：{r}"), true),
-            Attempt::Exceeded => {
-                degrades += 1;
-                if degrades >= 3 {
-                    return fail("会话过长，无法压缩".into(), false);
-                }
-                if !recent_halved {
-                    recent_tokens /= 2;
-                    recent_halved = true;
-                    emit(step("输入超出模型上下文，最近原文窗口减半后重试…", 0, 0));
-                } else {
-                    rollup_limit = DIGEST_ROLLUP_TOKENS / 4;
-                    emit(step("仍然超出模型上下文，归并纪要后重试…", 0, 0));
-                }
-            }
+            rollup_limit = DIGEST_ROLLUP_TOKENS / 4;
+            emit(step("仍然超出模型上下文，归并纪要后重试…", 0, 0));
         }
     }
 }

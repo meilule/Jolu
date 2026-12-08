@@ -27,20 +27,190 @@ fn parse(v:&Value,id:&str,session:&str,ts:i64)->Option<Record>{
     let duration_ms = v.pointer("/time/completed").and_then(Value::as_i64)
         .and_then(|end| end.checked_sub(created))
         .filter(|d| (10..=3_600_000).contains(d));
+    let effort = v
+        .get("variant")
+        .or_else(|| v.pointer("/model/variant"))
+        .or_else(|| v.get("reasoningEffort"))
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
     Some(Record {request:RequestRecord{platform:"opencode".into(),source:format!("native:opencode:{provider}"),dedup_key:format!("{session}:{id}"),session_id:Some(format!("opencode:{session}")),ts,
-        model:v.get("modelID").or_else(||v.pointer("/model/id")).and_then(Value::as_str).map(str::to_owned),input_tokens:input,output_tokens:output,cache_read_tokens:read,cache_write_tokens:write,total_tokens:total,effort:None},
+        model:v.get("modelID").or_else(||v.pointer("/model/id")).and_then(Value::as_str).map(str::to_owned),input_tokens:input,output_tokens:output,cache_read_tokens:read,cache_write_tokens:write,total_tokens:total,effort},
         input_semantics:"excludes_cache",credits:None,original_credits:None,billable:None,context_ratio:None,reasoning:n("/reasoning"),tool:None,duration_ms,first_token_ms:None})
 }
+fn table_has_time_updated(db: &Connection, table: &str) -> bool {
+    db.prepare(&format!("PRAGMA table_info({table})"))
+        .and_then(|mut s| {
+            s.query_map([], |r| r.get::<_, String>(1))?
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .is_ok_and(|cols| cols.iter().any(|c| c == "time_updated"))
+}
+
+fn table_usage_stats(db: &Connection, table: &str) -> Result<(i64, i64), String> {
+    let ts_expr = if table_has_time_updated(db, table) {
+        "COALESCE(time_updated, time_created)"
+    } else {
+        "time_created"
+    };
+    db.query_row(
+        &format!("SELECT COUNT(*), COALESCE(MAX({ts_expr}), 0) FROM {table}"),
+        [],
+        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+    )
+    .map_err(|_| "OpenCode 消息表结构不受支持".to_string())
+}
+
+pub fn usage_stats(db: &Connection, layout: OpenCodeLayout) -> Result<(i64, i64), String> {
+    let table = match layout {
+        OpenCodeLayout::SqliteV1 => "message",
+        OpenCodeLayout::SqliteV2 => "session_message",
+        OpenCodeLayout::JsonFiles => return Err("JSON 来源需按文件读取".into()),
+    };
+    let (mut count, mut max_ts) = table_usage_stats(db, table)?;
+    if layout == OpenCodeLayout::SqliteV2
+        && db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='message')",
+                [],
+                |r| r.get::<_, bool>(0),
+            )
+            .map_err(|e| e.to_string())?
+    {
+        let (v1_count, v1_max) = table_usage_stats(db, "message")?;
+        count += v1_count;
+        max_ts = max_ts.max(v1_max);
+    }
+    Ok((count, max_ts))
+}
+
+fn read_usage_table(db: &Connection, table: &str, since_ms: i64, use_updated: bool) -> Result<Vec<Record>, String> {
+    let ts_expr = if use_updated && table_has_time_updated(db, table) {
+        "COALESCE(time_updated, time_created)"
+    } else {
+        "time_created"
+    };
+    let mut q = db
+        .prepare(&format!(
+            "SELECT id,session_id,time_created,data FROM {table} WHERE {ts_expr}>=?1"
+        ))
+        .map_err(|_| "OpenCode 消息表结构不受支持".to_string())?;
+    let rows = q
+        .query_map([since_ms], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })
+        .map_err(|e| e.to_string())?;
+    let mut out = vec![];
+    for row in rows {
+        let (id, session, ts, data) = row.map_err(|e| e.to_string())?;
+        let value = serde_json::from_str(&data).map_err(|_| "OpenCode 消息数据无效")?;
+        if let Some(record) = parse(&value, &id, &session, ts) {
+            out.push(record);
+        }
+    }
+    Ok(out)
+}
+
+pub fn read_usage_incremental(db: &Connection, layout: OpenCodeLayout, since_ms: i64) -> Result<Vec<Record>, String> {
+    let table = match layout {
+        OpenCodeLayout::SqliteV1 => "message",
+        OpenCodeLayout::SqliteV2 => "session_message",
+        OpenCodeLayout::JsonFiles => return Err("JSON 来源需按文件读取".into()),
+    };
+    let mut out = read_usage_table(db, table, since_ms, true)?;
+    if layout == OpenCodeLayout::SqliteV2
+        && db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='message')",
+                [],
+                |r| r.get::<_, bool>(0),
+            )
+            .map_err(|e| e.to_string())?
+    {
+        let newer: std::collections::HashSet<_> = out.iter().map(|r| r.request.dedup_key.clone()).collect();
+        out.extend(
+            read_usage_table(db, "message", since_ms, true)?
+                .into_iter()
+                .filter(|r| !newer.contains(&r.request.dedup_key)),
+        );
+    }
+    Ok(out)
+}
+
 pub fn read_usage(db:&Connection,layout:OpenCodeLayout,since_ms:i64)->Result<Vec<Record>,String>{
     let table=match layout{OpenCodeLayout::SqliteV1=>"message",OpenCodeLayout::SqliteV2=>"session_message",OpenCodeLayout::JsonFiles=>return Err("JSON 来源需按文件读取".into())};
-    let mut q=db.prepare(&format!("SELECT id,session_id,time_created,data FROM {table} WHERE time_created>=?1")).map_err(|_|"OpenCode 消息表结构不受支持".to_string())?;
-    let rows=q.query_map([since_ms],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,i64>(2)?,r.get::<_,String>(3)?))).map_err(|e|e.to_string())?;
-    let mut out=vec![];for row in rows{let(id,session,ts,data)=row.map_err(|e|e.to_string())?;let value=serde_json::from_str(&data).map_err(|_|"OpenCode 消息数据无效")?;if let Some(record)=parse(&value,&id,&session,ts){out.push(record)}}
+    let mut out = read_usage_table(db, table, since_ms, false)?;
     if layout==OpenCodeLayout::SqliteV2 && db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='message')",[],|r|r.get::<_,bool>(0)).map_err(|e|e.to_string())? {
         let newer:std::collections::HashSet<_>=out.iter().map(|r|r.request.dedup_key.clone()).collect();
         out.extend(read_usage(db,OpenCodeLayout::SqliteV1,since_ms)?.into_iter().filter(|r|!newer.contains(&r.request.dedup_key)));
     }
     Ok(out)
+}
+
+pub fn read_json_files_changed(
+    root: &Path,
+    stamps: &std::collections::HashMap<String, crate::db::ScanStamp>,
+) -> Result<(Vec<Record>, Vec<(String, i64, i64)>), String> {
+    fn visit(
+        path: &Path,
+        stamps: &std::collections::HashMap<String, crate::db::ScanStamp>,
+        out: &mut Vec<Record>,
+        updates: &mut Vec<(String, i64, i64)>,
+        depth: usize,
+    ) -> Result<(), String> {
+        if depth > 5 {
+            return Err("OpenCode 文件目录层级异常".into());
+        }
+        for entry in std::fs::read_dir(path).map_err(|e| e.to_string())? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let ty = entry.file_type().map_err(|e| e.to_string())?;
+            if ty.is_symlink() {
+                continue;
+            }
+            let p = entry.path();
+            if ty.is_dir() {
+                visit(&p, stamps, out, updates, depth + 1)?;
+            } else if p.extension().is_some_and(|e| e == "json") {
+                let meta = entry.metadata().map_err(|e| e.to_string())?;
+                let size = meta.len() as i64;
+                if meta.len() > 16 * 1024 * 1024 {
+                    return Err("OpenCode 消息文件过大".into());
+                }
+                let mtime = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis() as i64)
+                    .unwrap_or(0);
+                let key = format!("opencode-json:{}", p.to_string_lossy());
+                if stamps.get(&key).is_some_and(|s| s.parser_initialized && s.offset == size && s.mtime == mtime) {
+                    continue;
+                }
+                let v: Value = serde_json::from_str(&std::fs::read_to_string(&p).map_err(|e| e.to_string())?)
+                    .map_err(|_| "OpenCode 消息 JSON 无效")?;
+                if let (Some(id), Some(session), Some(ts)) = (
+                    v.get("id").and_then(Value::as_str),
+                    v.get("sessionID").and_then(Value::as_str),
+                    v.pointer("/time/created").and_then(Value::as_i64),
+                ) {
+                    if let Some(record) = parse(&v, id, session, ts) {
+                        out.push(record);
+                    }
+                }
+                updates.push((key, size, mtime));
+            }
+        }
+        Ok(())
+    }
+    let mut out = vec![];
+    let mut updates = vec![];
+    visit(root, stamps, &mut out, &mut updates, 0)?;
+    Ok((out, updates))
 }
 pub fn read_json_files(root:&Path)->Result<Vec<Record>,String>{
     fn visit(path:&Path,out:&mut Vec<Record>,depth:usize)->Result<(),String>{
@@ -228,4 +398,55 @@ pub fn read_session_states(db: &Connection, layout: OpenCodeLayout, since_ms: i6
     }
     #[test] fn layouts_and_token_semantics(){for (table,layout) in [("message",OpenCodeLayout::SqliteV1),("session_message",OpenCodeLayout::SqliteV2)]{let db=Connection::open_in_memory().unwrap();db.execute_batch(&format!("CREATE TABLE {table}(id TEXT,session_id TEXT,time_created INTEGER,data TEXT);")).unwrap();db.execute(&format!("INSERT INTO {table} VALUES('m','s',123,?1)"),[r#"{"role":"assistant","time":{"created":1000,"completed":3500},"tokens":{"input":100,"output":30,"reasoning":5,"cache":{"read":20,"write":0}}}"#]).unwrap();assert_eq!(detect_layout(&db).unwrap(),layout);let v=read_usage(&db,layout,0).unwrap();assert_eq!(v[0].request.output_tokens,Some(35));assert_eq!(v[0].request.total_tokens,Some(155));assert_eq!(v[0].duration_ms,Some(2500));assert!(read_usage(&db,layout,124).unwrap().is_empty());}}
     #[test] fn missing_tokens_are_unknown(){assert!(parse(&serde_json::json!({"role":"assistant"}),"m","s",1).is_none());assert!(detect_layout(&Connection::open_in_memory().unwrap()).is_err());}
+    #[test] fn incremental_stats_and_updated_watermark_filter() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE session_message(id TEXT, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT);").unwrap();
+        let d1 = r#"{"role":"assistant","tokens":{"input":10,"output":5,"cache":{"read":0,"write":0}}}"#;
+        let d2 = r#"{"role":"assistant","tokens":{"input":20,"output":10,"cache":{"read":0,"write":0}}}"#;
+        db.execute("INSERT INTO session_message VALUES('m1','s',100,100,?1)", [d1]).unwrap();
+        db.execute("INSERT INTO session_message VALUES('m2','s',200,500,?1)", [d2]).unwrap();
+        assert_eq!(usage_stats(&db, OpenCodeLayout::SqliteV2).unwrap(), (2, 500));
+        let incr = read_usage_incremental(&db, OpenCodeLayout::SqliteV2, 250).unwrap();
+        assert_eq!(incr.len(), 1);
+        assert_eq!(incr[0].request.dedup_key, "s:m2");
+    }
+
+    #[test]
+    fn variant_or_reasoning_effort_populates_effort_when_present() {
+        let with_variant = parse(
+            &serde_json::json!({"role":"assistant","variant":"HIGH","tokens":{"input":10,"output":5}}),
+            "m1",
+            "s",
+            1,
+        )
+        .unwrap();
+        assert_eq!(with_variant.request.effort.as_deref(), Some("high"));
+
+        let with_nested = parse(
+            &serde_json::json!({"role":"assistant","model":{"id":"gpt-5","variant":"xhigh"},"tokens":{"input":10,"output":5}}),
+            "m2",
+            "s",
+            2,
+        )
+        .unwrap();
+        assert_eq!(with_nested.request.effort.as_deref(), Some("xhigh"));
+
+        let with_reasoning = parse(
+            &serde_json::json!({"role":"assistant","reasoningEffort":"medium","tokens":{"input":10,"output":5}}),
+            "m3",
+            "s",
+            3,
+        )
+        .unwrap();
+        assert_eq!(with_reasoning.request.effort.as_deref(), Some("medium"));
+
+        let without = parse(
+            &serde_json::json!({"role":"assistant","variant":"   ","tokens":{"input":10,"output":5}}),
+            "m4",
+            "s",
+            4,
+        )
+        .unwrap();
+        assert_eq!(without.request.effort, None);
+    }
 }

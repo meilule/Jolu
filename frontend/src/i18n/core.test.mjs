@@ -1,12 +1,16 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import {
+  _resetEnCatalogForTest,
   boundTForLocale,
   detectSystemLocale,
   getLocale,
+  getLocaleSnapshot,
   i18nKey,
   intlLocale,
+  loadEnCatalog,
   normalizeLanguagePreference,
+  registerEnCatalog,
   resolveLocale,
   setLocale,
   subscribeLocale,
@@ -17,6 +21,8 @@ import { EN_CATALOG, EN_DOMAIN_MODULES } from "./locales/en/index.ts"
 import { pageLabel } from "../lib/mainNavigation.ts"
 import { portError, importCountsText, importDoneText } from "../lib/settingsPage.ts"
 import { noticeToast } from "../lib/appNotices.ts"
+
+registerEnCatalog(EN_CATALOG)
 
 test("language preference normalization and system detection", () => {
   assert.equal(normalizeLanguagePreference(undefined), "zh-CN")
@@ -111,6 +117,30 @@ test("pure lib helpers switch output between zh-CN and en", () => {
     assert.equal(toast.title, "Task Completed")
     assert.equal(toast.action?.label, "View Task")
   } finally {
+    setLocale("zh-CN")
+  }
+})
+
+test("loadEnCatalog dynamically loads English dictionary and notifies subscribers", async () => {
+  try {
+    _resetEnCatalogForTest()
+    setLocale("en")
+    assert.equal(getLocaleSnapshot(), "en:0")
+    const beforeLoadT = boundTForLocale("en")
+    assert.equal(t("跟随系统"), "跟随系统")
+
+    let notified = 0
+    const unsub = subscribeLocale(() => { notified++ })
+    const loaded = await loadEnCatalog()
+    unsub()
+
+    assert.equal(loaded, EN_CATALOG)
+    assert.equal(getLocaleSnapshot(), "en:1")
+    assert.equal(notified, 1)
+    assert.notEqual(boundTForLocale("en"), beforeLoadT)
+    assert.equal(t("跟随系统"), "Follow System")
+  } finally {
+    registerEnCatalog(EN_CATALOG)
     setLocale("zh-CN")
   }
 })

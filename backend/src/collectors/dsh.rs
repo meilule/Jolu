@@ -39,10 +39,10 @@
 //! - 不解析对话正文（`user/message` / `assistant/message` 里都有），`has_source` 给 false
 //! - 解压设上限：解压后的体积可能远大于压缩包，按 [`MAX_DECODED`] 截断而不是把内存吃满
 
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::db::{RequestRecord, Store};
 use crate::sessions::types::SessionItem;
@@ -127,38 +127,110 @@ pub(crate) fn dsh_home(home: &Path) -> PathBuf {
 /// 所以这里自己在字节层面切帧：按 zstd magic（`28 B5 2F FD`）找下一帧起点。
 /// 帧内出现同样四字节的概率极低，且即便误切也只是那一帧解不出来（`Err` 分支跳过），
 /// 不会把整次读取搞坏。
-fn inflate(path: &Path) -> Option<String> {
-    let data = std::fs::read(path).ok()?;
+struct InflatedChunk {
+    data: Vec<u8>,
+    /// 已解码数据中属于「已完整结束的 zstd 帧」的前缀字节长度
+    completed_out_len: usize,
+    /// `input` 内最后一个已完整结束帧的相对结束偏移
+    completed_rel: usize,
+    first_frame_failed: bool,
+}
+
+fn inflate_slice(data: &[u8], max_out: usize, stop_on_trailing_err: bool) -> InflatedChunk {
     let mut out = Vec::new();
     let mut start = 0usize;
-    while start < data.len() && out.len() < MAX_DECODED {
-        let mut decoder = match ruzstd::decoding::StreamingDecoder::new(&data[start..]) {
+    let mut completed_out_len = 0usize;
+    let mut completed_rel = 0usize;
+    let mut had_output = false;
+    let mut first_frame_failed = false;
+
+    while start < data.len() && out.len() < max_out {
+        let next = next_frame(data, start + 4);
+        let slice = match next {
+            Some(end) => &data[start..end],
+            None => &data[start..],
+        };
+        let mut decoder = match ruzstd::decoding::StreamingDecoder::new(slice) {
             Ok(d) => d,
-            Err(_) => break,
+            Err(_) => {
+                if start == 0 && !had_output {
+                    first_frame_failed = true;
+                }
+                if let Some(end) = next {
+                    start = end;
+                    completed_rel = end;
+                    completed_out_len = out.len();
+                    continue;
+                }
+                break;
+            }
         };
         let before = out.len();
         let mut chunk = vec![0u8; 64 * 1024];
+        let mut frame_err = false;
+        let mut hit_cap = false;
         loop {
             match decoder.read(&mut chunk) {
                 Ok(0) => break,
                 Ok(n) => {
-                    out.extend_from_slice(&chunk[..n]);
-                    if out.len() >= MAX_DECODED {
+                    let take = n.min(max_out.saturating_sub(out.len()));
+                    out.extend_from_slice(&chunk[..take]);
+                    if take < n || out.len() >= max_out {
+                        hit_cap = true;
                         break;
                     }
                 }
-                // 单帧读到一半出错：保留已解出的部分，换下一帧继续
-                Err(_) => break,
+                // 单帧读到一半出错：保留已解出的部分；若为尾帧截断，不推进已完成帧偏移
+                Err(_) => {
+                    frame_err = true;
+                    break;
+                }
             }
         }
-        // 这一帧一个字节都没产出：可能是坏数据或已到末尾，别无限循环
-        if out.len() == before {
-            start += 4;
-        } else {
-            start = next_frame(&data, start + 4).unwrap_or(data.len());
+        if out.len() > before {
+            had_output = true;
         }
+        if hit_cap {
+            break;
+        }
+        if frame_err {
+            if start == 0 && out.len() == before {
+                first_frame_failed = true;
+            }
+            if let Some(end) = next {
+                start = end;
+                completed_rel = end;
+                completed_out_len = out.len();
+                continue;
+            }
+            if stop_on_trailing_err {
+                // 截断未完成的尾帧：回退到上一已完整帧，等待写端补齐
+                out.truncate(completed_out_len);
+            }
+            break;
+        }
+        // 本帧完整结束
+        if out.len() == before && next.is_none() {
+            start += 4;
+            continue;
+        }
+        let end = next.unwrap_or(data.len());
+        start = end;
+        completed_rel = end;
+        completed_out_len = out.len();
     }
-    String::from_utf8(out).ok()
+    InflatedChunk {
+        data: out,
+        completed_out_len,
+        completed_rel,
+        first_frame_failed,
+    }
+}
+
+fn inflate(path: &Path) -> Option<String> {
+    let data = std::fs::read(path).ok()?;
+    let inflated = inflate_slice(&data, MAX_DECODED, false);
+    String::from_utf8(inflated.data).ok()
 }
 
 /// 从 `from` 开始找下一个 zstd frame 的起始标记（`28 B5 2F FD`）。
@@ -321,15 +393,6 @@ fn file_stamp(path: &Path) -> (i64, i64) {
     (meta.len() as i64, mtime)
 }
 
-fn save_stamp(conn: &rusqlite::Connection, key: &str, size: i64, time: i64) -> rusqlite::Result<()> {
-    conn.prepare_cached(
-        "INSERT INTO scan_state(path,offset,mtime,parser_initialized) VALUES(?1,?2,?3,1)
-         ON CONFLICT(path) DO UPDATE SET offset=?2,mtime=?3,parser_initialized=1",
-    )?
-    .execute(rusqlite::params![key, size, time])?;
-    Ok(())
-}
-
 struct ParsedDshFile {
     session_id: String,
     cwd: Option<String>,
@@ -391,44 +454,122 @@ fn extract_dsh_model(value: &serde_json::Value) -> Option<String> {
     None
 }
 
-/// 解析 dsh 单个会话文件用于用量入库：**保留主会话与子代理的全部消耗**，并标出 `is_subagent`
-/// 供会话线程页隐藏子代理会话（用量完整、会话列表不刷屏）。
-fn parse_usage_file(path: &Path) -> Option<ParsedDshFile> {
-    let text = inflate(path)?;
-    let mut meta: Option<SessionEvent> = None;
-    let mut is_subagent = false;
-    let mut prev_user_ts: Option<i64> = None;
-    let mut state: Option<&'static str> = None;
-    let mut state_ts: Option<i64> = None;
-    let mut turn_started_ms: Option<i64> = None;
-    let mut records = Vec::new();
-    for (line_idx, line) in text.lines().enumerate() {
+const DSH_SCAN_SCHEMA_VERSION: u8 = 2;
+
+fn normalize_dsh_effort(val: Option<&serde_json::Value>) -> Option<String> {
+    val.and_then(|v| v.as_str())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+}
+
+fn dsh_checkpoint_is_current(cp: &crate::db::ScanCheckpoint) -> bool {
+    cp.parser_extra
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<DshScanState>(raw).ok())
+        .is_some_and(|st| st.schema_version >= DSH_SCAN_SCHEMA_VERSION)
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+struct DshScanState {
+    #[serde(default)]
+    schema_version: u8,
+    frame_offset: i64,
+    total_decoded: usize,
+    session_id: Option<String>,
+    cwd: Option<String>,
+    is_subagent: bool,
+    prev_user_ts: Option<i64>,
+    state: Option<String>,
+    state_ts: Option<i64>,
+    turn_started_ms: Option<i64>,
+    next_line_idx: usize,
+    #[serde(default)]
+    pending_tail: String,
+    #[serde(default)]
+    current_effort: Option<String>,
+}
+
+fn str_to_activity(s: Option<&str>) -> Option<&'static str> {
+    match s {
+        Some("running") => Some("running"),
+        Some("done") => Some("done"),
+        Some("failed") => Some("failed"),
+        _ => None,
+    }
+}
+
+fn parse_dsh_text_chunk(
+    text: &str,
+    st: &mut DshScanState,
+    emit_trailing_without_newline: bool,
+    records: &mut Vec<Record>,
+) {
+    let mut combined;
+    let slice = if st.pending_tail.is_empty() {
+        text
+    } else {
+        combined = std::mem::take(&mut st.pending_tail);
+        combined.push_str(text);
+        combined.as_str()
+    };
+    let (complete_part, tail_part) = if emit_trailing_without_newline || slice.ends_with('\n') {
+        (slice, "")
+    } else if let Some(pos) = slice.rfind('\n') {
+        (&slice[..=pos], &slice[pos + 1..])
+    } else {
+        st.pending_tail = slice.to_string();
+        return;
+    };
+    if !tail_part.is_empty() {
+        st.pending_tail = tail_part.to_string();
+    }
+
+    let mut state = str_to_activity(st.state.as_deref());
+    let lines_iter = complete_part.strip_suffix('\n').unwrap_or(complete_part).split('\n');
+    for line in lines_iter {
+        let line_idx = st.next_line_idx;
+        st.next_line_idx += 1;
+        let line = line.strip_suffix('\r').unwrap_or(line);
         let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else { continue };
         match value.get("type").and_then(|t| t.as_str()) {
             Some("session") => {
                 if let Ok(event) = serde_json::from_value::<SessionEvent>(value) {
-                    is_subagent = event.origin.as_deref() == Some("subagent")
+                    st.is_subagent = event.origin.as_deref() == Some("subagent")
                         || event.parent_session.as_deref().is_some_and(|p| !p.trim().is_empty());
-                    meta = Some(event);
+                    if !event.id.trim().is_empty() {
+                        st.session_id = Some(event.id);
+                    }
+                    if let Some(cwd) = event.cwd.filter(|c| !c.trim().is_empty()) {
+                        st.cwd = Some(cwd);
+                    }
                 }
+            }
+            Some("request/header") => {
+                if value.pointer("/data/header/config").is_some() {
+                    st.current_effort =
+                        normalize_dsh_effort(value.pointer("/data/header/config/reasoningEffort"));
+                }
+            }
+            Some("model/selection") => {
+                st.current_effort = normalize_dsh_effort(value.pointer("/data/reasoningEffort"));
             }
             Some("user/message") => {
                 if let Some(t) = value.get("time").and_then(|v| v.as_i64()).filter(|t| *t > 0) {
-                    prev_user_ts = Some(t);
+                    st.prev_user_ts = Some(t);
                     if state != Some("running") {
-                        turn_started_ms = Some(t);
+                        st.turn_started_ms = Some(t);
                     }
                     state = Some("running");
-                    state_ts = Some(state_ts.map_or(t, |old| old.max(t)));
+                    st.state_ts = Some(st.state_ts.map_or(t, |old| old.max(t)));
                 }
             }
             Some("tool/call" | "tool/result" | "tool_result") => {
                 if let Some(t) = value.get("time").and_then(|v| v.as_i64()).filter(|t| *t > 0) {
                     if state != Some("running") {
-                        turn_started_ms = Some(turn_started_ms.unwrap_or(t));
+                        st.turn_started_ms = Some(st.turn_started_ms.unwrap_or(t));
                     }
                     state = Some("running");
-                    state_ts = Some(state_ts.map_or(t, |old| old.max(t)));
+                    st.state_ts = Some(st.state_ts.map_or(t, |old| old.max(t)));
                 }
             }
             Some("assistant/message") => {
@@ -438,14 +579,14 @@ fn parse_usage_file(path: &Path) -> Option<ParsedDshFile> {
                 let has_tools = dsh_assistant_has_tool_call(&value);
                 state = Some(if has_tools {
                     if state != Some("running") {
-                        turn_started_ms = Some(turn_started_ms.unwrap_or(ts));
+                        st.turn_started_ms = Some(st.turn_started_ms.unwrap_or(ts));
                     }
                     "running"
                 } else {
                     "done"
                 });
-                state_ts = Some(state_ts.map_or(ts, |old| old.max(ts)));
-                let Some(sid) = meta.as_ref().map(|m| m.id.as_str()).filter(|s| !s.trim().is_empty()) else {
+                st.state_ts = Some(st.state_ts.map_or(ts, |old| old.max(ts)));
+                let Some(sid) = st.session_id.as_deref().filter(|s| !s.trim().is_empty()) else {
                     continue;
                 };
                 let Some(usage_val) = value.pointer("/data/usage") else { continue };
@@ -471,7 +612,8 @@ fn parse_usage_file(path: &Path) -> Option<ParsedDshFile> {
                         }
                     })
                 });
-                let duration_ms = prev_user_ts
+                let duration_ms = st
+                    .prev_user_ts
                     .take()
                     .and_then(|start| ts.checked_sub(start))
                     .filter(|d| (100..=3_600_000).contains(d));
@@ -495,7 +637,7 @@ fn parse_usage_file(path: &Path) -> Option<ParsedDshFile> {
                         cache_read_tokens: cache_read,
                         cache_write_tokens: cache_write,
                         total_tokens: total,
-                        effort: None,
+                        effort: st.current_effort.clone(),
                     },
                     input_semantics: semantics,
                     credits: None,
@@ -511,21 +653,123 @@ fn parse_usage_file(path: &Path) -> Option<ParsedDshFile> {
             _ => {}
         }
     }
-    let meta = meta?;
-    if meta.id.trim().is_empty() {
-        return None;
-    }
-    Some(ParsedDshFile {
-        session_id: meta.id,
-        cwd: meta.cwd.filter(|c| !c.trim().is_empty()),
-        is_subagent,
-        records,
-        activity: if is_subagent {
-            None
+    st.state = state.map(str::to_string);
+}
+
+struct IncrementalDshResult {
+    parsed: Option<ParsedDshFile>,
+    checkpoint_extra: Option<String>,
+}
+
+/// 从已完成 zstd 帧位点增量读取 `session.v4.jsonl.zstd`；文件缩短、等长改写或位点处非有效帧头时回退全量重扫。
+fn parse_usage_incremental(
+    path: &Path,
+    size: i64,
+    mtime: i64,
+    saved: Option<&crate::db::ScanCheckpoint>,
+) -> IncrementalDshResult {
+    let prev_state: Option<DshScanState> = saved
+        .filter(|cp| {
+            cp.parser_initialized
+                && !(cp.offset > size || (cp.offset == size && cp.offset > 0 && cp.mtime != mtime))
+        })
+        .and_then(|cp| cp.parser_extra.as_deref())
+        .and_then(|raw| serde_json::from_str::<DshScanState>(raw).ok())
+        .filter(|st| {
+            st.schema_version >= DSH_SCAN_SCHEMA_VERSION
+                && st.frame_offset >= 0
+                && st.frame_offset <= size
+        });
+
+    let (mut st, start_offset) = match prev_state {
+        Some(st) => {
+            let off = st.frame_offset;
+            (st, off)
+        }
+        None => (DshScanState::default(), 0),
+    };
+
+    let read_from_offset = |off: i64| -> Option<Vec<u8>> {
+        let mut f = std::fs::File::open(path).ok()?;
+        if off > 0 {
+            f.seek(SeekFrom::Start(off as u64)).ok()?;
+        }
+        let mut buf = Vec::with_capacity((size - off).max(0) as usize);
+        f.take((size - off).max(0) as u64).read_to_end(&mut buf).ok()?;
+        Some(buf)
+    };
+
+    let mut chunk_bytes = match read_from_offset(start_offset) {
+        Some(b) => b,
+        None => return IncrementalDshResult { parsed: None, checkpoint_extra: None },
+    };
+
+    let remaining_budget = MAX_DECODED.saturating_sub(st.total_decoded);
+    if start_offset > 0 && !chunk_bytes.is_empty() && remaining_budget > 0 {
+        let inflated = inflate_slice(&chunk_bytes, remaining_budget, true);
+        if inflated.first_frame_failed {
+            // 位点处的帧无效（文件可能被同长或扩长重写）：回退到 offset 0 全量重扫
+            st = DshScanState::default();
+            chunk_bytes = match read_from_offset(0) {
+                Some(b) => b,
+                None => return IncrementalDshResult { parsed: None, checkpoint_extra: None },
+            };
         } else {
-            state.zip(state_ts).map(|(st, ts)| (st, ts, turn_started_ms))
-        },
-    })
+            return finish_dsh_incremental(chunk_bytes, inflated, 0, start_offset, st);
+        }
+    } else if start_offset > 0 {
+        // 没有新增已完成帧数据
+        let extra = serde_json::to_string(&st).ok();
+        return IncrementalDshResult { parsed: None, checkpoint_extra: extra };
+    }
+
+    // offset == 0 的全量路径（冷扫描或安全重置）
+    let inflated = inflate_slice(&chunk_bytes, MAX_DECODED, true);
+    finish_dsh_incremental(chunk_bytes, inflated, 0, 0, st)
+}
+
+fn finish_dsh_incremental(
+    _raw: Vec<u8>,
+    inflated: InflatedChunk,
+    _unused: usize,
+    base_offset: i64,
+    mut st: DshScanState,
+) -> IncrementalDshResult {
+    let completed_bytes = &inflated.data[..inflated.completed_out_len];
+    let text = match std::str::from_utf8(completed_bytes) {
+        Ok(s) => s,
+        Err(_) => return IncrementalDshResult { parsed: None, checkpoint_extra: None },
+    };
+    let mut records = Vec::new();
+    let emit_trailing = true;
+    if !text.is_empty() {
+        parse_dsh_text_chunk(text, &mut st, emit_trailing, &mut records);
+    }
+    st.schema_version = DSH_SCAN_SCHEMA_VERSION;
+    st.frame_offset = base_offset + inflated.completed_rel as i64;
+    st.total_decoded = st.total_decoded.saturating_add(inflated.completed_out_len);
+    let extra = serde_json::to_string(&st).ok();
+    let sid = match st.session_id.clone().filter(|s| !s.trim().is_empty()) {
+        Some(s) => s,
+        None => return IncrementalDshResult { parsed: None, checkpoint_extra: extra },
+    };
+    let activity = if st.is_subagent {
+        None
+    } else {
+        str_to_activity(st.state.as_deref())
+            .zip(st.state_ts)
+            .map(|(act, ts)| (act, ts, st.turn_started_ms))
+    };
+    IncrementalDshResult {
+        parsed: Some(ParsedDshFile {
+            session_id: sid,
+            cwd: st.cwd.clone(),
+            is_subagent: st.is_subagent,
+            records,
+            activity,
+        }),
+        checkpoint_extra: extra,
+    }
 }
 
 /// 增量将 DeepSeek Harness 用量（含子代理）与会话元数据写入 `requests` / `sessions`（P2）。
@@ -553,11 +797,27 @@ pub(crate) fn scan_usage(db: &mut impl Store, home: &Path) -> Result<(usize, Vec
             }
             let stamp = file_stamp(&file);
             let key = format!("dsh-usage:{}", file.to_string_lossy());
-            if db.write(|conn| crate::db::get_scan_state(conn, &key) == Some(stamp)) {
-                continue;
+            let saved = db.write(|conn| crate::db::get_scan_checkpoint(conn, &key));
+            if let Some(cp) = saved.as_ref() {
+                if cp.parser_initialized && cp.offset == stamp.0 && cp.mtime == stamp.1 && dsh_checkpoint_is_current(cp) {
+                    continue;
+                }
             }
-            let Some(parsed) = parse_usage_file(&file) else {
-                let _ = db.write(|conn| save_stamp(conn, &key, stamp.0, stamp.1));
+            let res = parse_usage_incremental(&file, stamp.0, stamp.1, saved.as_ref());
+            let Some(parsed) = res.parsed else {
+                let _ = db.write(|conn| {
+                    crate::db::set_scan_checkpoint(
+                        conn,
+                        &key,
+                        &crate::db::ScanCheckpoint {
+                            offset: stamp.0,
+                            mtime: stamp.1,
+                            parser_initialized: true,
+                            parser_extra: res.checkpoint_extra,
+                            ..Default::default()
+                        },
+                    )
+                });
                 continue;
             };
             let prefixed_session = format!("dsh:{}", parsed.session_id);
@@ -582,7 +842,18 @@ pub(crate) fn scan_usage(db: &mut impl Store, home: &Path) -> Result<(usize, Vec
                         crate::db::set_session_activity(&tx, "dsh", &prefixed_session, "done", last_ts)
                             .map_err(|e| e.to_string())?;
                     }
-                    save_stamp(&tx, &key, stamp.0, stamp.1).map_err(|e| e.to_string())?;
+                    crate::db::set_scan_checkpoint(
+                        &tx,
+                        &key,
+                        &crate::db::ScanCheckpoint {
+                            offset: stamp.0,
+                            mtime: stamp.1,
+                            parser_initialized: true,
+                            parser_extra: res.checkpoint_extra.clone(),
+                            ..Default::default()
+                        },
+                    )
+                    .map_err(|e| e.to_string())?;
                     tx.commit().map_err(|e| e.to_string())?;
                     Ok(written)
                 })
@@ -720,6 +991,115 @@ mod tests {
         .unwrap();
         assert_eq!(listed.sessions.len(), 1);
         assert_eq!(listed.sessions[0].session_id, "dsh:root-1");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn dsh_resumes_from_completed_zstd_frame_and_resets_on_shrink() {
+        let root = std::env::temp_dir().join(format!("jolu-dsh-incr-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join(".dsh").join("sessions").join("--proj--").join("root-1");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("session.v4.jsonl.zstd");
+        // 首帧写入（先写 101 字节的子代理单帧，便于后续在 202 -> 189 缩小时直接验证新 usage 入库）
+        std::fs::write(&file, SUB_ZSTD).unwrap();
+
+        let mut db = crate::db::open(Path::new(":memory:")).unwrap();
+        let _ = scan_usage(&mut db, &root).unwrap();
+        let key = format!("dsh-usage:{}", file.to_string_lossy());
+        let cp1 = crate::db::get_scan_checkpoint(&db, &key).unwrap();
+        let st1: DshScanState = serde_json::from_str(cp1.parser_extra.as_deref().unwrap()).unwrap();
+        assert_eq!(st1.frame_offset, SUB_ZSTD.len() as i64);
+        assert_eq!(st1.session_id.as_deref(), Some("sub-1"));
+
+        // 末尾追加不完整 zstd 尾帧：已完成帧位点必须停留在 SUB_ZSTD.len()
+        let mut partial = SUB_ZSTD.to_vec();
+        partial.extend_from_slice(&ROOT_ZSTD[..8]);
+        std::fs::write(&file, &partial).unwrap();
+        let _ = scan_usage(&mut db, &root).unwrap();
+        let cp2 = crate::db::get_scan_checkpoint(&db, &key).unwrap();
+        let st2: DshScanState = serde_json::from_str(cp2.parser_extra.as_deref().unwrap()).unwrap();
+        assert_eq!(st2.frame_offset, SUB_ZSTD.len() as i64, "截断尾帧不能推进 frame_offset");
+
+        // 补齐第二帧后从已完成帧位点恢复，推进到双帧末尾（202 字节）
+        let mut two_frames = SUB_ZSTD.to_vec();
+        two_frames.extend_from_slice(SUB_ZSTD);
+        std::fs::write(&file, &two_frames).unwrap();
+        let _ = scan_usage(&mut db, &root).unwrap();
+        let cp3 = crate::db::get_scan_checkpoint(&db, &key).unwrap();
+        let st3: DshScanState = serde_json::from_str(cp3.parser_extra.as_deref().unwrap()).unwrap();
+        assert_eq!(st3.frame_offset, two_frames.len() as i64);
+
+        // 文件缩短为有效单帧（202 -> 189 字节）：安全回退到 0 从头重扫并入库新会话用量
+        std::fs::write(&file, ROOT_ZSTD).unwrap();
+        let (n4, _) = scan_usage(&mut db, &root).unwrap();
+        assert!(n4 >= 1, "文件缩短后应从头重扫并入库新会话");
+        let cp4 = crate::db::get_scan_checkpoint(&db, &key).unwrap();
+        let st4: DshScanState = serde_json::from_str(cp4.parser_extra.as_deref().unwrap()).unwrap();
+        assert_eq!(st4.frame_offset, ROOT_ZSTD.len() as i64);
+        assert_eq!(st4.session_id.as_deref(), Some("root-1"));
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    fn make_raw_zstd_frame(payload: &[u8]) -> Vec<u8> {
+        let mut out = vec![0x28, 0xB5, 0x2F, 0xFD, 0x00, 0x30];
+        let hdr = 1u32 | ((payload.len() as u32) << 3);
+        out.extend_from_slice(&hdr.to_le_bytes()[..3]);
+        out.extend_from_slice(payload);
+        out
+    }
+
+    #[test]
+    fn dsh_header_and_model_selection_extract_effort_and_v0_checkpoint_backfills() {
+        let root = std::env::temp_dir().join(format!("jolu-dsh-effort-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join(".dsh").join("sessions").join("--proj--").join("dsh-eff-1");
+        let lines = [
+            r#"{"type":"session","version":4,"id":"dsh-eff-1","createdAt":1793859630000,"cwd":"D:\\proj"}"#,
+            r#"{"type":"request/header","data":{"header":{"config":{"provider":"jolu","model":"zcode/GLM-5.3-Flash","reasoningEffort":"max"}}}}"#,
+            r#"{"type":"assistant/message","time":1793859631000,"data":{"message":{"id":"m1","model":"zcode/GLM-5.3-Flash"},"usage":{"inputTokens":100,"outputTokens":20,"cacheReadTokens":0,"totalTokens":120}}}"#,
+            r#"{"type":"model/selection","data":{"provider":"jolu","model":"zcode/GLM-5.3-Flash","reasoningEffort":"medium"}}"#,
+            r#"{"type":"assistant/message","time":1793859632000,"data":{"message":{"id":"m2","model":"zcode/GLM-5.3-Flash"},"usage":{"inputTokens":200,"outputTokens":30,"cacheReadTokens":0,"totalTokens":230}}}"#,
+            r#"{"type":"model/selection","data":{"provider":"jolu","model":"zcode/GLM-5.3-Flash"}}"#,
+            r#"{"type":"assistant/message","time":1793859633000,"data":{"message":{"id":"m3","model":"zcode/GLM-5.3-Flash"},"usage":{"inputTokens":50,"outputTokens":10,"cacheReadTokens":0,"totalTokens":60}}}"#,
+        ]
+        .join("\n");
+        let frame = make_raw_zstd_frame(format!("{lines}\n").as_bytes());
+        write(&dir, &frame);
+
+        let mut db = crate::db::open(Path::new(":memory:")).unwrap();
+        let (n, errs) = scan_usage(&mut db, &root).unwrap();
+        assert!(errs.is_empty(), "{errs:?}");
+        assert_eq!(n, 3);
+
+        let effort_of = |d: &rusqlite::Connection, id: &str| -> Option<String> {
+            d.query_row("SELECT effort FROM requests WHERE dedup_key=?1", [format!("dsh-eff-1:{id}")], |r| r.get(0)).unwrap()
+        };
+        assert_eq!(effort_of(&db, "m1").as_deref(), Some("max"));
+        assert_eq!(effort_of(&db, "m2").as_deref(), Some("medium"));
+        assert_eq!(effort_of(&db, "m3"), None);
+
+        // 模拟老版本 schema_version=0 检查点且库里 effort 为 NULL：文件未变也应重扫一次回填
+        let file = dir.join("session.v4.jsonl.zstd");
+        let key = format!("dsh-usage:{}", file.to_string_lossy());
+        let old_extra = serde_json::json!({
+            "frame_offset": frame.len(),
+            "total_decoded": lines.len() + 1,
+            "session_id": "dsh-eff-1",
+            "next_line_idx": 7
+        })
+        .to_string();
+        db.execute("UPDATE requests SET effort = NULL WHERE platform = 'dsh'", []).unwrap();
+        db.execute("UPDATE scan_state SET parser_extra = ?2 WHERE path = ?1", rusqlite::params![key, old_extra]).unwrap();
+
+        let (re_n, _) = scan_usage(&mut db, &root).unwrap();
+        assert_eq!(re_n, 2, "m1 与 m2 应回填为 max/medium，m3 保持 None 无变更");
+        assert_eq!(effort_of(&db, "m1").as_deref(), Some("max"));
+        assert_eq!(effort_of(&db, "m2").as_deref(), Some("medium"));
+        assert_eq!(effort_of(&db, "m3"), None);
+        assert_eq!(scan_usage(&mut db, &root).unwrap().0, 0, "回填后再次扫描幂等跳过");
+
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

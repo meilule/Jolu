@@ -25,6 +25,8 @@ pub(super) struct Reader {
     first_token_ms: Option<i64>,
     id: String,
     model: String,
+    checked_first: bool,
+    last_checked: std::time::Instant,
 }
 impl Reader {
     pub fn new(
@@ -52,11 +54,18 @@ impl Reader {
                     .unwrap_or_else(|_| chrono::Utc::now().timestamp_micros().to_string())
             ),
             model,
+            checked_first: false,
+            last_checked: std::time::Instant::now(),
         }
     }
     async fn next(&mut self) -> Result<Option<Event>, String> {
-        loop {
+        const CURRENT_RECHECK_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
+        if !self.checked_first {
+            self.checked_first = true;
+            self.last_checked = std::time::Instant::now();
             super::trae::current(&self.deps, &self.entry, &self.secret)?;
+        }
+        loop {
             if let Some(event) = self.queue.pop_front() {
                 return Ok(Some(event));
             }
@@ -68,6 +77,10 @@ impl Reader {
                 Some(Err(_)) => return Err("Trae 回复读取中断".into()),
                 None => self.events.finish()?,
             };
+            if self.last_checked.elapsed() >= CURRENT_RECHECK_INTERVAL {
+                self.last_checked = std::time::Instant::now();
+                super::trae::current(&self.deps, &self.entry, &self.secret)?;
+            }
             self.queue.extend(events);
         }
     }
