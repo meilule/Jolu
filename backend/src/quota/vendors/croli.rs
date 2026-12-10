@@ -10,10 +10,14 @@ use crate::{
     croli_browser_auth::Session,
     croli_device,
     login_detect::LoginDetection,
-    quota::{AccountMetadata, QuotaAmountRange, QuotaState, QuotaWindow},
+    quota::QuotaState,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde_json::Value;
+
+use super::croli_credits::query_credits_with_jwt;
+#[cfg(test)]
+use super::croli_credits::{credits_http_outcome, parse_credits_quota, parse_ledger, with_recent_activity};
 use std::{
     path::{Path, PathBuf},
     time::Duration,
@@ -22,8 +26,10 @@ use std::{
 pub(crate) const GATEWAY_BASE: &str = "https://ds.croli.net/v1";
 pub(crate) const RELAY_SEARCH_URL: &str = "https://api.croli.net/relay/api/relay/search";
 pub(crate) const CREDITS_BALANCE_URL: &str = "https://ds.croli.net/credits/v1/account/balance";
+pub(crate) const CREDITS_LEDGER_URL: &str = "https://ds.croli.net/credits/v1/account/ledger?limit=5";
 pub(crate) const CLERK_TOKEN_URL: &str = "https://clerk.croli.net/oauth/token";
 pub(crate) const CLERK_CLIENT_ID: &str = "znV4SkcUsY1AektQ";
+const CLERK_USERINFO_URL: &str = "https://clerk.croli.net/oauth/userinfo";
 
 const CORE_MODEL_IDS: [&str; 2] = ["DeepSeek-V4.1-Flash", "claude-opus-5.5"];
 const PRIORITY_MODELS: [&str; 8] = [
@@ -246,7 +252,7 @@ pub(crate) fn detect() -> LoginDetection {
     }
 }
 
-fn blocking_client(timeout_secs: u64) -> Result<reqwest::blocking::Client, String> {
+pub(super) fn blocking_client(timeout_secs: u64) -> Result<reqwest::blocking::Client, String> {
     crate::net::blocking_builder()
         .timeout(Duration::from_secs(timeout_secs))
         .redirect(reqwest::redirect::Policy::none())
@@ -254,7 +260,7 @@ fn blocking_client(timeout_secs: u64) -> Result<reqwest::blocking::Client, Strin
         .map_err(|_| "无法创建 Croli HTTP 客户端".into())
 }
 
-fn upstream_error(body: &Value, status: u16) -> String {
+pub(super) fn upstream_error(body: &Value, status: u16) -> String {
     for ptr in ["/error/message", "/message", "/error_msg", "/error"] {
         if let Some(s) = body
             .pointer(ptr)
@@ -631,164 +637,7 @@ pub(crate) fn import_desktop_session() -> Result<ImportedDesktop, String> {
     )
 }
 
-pub(crate) fn parse_credits_quota(body: &Value, account_email: Option<String>) -> QuotaState {
-    let Some(balance) = body.get("balance").and_then(Value::as_f64).filter(|v| v.is_finite())
-    else {
-        return QuotaState::Failed {
-            reason: "Croli 积分接口未返回有效 balance".into(),
-        };
-    };
-
-    let mut windows = Vec::new();
-    let mut ranges = Vec::new();
-    let mut expires_at = None;
-
-    if let Some(trial) = body.get("trial").and_then(Value::as_object) {
-        if trial.get("active").and_then(Value::as_bool) == Some(true) {
-            expires_at = trial
-                .get("endsAt")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string);
-            let limit = trial.get("dailyLimitCredits").and_then(Value::as_f64);
-            let used = trial.get("usedCredits").and_then(Value::as_f64);
-            let remaining = trial.get("remainingCredits").and_then(Value::as_f64);
-            let resets_at = trial
-                .get("nextResetAt")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string);
-            if let (Some(limit), Some(used)) = (limit.filter(|l| *l > 0.0), used) {
-                let pct = ((used / limit) * 100.0).clamp(0.0, 100.0);
-                let rem = remaining.unwrap_or_else(|| (limit - used).max(0.0));
-                windows.push(QuotaWindow {
-                    key: "1d".into(),
-                    window_name: "今日免费额度".into(),
-                    used_percent: Some((pct * 100.0).round() / 100.0),
-                    amount_text: Some(format!("{} / {} 积分", fmt_num(used), fmt_num(limit))),
-                    remaining_text: Some(format!("剩余 {} 积分", fmt_num(rem))),
-                    resets_at: resets_at.clone(),
-                });
-                ranges.push(QuotaAmountRange {
-                    key: "1d".into(),
-                    name: "今日免费额度".into(),
-                    total: Some(limit),
-                    remaining: Some(rem),
-                    unit: "积分".into(),
-                    used: Some(used),
-                    calculated_remaining: None,
-                    unlimited: false,
-                    ends_kind: resets_at.as_ref().map(|_| crate::quota::RangeEnd::Cycle),
-                    ends_at: resets_at,
-                });
-            }
-        }
-    }
-
-    windows.push(QuotaWindow {
-        key: "credits".into(),
-        window_name: "积分余额".into(),
-        used_percent: None,
-        amount_text: Some(format!("{} 积分", fmt_num(balance))),
-        remaining_text: Some(format!("{} 积分", fmt_num(balance))),
-        resets_at: None,
-    });
-    ranges.push(QuotaAmountRange {
-        key: "credits".into(),
-        name: "积分余额".into(),
-        total: None,
-        remaining: Some(balance),
-        unit: "积分".into(),
-        used: None,
-        calculated_remaining: None,
-        unlimited: false,
-        ends_at: None,
-        ends_kind: None,
-    });
-
-    QuotaState::Ok {
-        windows,
-        plan: Some("Croli".into()),
-        account: Some(AccountMetadata {
-            subscription_status: "active",
-            expires_at,
-            subscription_source: "service",
-            observed_at: Some(chrono::Utc::now().to_rfc3339()),
-            reset_credits: None,
-            email: account_email,
-            amount_ranges: Some(ranges),
-        }),
-    }
-}
-
-fn fmt_num(n: f64) -> String {
-    if (n - n.round()).abs() < 1e-6 {
-        format!("{}", n.round() as i64)
-    } else {
-        format!("{n:.2}")
-    }
-}
-
-fn credits_http_outcome(status: u16, body: &Value, account_email: Option<String>) -> QuotaState {
-    match status {
-        200..=299 => parse_credits_quota(body, account_email),
-        401 => QuotaState::Unauthorized {
-            reason: "Croli 账户会话已过期（保存的网关 Key 仍可继续调用模型）".into(),
-        },
-        403 => QuotaState::Forbidden {
-            reason: upstream_error(body, 403),
-        },
-        429 => QuotaState::RateLimited {
-            reason: "Croli 积分查询频率受限，稍后自动重试（不影响模型拉取与对话）".into(),
-        },
-        code => {
-            let msg = upstream_error(body, code);
-            let lower = msg.to_ascii_lowercase();
-            // Croli 积分服务查询其内部 newapi 被限流时会包成 HTTP 503 返回（内含 429 / too many）
-            if lower.contains("429") || lower.contains("too many") || lower.contains("rate limit") {
-                QuotaState::RateLimited {
-                    reason: "Croli 积分服务上游临时限流，稍后自动重试（不影响模型拉取与对话）".into(),
-                }
-            } else {
-                QuotaState::Failed { reason: msg }
-            }
-        }
-    }
-}
-
-fn query_credits_with_jwt(jwt: &str, account_email: Option<String>, url: &str) -> QuotaState {
-    let client = match blocking_client(15) {
-        Ok(c) => c,
-        Err(reason) => return QuotaState::Failed { reason },
-    };
-    let ua = croli_device::client_user_agent_blocking();
-    let resp = match client
-        .get(url)
-        .header("user-agent", &ua)
-        .header("accept", "application/json")
-        .bearer_auth(jwt)
-        .send()
-    {
-        Ok(r) => r,
-        Err(e) => {
-            return QuotaState::Failed {
-                reason: format!("查询 Croli 积分失败：{}", e.without_url()),
-            }
-        }
-    };
-    let status = resp.status();
-    if status.is_redirection() {
-        return QuotaState::Failed {
-            reason: "Croli 积分接口返回异常重定向".into(),
-        };
-    }
-    let body: Value = resp.json().unwrap_or(Value::Null);
-    credits_http_outcome(status.as_u16(), &body, account_email)
-}
-
-fn try_refresh_clerk_session(session: &Session) -> Option<Session> {
+pub(crate) fn try_refresh_clerk_session(session: &Session) -> Option<Session> {
     let mut rt = session
         .refresh_token
         .clone()
@@ -813,18 +662,53 @@ fn try_refresh_clerk_session(session: &Session) -> Option<Session> {
     Some(next)
 }
 
+/// 保存的会话没有账号展示名（导入本机登录态时 JWT 不带邮箱）时，用 Clerk userinfo 补齐。
+/// `sub` 必须与会话的 `user_id` 一致，防止把别人的邮箱写进这个账号。
+pub(crate) fn session_with_account(session: &Session) -> Option<Session> {
+    if session.account.as_deref().is_some_and(|a| !a.trim().is_empty()) {
+        return None;
+    }
+    let jwt = session.access_token.as_deref().filter(|t| !t.trim().is_empty())?;
+    let client = blocking_client(10).ok()?;
+    let ua = croli_device::client_user_agent_blocking();
+    let resp = client
+        .get(CLERK_USERINFO_URL)
+        .header("user-agent", &ua)
+        .header("accept", "application/json")
+        .bearer_auth(jwt)
+        .send()
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let body: Value = resp.json().ok()?;
+    if !session.user_id.is_empty() && body.get("sub").and_then(Value::as_str) != Some(session.user_id.as_str()) {
+        return None;
+    }
+    let account = jwt_account(&body)?;
+    let mut next = session.clone();
+    next.account = Some(account);
+    Some(next)
+}
+
 /// 查积分并在 Clerk 续期时把轮换后的新 `Session` 一并返回，由调用方持久化到数据库，避免单次 refresh_token 丢弃后过期。
 pub(crate) fn authorized_quota_with_refresh(session: &Session) -> (QuotaState, Option<Session>) {
     let now = chrono::Utc::now().timestamp_millis();
     let mut current = session.clone();
     let mut updated: Option<Session> = None;
+    let mut refreshed = false;
     let expired = current.expires_at.is_some_and(|at| at <= now + 30_000)
         || current.access_token.as_deref().map_or(true, |t| t.trim().is_empty());
     if expired {
         if let Some(next) = try_refresh_clerk_session(&current) {
             current = next.clone();
             updated = Some(next);
+            refreshed = true;
         }
+    }
+    if let Some(next) = session_with_account(&current) {
+        current = next.clone();
+        updated = Some(next);
     }
     let Some(jwt) = current.access_token.as_deref() else {
         return (
@@ -835,7 +719,7 @@ pub(crate) fn authorized_quota_with_refresh(session: &Session) -> (QuotaState, O
         );
     };
     let state = query_credits_with_jwt(jwt, current.account.clone(), CREDITS_BALANCE_URL);
-    if matches!(state, QuotaState::Unauthorized { .. }) && updated.is_none() {
+    if matches!(state, QuotaState::Unauthorized { .. }) && !refreshed {
         if let Some(next) = try_refresh_clerk_session(&current) {
             let retried = query_credits_with_jwt(
                 next.access_token.as_deref().unwrap_or_default(),
@@ -1010,5 +894,98 @@ mod tests {
         assert_eq!(windows[1].key, "credits");
         assert_eq!(windows[1].remaining_text.as_deref(), Some("2600 积分"));
         assert_eq!(account.unwrap().email.as_deref(), Some("dev@croli.test"));
+    }
+
+    /// 2026-12-10 真实接口只返回 `{"balance": N}`，没有 `trial`：只显示积分余额，不编造今日免费额度。
+    #[test]
+    fn balance_only_response_shows_just_the_credit_balance() {
+        let QuotaState::Ok { windows, account, .. } = parse_credits_quota(&json!({ "balance": 1323 }), None) else {
+            panic!("应解析为 Ok");
+        };
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0].key, "credits");
+        assert_eq!(windows[0].remaining_text.as_deref(), Some("1323 积分"));
+        let account = account.unwrap();
+        assert_eq!(account.amount_ranges.as_ref().map(Vec::len), Some(1));
+        assert_eq!(account.expires_at, None);
+    }
+
+    #[test]
+    fn zero_and_fractional_balances_are_real_values_and_missing_balance_fails() {
+        let QuotaState::Ok { windows, .. } = parse_credits_quota(&json!({ "balance": 0 }), None) else {
+            panic!("余额为 0 是真实值，不是失败");
+        };
+        assert_eq!(windows[0].remaining_text.as_deref(), Some("0 积分"));
+
+        let QuotaState::Ok { windows, .. } = parse_credits_quota(&json!({ "balance": 12.5 }), None) else {
+            panic!("应解析为 Ok");
+        };
+        assert_eq!(windows[0].remaining_text.as_deref(), Some("12.50 积分"));
+
+        assert!(matches!(parse_credits_quota(&json!({}), None), QuotaState::Failed { .. }));
+        assert!(matches!(parse_credits_quota(&json!({ "balance": "n/a" }), None), QuotaState::Failed { .. }));
+    }
+
+    #[test]
+    fn ended_or_incomplete_trial_adds_no_free_quota_window() {
+        let ended = json!({ "balance": 500, "trial": { "active": false, "dailyLimitCredits": 2000, "usedCredits": 0 } });
+        let QuotaState::Ok { windows, account, .. } = parse_credits_quota(&ended, None) else { panic!() };
+        assert_eq!(windows.len(), 1);
+        assert_eq!(account.unwrap().expires_at, None);
+
+        let no_usage = json!({ "balance": 500, "trial": { "active": true, "dailyLimitCredits": 2000 } });
+        let QuotaState::Ok { windows, .. } = parse_credits_quota(&no_usage, None) else { panic!() };
+        assert_eq!(windows.len(), 1, "缺少已用量时不猜今日额度");
+    }
+
+    #[test]
+    fn ledger_keeps_latest_five_entries_with_known_labels_and_real_amounts() {
+        let body = json!({
+            "items": [
+                { "id": 6, "creditsDelta": 100, "reason": "daily_checkin", "label": "{\"en\":\"Daily check-in\",\"zh-CN\":\"每日签到\"}", "createdAt": "2026-12-10T08:13:46Z" },
+                { "id": 5, "creditsDelta": -30.5, "reason": "usage", "label": "{\"zh-CN\":\"模型调用\",\"en\":\"Usage\"}", "createdAt": "2026-12-10T07:00:00Z" },
+                { "id": 4, "creditsDelta": 2500, "reason": "invite_reward", "createdAt": "2026-11-29T11:06:40Z" },
+                { "id": 3, "creditsDelta": 0, "reason": "ops_task_reward", "createdAt": "2026-11-28T00:00:00Z" },
+                { "id": 2, "creditsDelta": 50, "reason": "something_new", "createdAt": "2026-11-27T00:00:00Z" },
+                { "id": 1, "creditsDelta": 8, "createdAt": "" },
+                { "id": 0, "creditsDelta": 200, "reason": "ops_task_reward", "createdAt": "2026-11-26T00:00:00Z" },
+                { "id": -1, "creditsDelta": 200, "reason": "ops_task_reward", "createdAt": "2026-11-25T00:00:00Z" }
+            ]
+        });
+        let items = parse_ledger(&body);
+        let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+        assert_eq!(labels, ["每日签到", "模型调用", "邀请奖励", "其他入账", "任务奖励"]);
+        assert_eq!(items[0].amount, 100.0);
+        assert_eq!(items[1].amount, -30.5);
+        assert_eq!(items[0].at, "2026-12-10T08:13:46Z");
+        assert!(items.iter().all(|i| i.unit == "积分"), "0 金额与缺时间的条目被跳过，最多 5 条");
+        assert!(parse_ledger(&json!({})).is_empty());
+        assert!(parse_ledger(&json!({ "items": "x" })).is_empty());
+    }
+
+    #[test]
+    fn ledger_is_attached_only_to_successful_quota_and_never_hides_the_balance() {
+        let state = parse_credits_quota(&json!({ "balance": 1423 }), None);
+        let QuotaState::Ok { account, .. } = state else { panic!() };
+        assert!(account.unwrap().recent_activity.is_none(), "解析本身不带账单，由查询流程另行附加");
+        let failed = with_recent_activity(QuotaState::Failed { reason: "x".into() }, "jwt");
+        assert!(matches!(failed, QuotaState::Failed { .. }), "非成功状态原样返回，不额外请求账单");
+    }
+
+    #[test]
+    fn session_with_account_skips_sessions_that_already_have_a_name() {
+        let named = Session {
+            gateway_key: "csk_x".into(),
+            access_token: Some("t".into()),
+            refresh_token: None,
+            expires_at: None,
+            user_id: "user_1".into(),
+            account: Some("dev@croli.test".into()),
+            device_id: None,
+            device_pkcs8: None,
+        };
+        assert!(session_with_account(&named).is_none(), "已有账号名不再请求 userinfo");
+        let no_token = Session { account: None, access_token: None, ..named };
+        assert!(session_with_account(&no_token).is_none(), "没有 access_token 不发请求");
     }
 }

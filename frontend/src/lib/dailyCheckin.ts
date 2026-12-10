@@ -16,6 +16,7 @@ export const CHECKIN_EDITIONS = [
   { id: "minimax-global", platform: "minimax", edition: "global", name: "MiniMax Code", region: i18nKey("国际版"), manual: true, description: i18nKey("每日签到领取 MiniMax 积分，第 4 / 7 天奖励更高") },
   { id: "codearts-cn", platform: "codearts", edition: "cn", name: i18nKey("华为云码道"), region: i18nKey("国内版"), manual: true, description: i18nKey("限时福利 · 每日领取华为云码道积分（北京时间每日更新）") },
   { id: "codearts-global", platform: "codearts", edition: "global", name: i18nKey("华为云码道"), region: i18nKey("国际版"), manual: false, description: i18nKey("华为云码道国际站暂未开放每日积分领取") },
+  { id: "croli-main", platform: "croli", edition: "main", name: "Croli", region: i18nKey("账号登录"), manual: true, description: i18nKey("每日签到领取 Croli 积分，连续签到有额外奖励") },
 ] as const
 export type CheckinEdition = (typeof CHECKIN_EDITIONS)[number]
 

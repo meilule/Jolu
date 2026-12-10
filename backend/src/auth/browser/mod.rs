@@ -177,6 +177,16 @@ pub(crate) fn refresh_bound_sealed(conn: &Connection, id: &str, platform: &str, 
     let changed = conn.execute("UPDATE connections SET secret=?3,masked='已加密保存' WHERE id=?1 AND platform=?2 AND kind='auth' AND secret=?4",
         params![id, platform, sealed, old]).map_err(|_| "无法保存刷新后的授权")?;
     if changed != 1 { return Err("账号授权已被更新，旧请求不会覆盖新登录".into()); }
+    // Croli 导入的会话起初只有用户 ID 兜底名；补到真实账号名后，同步连接的展示名（只改自动生成的兜底名）。
+    if platform == "croli" {
+        if let Some(label) = next.account_label().filter(|l| !l.starts_with("Croli (")) {
+            let label: String = label.chars().take(80).collect();
+            let _ = conn.execute(
+                "UPDATE connections SET account_email=?2, name=CASE WHEN name LIKE 'Croli (%' THEN ?2 ELSE name END WHERE id=?1",
+                params![id, label],
+            );
+        }
+    }
     Ok(sealed)
 }
 

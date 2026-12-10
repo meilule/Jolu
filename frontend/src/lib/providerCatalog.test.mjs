@@ -489,6 +489,7 @@ test("融合目录墙：双区同品牌合为一卡，保留原条目用于连�
   assert.deepEqual(catalog.providerEditionSiblings("volcengine"), [])
   assert.deepEqual(catalog.providerEditionSiblings("xiaomi"), [])
   assert.equal(cards.find((c) => c.key === "xiaomi")?.supportsCheckin, false)
+  assert.equal(cards.find((c) => c.key === "croli")?.supportsCheckin, true, "Croli 后端已实现每日签到")
   assert.equal(cards.find((c) => c.key === "claude")?.supportsCheckin, false)
   assert.equal(cards.find((c) => c.key === "ollama")?.isLocal, true)
   assert.equal(cards.find((c) => c.key === "lmstudio")?.isLocal, true)

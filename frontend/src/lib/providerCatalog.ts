@@ -762,7 +762,7 @@ export const OPENCODE_SERVICES = [
   {id:"openai-compatible",label:i18nKey("自定义 OpenAI 兼容服务"),mode:"apiKey",baseUrl:"",locked:false},
 ] as const
 
-const CHECKIN_PLATFORMS = new Set<PlatformId>(["codearts", "minimax", "qoder", "trae", "workbuddy", "zcode"])
+const CHECKIN_PLATFORMS = new Set<PlatformId>(["codearts", "croli", "minimax", "qoder", "trae", "workbuddy", "zcode"])
 const LOCAL_PROVIDER_IDS = new Set<ProviderId>(["ollama", "lmstudio"])
 
 const EDITION_SHORT_LABELS: Readonly<Partial<Record<ProviderId, string>>> = {

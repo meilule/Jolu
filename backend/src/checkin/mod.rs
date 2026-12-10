@@ -36,6 +36,11 @@ fn native_edition(id: &str, platform: &str) -> Option<&'static str> {
     }
 }
 
+/// 只有一个版本、连接表也不记录版本的平台（Croli：浏览器授权 / 本机导入共用同一套账号体系）。
+fn default_edition(platform: &str) -> Option<&'static str> {
+    (platform == "croli").then_some("main")
+}
+
 fn account_key(platform: &str, edition: &str, identity: &str) -> String {
     let mut hash = Sha256::new();
     for part in [platform, edition, identity] {
@@ -151,7 +156,7 @@ fn overview(conn: &Connection, auto_checkin_enabled: bool) -> Result<Overview, S
             c.kind == "auth"
                 && matches!(
                     c.platform.as_str(),
-                    "workbuddy" | "qoder" | "trae" | "zcode" | "minimax" | "codearts"
+                    "workbuddy" | "qoder" | "trae" | "zcode" | "minimax" | "codearts" | "croli"
                 )
         })
         .map(|c| {
@@ -161,7 +166,7 @@ fn overview(conn: &Connection, auto_checkin_enabled: bool) -> Result<Overview, S
             platform: c.platform.clone(),
             // 原生连接的版本由 id 推导（`monitor:native:zcode:main` → "main"）：
             // 连接表的 edition 列是给浏览器授权分支用的，原生连接一般为空
-            edition: c.edition.clone().or_else(|| native_edition(&c.id, &c.platform).map(str::to_string)),
+            edition: c.edition.clone().or_else(|| native_edition(&c.id, &c.platform).map(str::to_string)).or_else(|| default_edition(&c.platform).map(str::to_string)),
             name: c.name,
             account,
             connection_status: c.status,
@@ -345,6 +350,10 @@ enum Account {
         session: Mutex<crate::codearts_browser_auth::Session>,
         rotated: Mutex<Option<crate::codearts_browser_auth::Session>>,
     },
+    Croli {
+        session: Mutex<crate::croli_browser_auth::Session>,
+        rotated: Mutex<Option<crate::croli_browser_auth::Session>>,
+    },
 }
 impl Account {
     fn account_label(&self) -> Option<&str> {
@@ -356,11 +365,13 @@ impl Account {
             Self::Zcode(_) => None,
             Self::Minimax { session, .. } => session.account.as_deref(),
             Self::Codearts { .. } => None,
+            Self::Croli { .. } => None,
         }
     }
     fn owned_account_label(&self) -> Option<String> {
         match self {
             Self::Codearts { session, .. } => session.lock().ok().and_then(|s| s.account.clone()),
+            Self::Croli { session, .. } => session.lock().ok().and_then(|s| s.account.clone()),
             _ => self.account_label().map(str::to_string),
         }
     }
@@ -374,6 +385,11 @@ impl Account {
                     edition: edition.clone(),
                     session,
                 }),
+            Self::Croli { rotated, .. } => rotated
+                .lock()
+                .ok()
+                .and_then(|mut slot| slot.take())
+                .map(|session| crate::provider_browser_auth::Credential::Croli { session }),
             _ => None,
         }
     }
@@ -387,6 +403,10 @@ impl Account {
             Self::Codearts { session, .. } => session
                 .lock()
                 .map(|s| s.account_id.clone())
+                .unwrap_or_default(),
+            Self::Croli { session, .. } => session
+                .lock()
+                .map(|s| s.user_id.clone())
                 .unwrap_or_default(),
         }
     }
@@ -403,6 +423,18 @@ impl Account {
                     Err(_) => return Outcome::new(State::Failed, "华为云码道会话状态暂不可用"),
                 };
                 let (out, next) = crate::checkin_codearts::status(edition, &current);
+                if let Some(updated) = next {
+                    if let Ok(mut s) = session.lock() { *s = updated.clone(); }
+                    if let Ok(mut r) = rotated.lock() { *r = Some(updated); }
+                }
+                out
+            }
+            Self::Croli { session, rotated } => {
+                let current = match session.lock() {
+                    Ok(s) => s.clone(),
+                    Err(_) => return Outcome::new(State::Failed, "Croli 会话状态暂不可用"),
+                };
+                let (out, next) = crate::checkin_croli::status(&current);
                 if let Some(updated) = next {
                     if let Ok(mut s) = session.lock() { *s = updated.clone(); }
                     if let Ok(mut r) = rotated.lock() { *r = Some(updated); }
@@ -435,6 +467,25 @@ impl Account {
                             Err(_) => return Outcome::new(State::Failed, "华为云码道会话状态暂不可用"),
                         };
                         let (out, next) = crate::checkin_codearts::claim(edition, &current);
+                        if let Some(updated) = next {
+                            if let Ok(mut s) = session.lock() { *s = updated.clone(); }
+                            if let Ok(mut r) = rotated.lock() { *r = Some(updated); }
+                        }
+                        out
+                    },
+                );
+                outcome
+            }
+            Self::Croli { session, rotated } => {
+                let (outcome, _) = perform(
+                    || self.status(),
+                    before_post,
+                    || {
+                        let current = match session.lock() {
+                            Ok(s) => s.clone(),
+                            Err(_) => return Outcome::new(State::Failed, "Croli 会话状态暂不可用"),
+                        };
+                        let (out, next) = crate::checkin_croli::claim(&current);
                         if let Some(updated) = next {
                             if let Ok(mut s) = session.lock() { *s = updated.clone(); }
                             if let Ok(mut r) = rotated.lock() { *r = Some(updated); }
@@ -518,6 +569,13 @@ fn resolve(id: &str, c: &crate::connections::Creds) -> Result<(String, Account),
                 },
             ))
         }
+        crate::provider_browser_auth::Credential::Croli { session } => Ok((
+            "main".into(),
+            Account::Croli {
+                session: Mutex::new(session),
+                rotated: Mutex::new(None),
+            },
+        )),
         _ => Err(Outcome::new(State::Unsupported, "此供应商未提供每日签到")),
     }
 }

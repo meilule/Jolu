@@ -64,6 +64,8 @@ export const checkin: Record<string, string> = {
   "还没有查询过签到状态": "Status not checked yet",
   "华为云码道": "Huawei CodeArts",
   "华为云码道国际站暂未开放每日积分领取": "Daily check-in is not yet open for Huawei CodeArts Global",
+  "账号登录": "Account Sign-in",
+  "每日签到领取 Croli 积分，连续签到有额外奖励": "Daily check-in earns Croli credits, with bonus rewards for streaks",
   "活动礼包检测": "Campaign Pack Check",
   "活动未开放": "Unavailable",
   "活跃任务自动结算": "Auto-credited",

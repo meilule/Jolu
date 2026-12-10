@@ -113,10 +113,22 @@ pub struct AccountMetadata {
     /// 精确额度的原始范围，供需要区分来源与推算值的展示使用。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub amount_ranges: Option<Vec<QuotaAmountRange>>,
+    /// 来源账单里最近几条积分入账 / 消耗记录（原样的数字，不汇总、不推算）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recent_activity: Option<Vec<RecentActivity>>,
+}
+
+/// 账单中的一条记录：`amount` 为正表示入账、为负表示消耗；`at` 是来源原样的 RFC 3339 时间。
+#[derive(Debug, Clone, Serialize)]
+pub struct RecentActivity {
+    pub label: String,
+    pub amount: f64,
+    pub unit: String,
+    pub at: String,
 }
 impl Default for AccountMetadata {
     fn default() -> Self {
-        Self { subscription_status: "unknown", expires_at: None, subscription_source: "unavailable", observed_at: None, reset_credits: None, email: None, amount_ranges: None }
+        Self { subscription_status: "unknown", expires_at: None, subscription_source: "unavailable", observed_at: None, reset_credits: None, email: None, amount_ranges: None, recent_activity: None }
     }
 }
 

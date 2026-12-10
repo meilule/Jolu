@@ -28,7 +28,7 @@ import { PlatformLogo } from "@/components/brand/PlatformLogo"
 import { JoluButton } from "@/components/ui/JoluButton"
 import { ModelPicker } from "@/components/providers/ConnectDialog"
 import { ZcodeBucketQuota } from "@/components/providers/ZcodeBucketQuota"
-import { QuotaPartDetails, QuotaPartList } from "@/components/providers/QuotaPartList"
+import { QuotaPartDetails, QuotaPartList, RecentActivityList } from "@/components/providers/QuotaPartList"
 import { AccountBatchToolbar, BatchAccountDeleteDialog, type BatchAccountTarget } from "@/components/providers/AccountBatchControls"
 import { Tip } from "@/components/ui/Tip"
 import { useToast } from "@/components/ui/Toast"
@@ -772,6 +772,7 @@ function AccountFlipCard({
   const subscription = subscriptionDisplay(quota.state?.state === "ok" ? quota.state.account : null)
   const hasBuckets = account.platformId === "zcode" && policy.windows.some((w) => !isPlanWindowKey(w.key))
   const breakdown = quotaBreakdown(policy.windows, quota.state?.state === "ok" ? quota.state.account?.amount_ranges : null)
+  const recentActivity = quota.state?.state === "ok" ? quota.state.account?.recent_activity ?? [] : []
   const firstWin = policy.windows[0] ?? null
   const secondWin = policy.windows[1] ?? null
   const firstRemaining = firstWin && typeof firstWin.used_percent === "number" && Number.isFinite(firstWin.used_percent)
@@ -1051,6 +1052,7 @@ function AccountFlipCard({
                   <QuotaBar key={w.key} window={w} compact showReset />
                 ))}
                 {breakdown.parts.length > 0 && <QuotaPartList parts={breakdown.parts} />}
+                {recentActivity.length > 0 && <RecentActivityList items={recentActivity} compact />}
               </div>
             ) : (
               <div className="flex flex-1 flex-col items-start justify-center gap-2">
@@ -1283,6 +1285,7 @@ function SubscriptionMetrics({ account, quota, compact = false, limit = 2 }: { a
   const hasBuckets = account.platformId === "zcode" && policy.windows.some((window) => !isPlanWindowKey(window.key))
   const restWindows = hasBuckets ? policy.windows.filter((window) => isPlanWindowKey(window.key)) : windows
   const breakdown = quotaBreakdown(policy.windows, state?.state === "ok" ? state.account?.amount_ranges : null)
+  const recentActivity = state?.state === "ok" ? state.account?.recent_activity ?? [] : []
   return (
     <>
       {policy.plan && !hasBuckets && (compact ? <span className="truncate text-[11px] font-medium leading-4 text-jn-text" title={translateDynamic(policy.plan)}>{translateDynamic(policy.plan)}</span> : <Stat label={t("等级 / 套餐")} value={translateDynamic(policy.plan)} />)}
@@ -1296,6 +1299,7 @@ function SubscriptionMetrics({ account, quota, compact = false, limit = 2 }: { a
       {restWindows.length > 0 && <div className="grid grid-cols-1 gap-2">{restWindows.map((window) => <QuotaBar key={window.key} window={window} compact={compact} showReset={!compact} />)}</div>}
       {/* 详情弹窗：总览之后逐包列出剩余 / 已用 / 总量与截止时间 */}
       {!compact && !hasBuckets && breakdown.parts.length > 0 && <QuotaPartDetails parts={breakdown.parts} />}
+      {!compact && !hasBuckets && recentActivity.length > 0 && <RecentActivityList items={recentActivity} />}
       {!hasBuckets && compact && policy.windows.length > windows.length && <span className="text-[11px] text-jn-text-3">{t("共 {count} 项额度，完整内容见详情", { count: policy.windows.length })}</span>}
       {state?.state !== "ok" && (
         <div className={cn("rounded-lg bg-jn-surface px-2 py-1.5 text-[12px] text-jn-text-3", compact && "line-clamp-2")}>

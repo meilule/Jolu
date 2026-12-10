@@ -403,6 +403,8 @@ export interface AccountQuotaMetadata {
   reset_credits: { available_count: number | null; applicable_available_count: number | null } | null
   /** 来源返回或本机客户端记录的账号邮箱 / 用户名；连接本身没有邮箱时用于展示 */
   email?: string | null
+  /** 来源账单里最近几条入账 / 消耗记录；amount 为正是入账、为负是消耗，at 为来源原样的时间 */
+  recent_activity?: { label: string; amount: number; unit: string; at: string }[] | null
 }
 
 /** 余额查询状态。真实余额为零显示 0.00，查不到才显示「—」 */

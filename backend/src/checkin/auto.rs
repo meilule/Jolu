@@ -28,7 +28,7 @@ pub fn due_slot(date: &str, hour: u32, minute: u32, ran: &HashSet<String>) -> Op
 fn claimable_edition(platform: &str, edition: Option<&str>) -> bool {
     matches!(
         (platform, edition.unwrap_or_default()),
-        ("workbuddy", "cn") | ("qoder", "cn" | "global") | ("trae", "cn") | ("codearts", "cn")
+        ("workbuddy", "cn") | ("qoder", "cn" | "global") | ("trae", "cn") | ("codearts", "cn") | ("croli", "main")
     )
 }
 
@@ -85,7 +85,7 @@ pub(crate) async fn run_patrol(app: &tauri::AppHandle) {
                     && c.auto_checkin
                     && claimable_edition(
                         &c.platform,
-                        c.edition.as_deref().or_else(|| super::native_edition(&c.id, &c.platform)),
+                        c.edition.as_deref().or_else(|| super::native_edition(&c.id, &c.platform)).or_else(|| super::default_edition(&c.platform)),
                     )
             })
             .map(|c| c.id)
@@ -139,6 +139,7 @@ mod tests {
         assert!(claimable_edition("qoder", Some("global")));
         assert!(claimable_edition("workbuddy", Some("cn")));
         assert!(claimable_edition("codearts", Some("cn")));
+        assert!(claimable_edition("croli", Some("main")));
         assert!(!claimable_edition("codearts", Some("global")));
         assert!(!claimable_edition("zcode", Some("main")));
         assert!(!claimable_edition("workbuddy", Some("ai")));

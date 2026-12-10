@@ -68,7 +68,7 @@ pub(crate) use auth::{
     provider_key, qoder_desktop,
 };
 pub(crate) use checkin::vendors::{
-    codearts as checkin_codearts, minimax as checkin_minimax, qoder as checkin_qoder,
+    codearts as checkin_codearts, croli as checkin_croli, minimax as checkin_minimax, qoder as checkin_qoder,
     trae as checkin_trae, workbuddy as checkin_workbuddy, zcode as checkin_zcode,
 };
 pub(crate) use checkin::{self as daily_checkin, stats as checkin_stats, types as checkin_types};

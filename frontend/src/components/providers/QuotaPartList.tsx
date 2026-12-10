@@ -1,6 +1,62 @@
-import { t, translateDynamic, useI18n } from "@/i18n"
+import { i18nKey, t, translateDynamic, useI18n } from "@/i18n"
 import type { QuotaPart } from "@/lib/accountCardPolicy"
+import type { AccountQuotaMetadata } from "@/lib/api"
 import { cn } from "@/lib/utils"
+
+type RecentActivityItem = NonNullable<AccountQuotaMetadata["recent_activity"]>[number]
+
+/** 后端账单给出的中文原因名；登记在这里，英文界面才能经 translateDynamic 找到译文。 */
+export const RECENT_ACTIVITY_LABELS = [
+  i18nKey("注册奖励"), i18nKey("网页注册奖励"), i18nKey("安装奖励"), i18nKey("客户端登录奖励"),
+  i18nKey("邀请奖励"), i18nKey("受邀奖励"), i18nKey("每日签到"), i18nKey("任务奖励"),
+  i18nKey("活动奖励"), i18nKey("连续签到奖励"), i18nKey("其他入账"), i18nKey("其他消耗"),
+] as const
+
+function activityTime(at: string): string {
+  const date = new Date(at)
+  if (!Number.isFinite(date.getTime())) return at
+  const two = (n: number) => String(n).padStart(2, "0")
+  return `${two(date.getMonth() + 1)}-${two(date.getDate())} ${two(date.getHours())}:${two(date.getMinutes())}`
+}
+
+function activityAmount(item: RecentActivityItem, locale: string): string {
+  const sign = item.amount > 0 ? "+" : item.amount < 0 ? "−" : ""
+  return `${sign}${Math.abs(item.amount).toLocaleString(locale, { maximumFractionDigits: 2 })}`
+}
+
+/** 账号卡背面 / 详情里的「最近入账」：来源账单原样的几条记录，入账绿、消耗灰，不汇总不推算。 */
+export function RecentActivityList({ items, compact = false }: { items: readonly RecentActivityItem[]; compact?: boolean }) {
+  const { t, intlLocale } = useI18n()
+  if (items.length === 0) return null
+  return (
+    <section className="flex flex-col gap-1.5" data-recent-activity>
+      <div className={cn("flex items-center gap-1.5 font-semibold", compact ? "text-[9.5px] text-jn-text-3" : "gap-2 text-[12px] text-jn-text")}>
+        <span>{t("最近入账")}</span>
+        <span className={cn("tnum", !compact && "text-[11px] font-medium text-jn-text-3")}>{t("· {count} 条", { count: items.length })}</span>
+        <span className="h-px flex-1 bg-jn-line" />
+      </div>
+      {items.map((item, index) => (
+        <div
+          key={`${item.at}-${index}`}
+          title={`${translateDynamic(item.label)} · ${item.at}`}
+          className={cn(
+            "flex min-w-0 items-baseline justify-between gap-2",
+            compact ? "rounded-[9px] bg-jn-surface px-2 py-1 text-[10.5px]" : "rounded-[12px] border border-jn-line bg-jn-well px-3 py-2 text-[12px]",
+          )}
+        >
+          <span className="flex min-w-0 items-baseline gap-2">
+            <span className="min-w-0 truncate font-medium text-jn-text-2">{translateDynamic(item.label)}</span>
+            <span className="tnum shrink-0 font-mono text-[10px] text-jn-text-3">{activityTime(item.at)}</span>
+          </span>
+          <span className={cn("tnum shrink-0 font-mono font-bold", item.amount > 0 ? "text-jn-primary-ink" : "text-jn-text-3")}>
+            {activityAmount(item, intlLocale)}
+            {item.unit && <span className="ml-0.5 text-[10px] font-normal text-jn-text-3">{translateDynamic(item.unit)}</span>}
+          </span>
+        </div>
+      ))}
+    </section>
+  )
+}
 
 function Meter({ percent, thick = false }: { percent: number; thick?: boolean }) {
   return (
