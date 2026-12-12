@@ -259,9 +259,13 @@ pub(crate) fn restore(text: &str, token: &str, saved: Option<&Value>) -> Result<
     let document = read(text)?;
     let mut models = Vec::with_capacity(document.models.len());
     let mut removed = false;
+    let mut ours_ids = std::collections::BTreeSet::new();
     for entry in document.models {
         if is_ours(&entry, token) {
             removed = true;
+            if let Some(id) = entry.get("id").and_then(Value::as_str) {
+                ours_ids.insert(id.to_string());
+            }
             continue;
         }
         models.push(entry);
@@ -271,9 +275,21 @@ pub(crate) fn restore(text: &str, token: &str, saved: Option<&Value>) -> Result<
     }
     let mut rest = document.rest;
     if let Some(rest) = rest.as_mut() {
-        // `availableModels`：按接线前的原值恢复（我们追加过的 id 必须拿掉）
-        if let Some(original) = saved.and_then(|value| value.get("availableModels")) {
-            rest.insert("availableModels".into(), original.clone());
+        // `availableModels`（深测 F9）：只拿掉我们追加的 id——接线期间用户加的保留。
+        // 接线前就在列表里的、或仍有用户自己同 id 模型的不拿（那是用户的）。
+        let original: Vec<&str> = saved
+            .and_then(|value| value.get("availableModels"))
+            .and_then(Value::as_array)
+            .map(|list| list.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        if let Some(available) = rest.get_mut("availableModels").and_then(Value::as_array_mut) {
+            available.retain(|item| {
+                item.as_str().is_none_or(|id| {
+                    !ours_ids.contains(id)
+                        || original.contains(&id)
+                        || models.iter().any(|entry| entry.get("id").and_then(Value::as_str) == Some(id))
+                })
+            });
         }
     }
     render(Document { models, rest })

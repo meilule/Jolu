@@ -218,6 +218,11 @@ pub(crate) fn restore(text: &str, saved: Option<&Value>) -> Result<String, Strin
                 .collect()
         })
         .unwrap_or_default();
+    // 我们那批条目的地址（同上，删之前记下）：用户自己的条目可能和网关模型同 id，要靠 baseUrl 区分
+    let ours_url = root
+        .pointer("/modelProviders/openai")
+        .and_then(Value::as_array)
+        .and_then(|list| ours_base(list));
     // 1. modelProviders.openai：只剔掉 envKey 是我们的
     if let Some(list) = root.pointer_mut("/modelProviders/openai").and_then(Value::as_array_mut) {
         let before = list.len();
@@ -227,10 +232,12 @@ pub(crate) fn restore(text: &str, saved: Option<&Value>) -> Result<String, Strin
     prune_empty_array(&mut root, &["modelProviders", "openai"]);
     prune_empty_object(&mut root, &["modelProviders"]);
 
-    // 2. env.JOLU_QWEN_API_KEY：用户有原值就放回，否则删掉；env 空了也删
+    // 2. env.JOLU_QWEN_API_KEY：仍是我们写的令牌（或已不在）时，用户有原值就放回，否则删掉；
+    //    接线期间用户自己换成的值不动（深测 F9）；env 空了也删
     {
-        let ours = root.pointer("/env/JOLU_QWEN_API_KEY").and_then(Value::as_str).is_some();
-        if ours || had_ours {
+        let current = root.pointer("/env/JOLU_QWEN_API_KEY").map(|v| v.as_str().map(str::to_string));
+        let token_ours = current.as_ref().is_some_and(|v| v.as_deref().is_some_and(|t| t.trim().starts_with("jolu-")));
+        if token_ours || (current.is_none() && had_ours) {
             match saved_at("env.JOLU_QWEN_API_KEY").and_then(|value| value.as_str().map(str::to_string)) {
                 Some(original) => {
                     if let Some(env) = root.pointer_mut("/env").and_then(Value::as_object_mut) {
@@ -266,19 +273,23 @@ pub(crate) fn restore(text: &str, saved: Option<&Value>) -> Result<String, Strin
     prune_empty_object(&mut root, &["security", "auth"]);
     prune_empty_object(&mut root, &["security"]);
 
-    // 4. model.name / model.baseUrl：仍指向我们写的模型才还原（用户改选了别的就不动）
+    // 4. model.name / model.baseUrl：仍指向我们写的模型才还原（用户改选了别的就不动，深测 F9）
     //
-    // 要区分三种情况（`had_ours` 记的是「这个文件里曾经有我们的条目」）：
-    //   a. 快照里存过 model.name → 接线前用户选的是别的模型，现在这个名是我们写的 → 还原
-    //   b. 快照里没有 + 当前 model.name 在我们的条目名单里 → 我们写的，删干净
-    //   c. 快照里没有 + 当前 model.name 不在我们的名单里 → 用户改选了别的，一行不动
+    // 「指向我们写的」= name 在我们的条目名单里，且 baseUrl 是我们的网关地址（或没写）——
+    // 用户自己的条目可能和网关模型同 id，只看 name 会把用户的选择改回去。
+    // 当前没有 model.name：接线写过它、之后被删，按快照放回。
+    //   a. 指向我们的 + 快照里存过 model.name → 还原
+    //   b. 指向我们的 + 快照里没有 → 删干净
+    //   c. 不指向我们的 → 用户改选了别的，一行不动
     //
-    // `ours_ids` 必须在**删除条目之前**记下来，删完就查不到了。
+    // `ours_ids` / `ours_url` 必须在**删除条目之前**记下来，删完就查不到了。
     if had_ours {
         let current = root.pointer("/model/name").and_then(Value::as_str).map(str::to_string);
-        let current_is_ours = current.as_deref().is_some_and(|name| ours_ids.iter().any(|id| id == name));
+        let current_url = root.pointer("/model/baseUrl").and_then(Value::as_str).map(|url| url.trim().to_string());
+        let url_ours = current_url.is_none() || current_url == ours_url;
+        let current_is_ours = current.as_deref().is_some_and(|name| ours_ids.iter().any(|id| id == name)) && url_ours;
         match saved_at("model.name").and_then(|value| value.as_str().map(str::to_string)) {
-            Some(original) => {
+            Some(original) if current_is_ours || current.is_none() => {
                 if let Some(model_object) = root.pointer_mut("/model").and_then(Value::as_object_mut) {
                     model_object.insert("name".into(), json!(original));
                     match saved_at("model.baseUrl").and_then(|value| value.as_str().map(str::to_string)) {
@@ -298,7 +309,7 @@ pub(crate) fn restore(text: &str, saved: Option<&Value>) -> Result<String, Strin
                 }
             }
             // 用户改选了别的模型：不动
-            None => {}
+            _ => {}
         }
     }
     prune_empty_object(&mut root, &["model"]);

@@ -349,7 +349,8 @@ impl ResolvedTariff {
     }
 }
 
-/// 一条请求的用量。`reasoning` / `tool` 只对 Gemini 参与计价；
+/// 一条请求的用量。`reasoning` / `tool` 只对 Gemini 参与计价（`reasoning` 还要求记录口径的
+/// output 不含思考，见 [`output_excludes_reasoning`]）；
 /// `cache_write_1h` 是 `cache_write` 中的 1h TTL 子集；
 /// `input_semantics` 决定输入是否需要扣减缓存部分。
 #[cfg(test)]
@@ -382,6 +383,23 @@ pub struct AppliedPrice {
     pub billing_mode: String,
     pub long_context: bool,
     pub off_peak: bool,
+    /// 思考 Token 是否另按输出价计入了本次金额（只有 Gemini 原生口径：output 不含思考）
+    pub reasoning_billed: bool,
+    /// 工具调用提示 Token 是否按输入价计入了本次金额（Gemini 价目）
+    pub tool_billed: bool,
+}
+
+/// 记录里的 `output` 是否**不含**思考 Token，需要把 `reasoning` 另按输出价叠加。
+///
+/// 只有 Gemini 原生口径如此：Gemini CLI 本地会话（以及沿用同一会话格式的 Qwen Code）的
+/// `tokens.output` / `candidatesTokenCount` 不含 `thoughts`，思考单列。其余来源的 output 已含思考：
+/// OpenCode 采集时 output = 可见 + reasoning；WorkBuddy / ZCode / Pi 是 OpenAI 口径，
+/// `completion_tokens` 已含 `reasoning_tokens`；网关计量（`budget::UsageMeter`、Gemini 订阅记账）
+/// 入库前就把 thoughts 并进 output、不写 reasoning 列。对这些来源再叠加就是重复计价。
+///
+/// 按平台判定而不按单行标志：小时聚合表按平台分组、不带来源，历史行也无需迁移即按新口径重算。
+pub(crate) fn output_excludes_reasoning(platform: &str) -> bool {
+    matches!(platform, "gemini" | "qwen")
 }
 
 pub struct PriceRequest<'a> {
@@ -564,7 +582,7 @@ impl PriceResolver {
             cache_read,
             cache_write_5m,
             cache_write_1h,
-            req.reasoning.max(0),
+            output_excludes_reasoning(req.platform).then_some(req.reasoning.max(0)),
             req.tool.max(0),
             prompt_tokens,
             prompt_tokens > GEMINI_LONG_PROMPT_TOKENS,
@@ -724,6 +742,8 @@ fn compute_fresh_input(
     }
 }
 
+/// `extra_reasoning`：记录口径的 output 不含思考时为 `Some(思考 Token)`，按输出价叠加（仅 Gemini 价目）；
+/// output 已含思考时为 `None`，不再叠加。
 #[allow(clippy::too_many_arguments)]
 fn compute_tariff_cost(
     tariff: &ResolvedTariff,
@@ -732,7 +752,7 @@ fn compute_tariff_cost(
     cache_read: i64,
     cache_write_5m: i64,
     cache_write_1h: i64,
-    reasoning: i64,
+    extra_reasoning: Option<i64>,
     tool: i64,
     prompt_tokens: i64,
     force_gemini_long: bool,
@@ -812,7 +832,7 @@ fn compute_tariff_cost(
 
     let cost = if tariff.is_gemini {
         let ordinary_input = fresh_input + tool;
-        let total_output = output + reasoning;
+        let total_output = output + extra_reasoning.unwrap_or(0);
         (ordinary_input as f64 * eff_input
             + cache_read as f64 * eff_read
             + cache_write_5m as f64 * write_5m_unit
@@ -842,6 +862,8 @@ fn compute_tariff_cost(
         billing_mode: billing_mode.as_str().into(),
         long_context,
         off_peak,
+        reasoning_billed: tariff.is_gemini && extra_reasoning.is_some(),
+        tool_billed: tariff.is_gemini,
     };
 
     (cost, applied)
@@ -921,7 +943,7 @@ pub fn estimate_usage_at(
         cache_read,
         cache_write_5m,
         cache_write_1h,
-        usage.reasoning.max(0),
+        output_excludes_reasoning(plat).then_some(usage.reasoning.max(0)),
         usage.tool.max(0),
         prompt_tokens,
         usage.long_prompt,
@@ -982,7 +1004,7 @@ pub fn applied_price(
         0,
         0,
         0,
-        0,
+        None,
         0,
         input.max(0),
         input > GEMINI_LONG_PROMPT_TOKENS,
@@ -1596,5 +1618,92 @@ mod tests {
             at: at_utc(2026, 12, 7, 12),
         });
         assert_eq!(r_backfilled.applied.unwrap().source_kind, "builtin");
+    }
+
+    /// B1：只有「output 不含思考」的 Gemini 原生口径（Gemini CLI 本地会话：tokens.output = candidates，
+    /// thoughts 单列）才把 reasoning 按输出价叠加。OpenCode（output = 可见 + 思考）、WorkBuddy / ZCode / Pi
+    /// （OpenAI 口径 completion_tokens 已含 reasoning_tokens）再叠加就是重复计价。
+    #[test]
+    fn reasoning_is_added_only_when_the_record_output_excludes_it() {
+        let db = crate::db::open(std::path::Path::new(":memory:")).unwrap();
+        let mut resolver = PriceResolver::load(&db);
+        let at = at_utc(2026, 11, 3, 12);
+        let mut price = |platform: &str, reasoning: i64| {
+            resolver
+                .price_request(&PriceRequest {
+                    platform,
+                    model: Some("gemini-2.5-pro"),
+                    upstream_model: None,
+                    served_model: None,
+                    connection_id: None,
+                    input_semantics: "excludes_cache",
+                    input: Some(0),
+                    output: Some(1_000_000),
+                    cache_read: Some(0),
+                    cache_write: Some(0),
+                    cache_write_1h: 0,
+                    reasoning,
+                    tool: 0,
+                    at,
+                })
+                .cost
+                .unwrap()
+        };
+        let output_only = price("gemini", 0);
+        assert!(output_only > 0.0);
+        // Gemini CLI 原生口径：candidates 不含 thoughts，要叠加（原有口径保持不变）
+        assert!((price("gemini", 1_000_000) - 2.0 * output_only).abs() < 1e-6, "Gemini 原生口径叠加思考");
+        for platform in ["opencode", "workbuddy", "zcode", "pi"] {
+            let cost = price(platform, 1_000_000);
+            assert!(
+                (cost - output_only).abs() < 1e-6,
+                "{platform} 的 output 已含思考，不能再叠加：{cost} vs {output_only}"
+            );
+        }
+        // 界面费用拆解靠这两个标志决定列不列「思考 / 工具提示」行，必须与金额口径一致
+        let mut applied = |platform: &str| {
+            resolver
+                .price_request(&PriceRequest {
+                    platform,
+                    model: Some("gemini-2.5-pro"),
+                    upstream_model: None,
+                    served_model: None,
+                    connection_id: None,
+                    input_semantics: "excludes_cache",
+                    input: Some(0),
+                    output: Some(1),
+                    cache_read: Some(0),
+                    cache_write: Some(0),
+                    cache_write_1h: 0,
+                    reasoning: 1,
+                    tool: 1,
+                    at,
+                })
+                .applied
+                .unwrap()
+        };
+        let native = applied("gemini");
+        assert!(native.reasoning_billed && native.tool_billed);
+        let opencode = applied("opencode");
+        assert!(!opencode.reasoning_billed && opencode.tool_billed);
+    }
+
+    /// B1：小时聚合（rollup）走 `ResolvedSpec::rollup_cost`，口径必须与逐行计价一致。
+    #[test]
+    fn rollup_cost_uses_the_same_reasoning_rule_as_row_pricing() {
+        let db = crate::db::open(std::path::Path::new(":memory:")).unwrap();
+        let mut resolver = PriceResolver::load(&db);
+        let at = at_utc(2026, 11, 3, 12);
+        let mut rollup = |platform: &str, reasoning: i64| {
+            resolver
+                .resolve_spec(None, platform, Some("gemini-2.5-pro"), None, None)
+                .rollup_cost(at, 0, 0, 1_000_000, 0, 0, 0, reasoning, 0)
+                .unwrap()
+                .0
+        };
+        let output_only = rollup("gemini", 0);
+        assert!((rollup("gemini", 1_000_000) - 2.0 * output_only).abs() < 1e-6);
+        assert!((rollup("opencode", 1_000_000) - output_only).abs() < 1e-6, "OpenCode 聚合也不能重复计思考");
+        assert!((rollup("zcode", 1_000_000) - output_only).abs() < 1e-6);
     }
 }

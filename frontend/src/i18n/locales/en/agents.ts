@@ -18,6 +18,8 @@ export const agents: Record<string, string> = {
 
   // Agent actions & confirm dialogs
   "已接入 {name}": "Connected {name}",
+  "接入 {name} 前请确认": "Confirm before connecting {name}",
+  "仍然接入": "Connect Anyway",
   "断开 {name} 并还原？": "Disconnect {name} and restore config?",
   "只删除 Jolu 写入的键，把你原来的值放回去；接入后你自己改过的值不会被还原。之后它的请求不再经过模型路由。": "Only keys written by Jolu will be removed and original values restored; any manual edits made after connecting are preserved. Requests will no longer pass through Model Routing.",
   "断开并还原": "Disconnect & Restore",

@@ -28,12 +28,12 @@ pub use scheduler::start;
 pub(crate) use scheduler::{
     cmd_action, cmd_create, cmd_delete, cmd_overview, cmd_pick_dir, cmd_quota, cmd_run, cmd_runs,
     cmd_skills, cmd_task, cmd_update, cmd_waiting_connections, current_connection_ids,
-    register_quota_querier, register_tick_hook, shared,
+    register_quota_querier, register_tick_hook, shared, shutdown_runs,
 };
 pub use schema::ensure_schema;
 pub use store::{
     act, apply_account_check, claim_run, create_task, delete_task, due_checks, finish,
-    fire_schedules, notice_for, notices_of, recover, startable, take_resume_confirmed, update_task,
+    fire_schedules, interrupt_running, notice_for, notices_of, recover, startable, take_resume_confirmed, update_task,
     validate, waiting_connections, Event, PendingNotice, Run, Schedule, Task, TaskInput,
 };
 #[cfg(test)]

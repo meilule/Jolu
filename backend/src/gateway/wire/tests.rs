@@ -517,7 +517,8 @@
                 CallerProtocol::Responses,
                 "/v1/responses",
                 r#"{"model":"group/p3-drop","input":"hi","tools":[{"type":"function","name":"shell","parameters":{"type":"object"}},{"type":"web_search"},{"type":"file_search"}]}"#,
-                "web_search、file_search",
+                // web_search 已由网关代搜（responses_search），只剩 file_search 真被省略
+                "file_search",
             ),
             (
                 CallerProtocol::Anthropic,
@@ -776,6 +777,164 @@
         assert!(message["content"][0]["text"].as_str().unwrap().contains("搜索「rust」失败"));
         assert_eq!(message["content"][1]["text"], "没法搜，但我知道");
         assert_eq!((message["usage"]["input_tokens"].as_i64(), message["usage"]["output_tokens"].as_i64()), (Some(30), Some(7)), "用量取两轮之和");
+        match previous {
+            Some(value) => std::env::set_var("JOLU_DATA_DIR", value),
+            None => std::env::remove_var("JOLU_DATA_DIR"),
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Codex 的 web_search 经第三方来源：流式不变，网关代搜、续问一轮，接在同一条流里；回答不插说明。
+    #[tokio::test]
+    async fn responses_web_search_is_executed_by_the_gateway_and_streamed_back() {
+        let dir = std::env::temp_dir().join(format!("jolu-responses-search-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let previous = std::env::var_os("JOLU_DATA_DIR");
+        std::env::set_var("JOLU_DATA_DIR", &dir);
+        let body = axum::body::Bytes::from(serde_json::json!({
+            "model": "m", "stream": true, "input": [{"type": "message", "role": "user", "content": "搜一下"}],
+            "tools": [{"type": "function", "name": "exec_command", "parameters": {}}, {"type": "web_search", "external_web_access": true}]
+        }).to_string());
+        let sent = std::sync::Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+        let record = sent.clone();
+        let response = super::dispatch::with_responses_search(&body, crate::gateway::tool_loop::LOOP_BUDGET, move |round| {
+            let value: serde_json::Value = serde_json::from_slice(&round).unwrap();
+            let first = value["input"].as_array().unwrap().len() == 1;
+            record.lock().unwrap().push(value);
+            async move {
+                if first {
+                    json_response(serde_json::json!({"id": "r1", "status": "completed", "output": [
+                        {"type": "function_call", "id": "fc_0", "call_id": "s1", "name": "web_search", "arguments": "{\"query\":\"rust\"}"}],
+                        "usage": {"input_tokens": 10, "output_tokens": 2}}))
+                } else {
+                    json_response(serde_json::json!({"id": "r2", "status": "completed", "output": [
+                        {"type": "message", "id": "msg_0", "role": "assistant", "content": [{"type": "output_text", "text": "没法搜，但我知道"}]}],
+                        "usage": {"input_tokens": 20, "output_tokens": 5}}))
+                }
+            }
+        })
+        .await;
+        assert_eq!(response.headers().get("content-type").unwrap(), "text/event-stream", "客户端要流式就回 SSE");
+        let text = String::from_utf8(axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap().to_vec()).unwrap();
+        match previous {
+            Some(value) => std::env::set_var("JOLU_DATA_DIR", value),
+            None => std::env::remove_var("JOLU_DATA_DIR"),
+        }
+        let _ = std::fs::remove_dir_all(dir);
+        let sent = sent.lock().unwrap();
+        assert_eq!(sent.len(), 2, "执行后续问一轮");
+        assert_eq!(sent[0]["stream"], true, "流式保持原样，不为接管改成非流式");
+        assert!(sent[0]["tools"].as_array().unwrap().iter().all(|t| t["type"] == "function"), "内置工具换成普通函数");
+        let second = sent[1]["input"].as_array().unwrap();
+        assert_eq!((second[1]["type"].as_str(), second[2]["type"].as_str()), (Some("function_call"), Some("function_call_output")));
+        assert_eq!(second[2]["call_id"], "s1");
+        assert!(second[2]["output"].as_str().unwrap().contains("没有在 Jolu 里配置搜索后端"), "没配置搜索后端如实告诉模型");
+        assert!(!text.contains(r#""name":"web_search""#), "接管的调用不外露给 Codex");
+        let completed = crate::gateway::responses_search::parse_round(text.as_bytes()).unwrap();
+        let output = completed["output"].as_array().unwrap();
+        assert_eq!(output[0]["type"], "web_search_call");
+        assert_eq!(output[0]["status"], "failed", "搜索失败如实标记");
+        assert_eq!(output[1]["content"][0]["text"], "没法搜，但我知道", "回答一字不改");
+        assert_eq!((completed["usage"]["input_tokens"].as_i64(), completed["usage"]["output_tokens"].as_i64()), (Some(30), Some(7)), "用量取两轮之和");
+    }
+
+    /// 模型不搜索：上游回复原样交回（非流式时内容不变，只问一次）。
+    #[tokio::test]
+    async fn responses_web_search_untouched_when_the_model_does_not_search() {
+        let body = axum::body::Bytes::from(r#"{"model":"m","input":"hi","tools":[{"type":"web_search"}]}"#);
+        let upstream = serde_json::json!({"id": "r", "status": "completed", "output": [
+            {"type": "message", "id": "m", "role": "assistant", "content": [{"type": "output_text", "text": "你好"}]}], "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}});
+        let rounds = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let counter = rounds.clone();
+        let reply = upstream.clone();
+        let response = super::dispatch::with_responses_search(&body, crate::gateway::tool_loop::LOOP_BUDGET, move |_| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            let reply = reply.clone();
+            async move { json_response(reply) }
+        })
+        .await;
+        assert_eq!(rounds.load(Ordering::SeqCst), 1);
+        let got: serde_json::Value = serde_json::from_slice(&axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap()).unwrap();
+        assert_eq!(got, upstream, "原样交回");
+    }
+
+    #[tokio::test]
+    async fn responses_without_web_search_go_once_unchanged() {
+        let body = axum::body::Bytes::from(r#"{"model":"m","stream":true,"input":"hi","tools":[{"type":"function","name":"exec_command"}]}"#);
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<axum::body::Bytes>::new()));
+        let record = seen.clone();
+        let response = super::dispatch::with_responses_search(&body, crate::gateway::tool_loop::LOOP_BUDGET, move |round| {
+            record.lock().unwrap().push(round);
+            async { json_response(serde_json::json!({"output": []})) }
+        })
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(seen.lock().unwrap().as_slice(), &[body], "原样只发一次");
+    }
+
+    /// 两轮的 Chat 上游：没见过工具结果时让模型调用 web_search，见过后给出答案；两轮 id 不同。
+    async fn two_round_search_upstream() -> String {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let service = axum::Router::new().fallback(|body: axum::body::Bytes| async move {
+                let request: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+                let answered = request["messages"].as_array().into_iter().flatten().any(|m| m["role"] == "tool");
+                let reply = if answered {
+                    serde_json::json!({"id": "chatcmpl-r2", "object": "chat.completion", "model": "fixture-model",
+                        "choices": [{"index": 0, "message": {"role": "assistant", "content": "答案"}, "finish_reason": "stop"}],
+                        "usage": {"prompt_tokens": 20, "completion_tokens": 5, "total_tokens": 25}})
+                } else {
+                    serde_json::json!({"id": "chatcmpl-r1", "object": "chat.completion", "model": "fixture-model",
+                        "choices": [{"index": 0, "message": {"role": "assistant", "content": null, "tool_calls": [
+                            {"id": "call_s1", "type": "function", "function": {"name": "web_search", "arguments": "{\"query\":\"rust\"}"}}]}, "finish_reason": "tool_calls"}],
+                        "usage": {"prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12}})
+                };
+                axum::response::Response::builder().status(200).header("content-type", "application/json").body(axum::body::Body::from(reply.to_string())).unwrap()
+            });
+            let _ = axum::serve(listener, service).await;
+        });
+        base
+    }
+
+    /// 代搜的每一轮都是一次真实的 API 调用：用量统计要逐轮记上，不能因为循环合并回复而丢账。
+    #[tokio::test]
+    async fn every_search_round_on_an_api_source_is_recorded_in_usage() {
+        let dir = std::env::temp_dir().join(format!("jolu-search-usage-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let previous = std::env::var_os("JOLU_DATA_DIR");
+        std::env::set_var("JOLU_DATA_DIR", &dir);
+        let cases: [(CallerProtocol, &str, &str, serde_json::Value); 2] = [
+            (CallerProtocol::Anthropic, "/v1/messages", "usage-anthropic", serde_json::json!({
+                "model": "group/usage-anthropic", "max_tokens": 64, "messages": [{"role": "user", "content": "搜一下"}],
+                "tools": [{"type": "web_search_20250305", "name": "web_search"}]})),
+            (CallerProtocol::Responses, "/v1/responses", "usage-responses", serde_json::json!({
+                "model": "group/usage-responses", "input": "搜一下", "tools": [{"type": "web_search"}]})),
+        ];
+        for (protocol, path, slug, body) in cases {
+            crate::gateway::route_log::flush();
+            let deps = crate::proxy::test_support::bare_deps();
+            let base = two_round_search_upstream().await;
+            let member = format!("{slug}-src");
+            add_group(&deps, slug, "order", &[(member.as_str(), &base)]);
+            let response = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                handle(protocol, deps.clone(), HeaderMap::new(), axum::body::Bytes::from(body.to_string()), path, None),
+            )
+            .await
+            .expect("请求应在 10 秒内完成");
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            let text = String::from_utf8(axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap().to_vec()).unwrap();
+            assert!(text.contains("答案"), "{path} 拿到第二轮的回答：{text}");
+            crate::gateway::route_log::flush();
+            let rows: i64 = deps
+                .db
+                .lock()
+                .unwrap()
+                .query_row("SELECT COUNT(*) FROM requests WHERE source = 'gateway-api' AND connection_id = ?1", [&member], |r| r.get(0))
+                .unwrap();
+            assert_eq!(rows, 2, "{path}：两轮上游调用各记一条用量");
+        }
         match previous {
             Some(value) => std::env::set_var("JOLU_DATA_DIR", value),
             None => std::env::remove_var("JOLU_DATA_DIR"),
@@ -1528,3 +1687,239 @@
         assert_eq!((calibrated_cnt, snapshot_cnt), (1, 2), "fused stream 完成应写入校准用量，中断丢弃也应写回快照");
     }
 
+
+    // ── 深测 E1：Gemini 原生入口要和 wire 入口一样执行命名客户端 Key 的限制 ──
+
+    async fn spawn_gateway_router(deps: Arc<ProxyDeps>) -> String {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let router = crate::gateway::server::router(deps);
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, router.into_make_service_with_connect_info::<std::net::SocketAddr>()).await;
+        });
+        format!("http://{addr}")
+    }
+
+    /// 起一个严格鉴权网关 + 一个 API 来源 `gem-src`（指向计数上游），签发一把客户端 Key 并设好限制。
+    async fn gemini_gate_fixture(
+        whitelist: Option<Vec<String>>,
+        accounts: Option<Vec<String>>,
+        tokens_per_day: Option<i64>,
+    ) -> (String, String, Arc<std::sync::atomic::AtomicUsize>) {
+        let deps = crate::proxy::test_support::bare_deps();
+        let (base, hits) = counting_upstream(false).await;
+        let key = {
+            let conn = deps.db.lock().unwrap();
+            crate::gateway::budget::init(&conn).unwrap();
+            conn.execute(
+                "INSERT INTO connections(id,platform,kind,name,secret,base_url,protocol,status,serve_enabled,created_ms,slug,models_json)
+                 VALUES('gem-conn','custom','api','gem-src','fixture-token',?1,'openai','connected',1,1,'gem-src','[\"m\"]')",
+                [&base],
+            )
+            .unwrap();
+            let issued = crate::gateway::access::client_key_issue(&conn, "gem-lan", None, None, None, whitelist, false).unwrap();
+            crate::gateway::access::client_key_set_limits(
+                &conn,
+                "gem-lan",
+                &crate::gateway::budget::KeyBudget { tokens_per_day, ..Default::default() },
+                accounts,
+            )
+            .unwrap();
+            issued.key
+        };
+        deps.runtime_state.warm(&deps.db);
+        (spawn_gateway_router(deps).await, key, hits)
+    }
+
+    async fn gemini_generate(gw: &str, key: &str) -> u16 {
+        reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .post(format!("{gw}/v1beta/models/gem-src/m:generateContent"))
+            .header("x-goog-api-key", key)
+            .header("content-type", "application/json")
+            .body(r#"{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}"#)
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16()
+    }
+
+    #[tokio::test]
+    async fn gemini_entry_enforces_client_key_whitelist_scope_and_budget() {
+        let cases: [(&str, Option<Vec<String>>, Option<Vec<String>>, Option<i64>, u16); 3] = [
+            ("模型白名单外", Some(vec!["other-src/m".into()]), None, None, 403),
+            ("账号范围外", None, Some(vec!["some-other-connection".into()]), None, 403),
+            ("Token 上限不够", None, None, Some(1), 429),
+        ];
+        for (label, whitelist, accounts, tokens, expected) in cases {
+            let (gw, key, hits) = gemini_gate_fixture(whitelist, accounts, tokens).await;
+            assert_eq!(gemini_generate(&gw, &key).await, expected, "{label}");
+            assert_eq!(hits.load(Ordering::SeqCst), 0, "{label}：被拒的请求不能打到上游");
+        }
+    }
+
+    /// 反面：没有被限制住的 Key 照常可用（不能误伤正常客户端）。
+    #[tokio::test]
+    async fn gemini_entry_still_serves_an_allowed_client_key() {
+        let (gw, key, hits) = gemini_gate_fixture(Some(vec!["gem-src/m".into()]), Some(vec!["gem-conn".into()]), Some(1_000_000)).await;
+        assert_eq!(gemini_generate(&gw, &key).await, 200);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    // ── 深测 E9 / E10：网关代搜的多轮不算「转移」、请求数按一次计、上下文按首轮校准 ──
+
+    async fn run_search_request(protocol: CallerProtocol, slug: &str, session: &str) -> Arc<ProxyDeps> {
+        crate::gateway::route_log::flush();
+        let deps = crate::proxy::test_support::bare_deps();
+        let base = two_round_search_upstream().await;
+        let member = format!("{slug}-src");
+        add_group(&deps, slug, "order", &[(member.as_str(), &base)]);
+        let mut headers = HeaderMap::new();
+        headers.insert("x-jolu-session", session.parse().unwrap());
+        let (path, body) = match protocol {
+            CallerProtocol::Anthropic => ("/v1/messages", serde_json::json!({"model": format!("group/{slug}"), "max_tokens": 64,
+                "messages": [{"role": "user", "content": "搜一下"}], "tools": [{"type": "web_search_20250305", "name": "web_search"}]})),
+            _ => ("/v1/responses", serde_json::json!({"model": format!("group/{slug}"), "input": "搜一下", "tools": [{"type": "web_search"}]})),
+        };
+        let response = handle(protocol, deps.clone(), headers, axum::body::Bytes::from(body.to_string()), path, None).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let _ = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        crate::gateway::route_log::flush();
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        crate::gateway::route_log::flush();
+        deps
+    }
+
+    #[tokio::test]
+    async fn search_rounds_are_not_reroutes_and_calibrate_context_with_the_first_round() {
+        let dir = std::env::temp_dir().join(format!("jolu-search-e9-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let previous = std::env::var_os("JOLU_DATA_DIR");
+        std::env::set_var("JOLU_DATA_DIR", &dir);
+        for (protocol, slug) in [(CallerProtocol::Anthropic, "e9-anthropic"), (CallerProtocol::Responses, "e9-responses")] {
+            let deps = run_search_request(protocol, slug, &format!("{slug}-session")).await;
+            let conn = deps.db.lock().unwrap();
+            let now = chrono::Local::now().timestamp_millis();
+            let day = crate::gateway::route_log::day_overview(&conn, now - 60_000, 0, now + 60_000).unwrap();
+            assert_eq!((day.today, day.reroutes), (1, 0), "{slug}：一次请求、没有转移");
+            let distinct: i64 = conn
+                .query_row("SELECT COUNT(DISTINCT request_uid) FROM gateway_route_log WHERE result = 'ok'", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(distinct, 1, "{slug}：两轮流水共用一个请求标识");
+            let inputs: Vec<Option<i64>> = conn
+                .prepare("SELECT input_tokens FROM gateway_context_snapshot")
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap();
+            assert!(!inputs.is_empty(), "{slug}：应建有上下文快照");
+            assert!(inputs.iter().all(|input| *input == Some(10)), "{slug}：上下文按首轮输入 10 校准，不是两轮之和 30：{inputs:?}");
+        }
+        match previous {
+            Some(value) => std::env::set_var("JOLU_DATA_DIR", value),
+            None => std::env::remove_var("JOLU_DATA_DIR"),
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // ===== P1 组 4 回归测试（E2 分组兜底排除暂停来源、E5 取消请求释放 Token 预扣），取自深测复现 =====
+
+    /// 慢上游：先睡 `delay_ms` 再给 200 Chat JSON。
+    async fn e_slow_upstream(delay_ms: u64) -> String {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let service = axum::Router::new().fallback(move || async move {
+                tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                axum::response::Response::builder()
+                    .status(200)
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(
+                        r#"{"id":"chatcmpl-e","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":1,"total_tokens":6}}"#,
+                    ))
+                    .unwrap()
+            });
+            let _ = axum::serve(listener, service).await;
+        });
+        base
+    }
+
+    async fn e_spawn_gateway(deps: Arc<ProxyDeps>) -> String {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let router = crate::gateway::server::router(deps);
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, router.into_make_service_with_connect_info::<std::net::SocketAddr>()).await;
+        });
+        format!("http://{addr}")
+    }
+
+    /// E-2：分组成员指向一个被用户「暂停」的来源时，分组仍把请求发给它。
+    #[tokio::test]
+    async fn e_group_sends_requests_to_a_paused_source() {
+        crate::gateway::route_log::flush();
+        let deps = crate::proxy::test_support::bare_deps();
+        let (paused_base, paused_hits) = counting_upstream(false).await;
+        let (ok_base, ok_hits) = counting_upstream(false).await;
+        add_group(&deps, "e-paused", "order", &[("e-p", &paused_base), ("e-q", &ok_base)]);
+        deps.db.lock().unwrap().execute("UPDATE connections SET status='paused' WHERE id='e-p'", []).unwrap();
+        crate::gateway::runtime_state::invalidate_global();
+        let response = send_chat(&deps, "e-paused", None, false).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let (p, q) = (paused_hits.load(std::sync::atomic::Ordering::SeqCst), ok_hits.load(std::sync::atomic::Ordering::SeqCst));
+        eprintln!("E-2 paused_hits={p} ok_hits={q}");
+        assert_eq!(p, 0, "用户暂停的来源不应再收到请求");
+        assert_eq!(q, 1);
+    }
+
+    /// E-3：命名 Key 的 Token 预扣在请求被取消（客户端断开 / handler future 被 drop）时不回冲，
+    /// 在途额度永久挂到当天结束，后续请求被 429 拒绝。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn e_cancelled_request_leaks_token_reservation() {
+        let deps = crate::proxy::test_support::bare_deps();
+        let base = e_slow_upstream(2_000).await;
+        let key = {
+            let conn = deps.db.lock().unwrap();
+            crate::gateway::budget::init(&conn).unwrap();
+            conn.execute(
+                "INSERT INTO connections(id,platform,kind,name,secret,base_url,protocol,status,serve_enabled,created_ms,slug,models_json)
+                 VALUES('e-slow','custom','api','e-slow','fixture-token',?1,'openai','connected',1,1,'slow-src','[\"m\"]')",
+                [&base],
+            ).unwrap();
+            let issued = crate::gateway::access::client_key_issue(&conn, "e-budget", None, None, None, None, false).unwrap();
+            // 每日 1500 Token：一次请求预扣约 1000+（max_tokens=1000），两次同时在途会超
+            crate::gateway::access::client_key_set_limits(
+                &conn,
+                "e-budget",
+                &crate::gateway::budget::KeyBudget { tokens_per_day: Some(1500), ..Default::default() },
+                None,
+            ).unwrap();
+            issued.key
+        };
+        deps.runtime_state.warm(&deps.db);
+        let gw = e_spawn_gateway(deps.clone()).await;
+        let body = r#"{"model":"slow-src/m","max_tokens":1000,"messages":[{"role":"user","content":"hi"}]}"#;
+        // 1) 客户端 300ms 后放弃（真实 HTTP 断开）
+        let impatient = reqwest::Client::builder().no_proxy().timeout(std::time::Duration::from_millis(300)).build().unwrap();
+        let first = impatient.post(format!("{gw}/v1/chat/completions"))
+            .header("authorization", format!("Bearer {key}"))
+            .header("content-type", "application/json")
+            .body(body).send().await;
+        assert!(first.is_err(), "客户端应超时断开");
+        // 等上游那 2 秒过去，确保不是「还在途」
+        tokio::time::sleep(std::time::Duration::from_millis(2_500)).await;
+        // 2) 同一把 Key 再发一次（耐心客户端）
+        let patient = reqwest::Client::builder().no_proxy().build().unwrap();
+        let second = patient.post(format!("{gw}/v1/chat/completions"))
+            .header("authorization", format!("Bearer {key}"))
+            .header("content-type", "application/json")
+            .body(body).send().await.unwrap();
+        let status = second.status().as_u16();
+        let text = second.text().await.unwrap_or_default();
+        eprintln!("E-3 second={status} body={text}");
+        assert_ne!(status, 429, "第一次请求已结束，不应还占着在途额度：{text}");
+    }

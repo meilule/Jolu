@@ -5,6 +5,9 @@ use rusqlite::Connection;
 use serde::Serialize;
 use std::collections::HashSet;
 
+/// MiniMax 已落库的旧周期键前缀（7 日面板的循环序号，不是日期）。
+const MINIMAX_LEGACY_PERIOD: &str = "minimax-day-";
+
 #[derive(Debug, Serialize)]
 pub(crate) struct CheckinStatistics {
     pub has_records: bool,
@@ -66,6 +69,9 @@ pub(crate) fn read(
             .as_deref()
             .filter(|value| !value.trim().is_empty())
         {
+            // MiniMax 旧记录用 7 日循环序号作周期键，第二周起会与上周同序号撞键被吞掉；
+            // 改按记录的北京日期，与新格式 `minimax-YYYY-MM-DD` 同口径，升级当天新旧两条也只算一次。
+            Some(value) if value.starts_with(MINIMAX_LEGACY_PERIOD) => (true, format!("minimax-{day}")),
             Some(value) => (true, value.to_owned()),
             None => (false, day.to_string()),
         };
@@ -498,6 +504,28 @@ mod tests {
         assert_eq!((other.all.days, other.all.reward), (1, Some(900.0)));
         let serialized = serde_json::to_string(&stats).unwrap();
         assert!(!serialized.contains("account-a") && !serialized.contains("same-connection"));
+    }
+
+    /// A3：MiniMax 旧记录的周期键是 7 日循环序号，第二周同一序号不能被当成同一周期吞掉；
+    /// 新旧格式在同一天要合并成一次。
+    #[test]
+    fn minimax_legacy_cycle_keys_count_by_record_date() {
+        let conn = database();
+        for (when, period) in [
+            ("2026-11-30T09:00:00+08:00", "minimax-day-1"),
+            ("2026-11-30T21:00:00+08:00", "minimax-day-1"),
+            ("2026-12-07T09:00:00+08:00", "minimax-day-1"),
+            ("2026-12-08T09:00:00+08:00", "minimax-day-2"),
+            // 升级当天：先有旧格式记录，刷新后又写入新格式，仍是同一天
+            ("2026-12-08T10:00:00+08:00", "minimax-2026-12-08"),
+            ("2026-12-09T09:00:00+08:00", "minimax-2026-12-09"),
+        ] {
+            insert(&conn, "a", "account", when, State::Claimed, Some(10.0), Some(period), "积分");
+        }
+        let stats = read(&conn, "account", ms("2026-12-09T12:00:00+08:00")).unwrap();
+        assert_eq!((stats.week.days, stats.week.reward), (3, Some(30.0)));
+        assert_eq!((stats.month.days, stats.month.reward), (3, Some(30.0)));
+        assert_eq!((stats.all.days, stats.all.reward), (4, Some(40.0)));
     }
 
     #[test]

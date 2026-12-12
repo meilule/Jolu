@@ -254,9 +254,12 @@ pub(crate) fn mcp_save_projects(
     projects: Vec<String>,
 ) -> Result<Vec<mcp::McpProjectEntry>, String> {
     let dir = crate::skills::data_dir(&app)?;
-    let mut cfg = crate::skills::load_config(&dir);
-    crate::skills::set_projects_with(&mut cfg, projects)?;
-    crate::skills::save_config(&dir, &cfg)?;
+    // 与 Skills 页共用 skills.json：在同一把锁里重新读取后再改（深测 D3）
+    let cfg = crate::skills::with_config(&dir, crate::skills::Config::default(), |cfg| {
+        crate::skills::set_projects_with(cfg, projects)?;
+        crate::skills::save_config(&dir, cfg)?;
+        Ok(cfg.clone())
+    })?;
     let db = app.state::<Db>();
     let conn = db.0.lock().map_err(|_| "数据库不可用".to_string())?;
     let list = mcp::store::collect_projects(&conn, &cfg.projects);

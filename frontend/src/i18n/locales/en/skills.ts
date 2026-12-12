@@ -70,6 +70,7 @@ export const skills: Record<string, string> = {
   "说明需要交付的结果。": "Describe the expected deliverables.",
 
   // SkillsView.tsx
+  "无法编辑 {name}": "Cannot edit {name}",
   "已从 Jolu 停用区移回原目录": "Moved back from Jolu disabled folder to original directory",
   "已先备份，再移到 Jolu 停用区；同名副本不受影响": "Backed up and moved to Jolu disabled folder; same-name copies unaffected",
   "按这份 SKILL.md 的路径写入 config.toml，修改前已备份": "Updated config.toml by this SKILL.md path (backed up before writing)",
@@ -181,6 +182,7 @@ export const skills: Record<string, string> = {
   "二进制文件不预览（{size}）": "Binary file cannot be previewed ({size})",
   "二进制文件不预览": "Binary file cannot be previewed",
   "文件较大，只显示前 512 KB": "File is large; showing first 512 KB only",
+  "SKILL.md 超过 512 KB，Jolu 只能读取前 512 KB，为避免截断保存不能在这里编辑；请用外部编辑器修改": "SKILL.md exceeds 512 KB. Jolu can only read the first 512 KB, so editing here is disabled to avoid truncating the file; please edit it in an external editor",
   "启用不代表立即执行。保存或启停后的生效时机以工具自身的加载规则为准。": "Enabling does not run the skill immediately. Activation timing follows each tool's loading rules.",
 
   // SkillEditor.tsx
@@ -193,6 +195,7 @@ export const skills: Record<string, string> = {
   "删除 {removed} 行 · 新增 {added} 行": "{removed} line(s) removed · {added} line(s) added",
   "两个版本内容相同": "Both versions are identical",
   "磁盘上的文件超过 512 KB，只对比了前 512 KB；为避免丢失内容，不能直接使用磁盘版本。": "The file on disk exceeds 512 KB; only the first 512 KB was compared. Using the disk version is disabled to prevent data loss.",
+  "文件超过 512 KB，不能在这里编辑": "File exceeds 512 KB and cannot be edited here",
   "删除：": "Removed: ",
   "新增：": "Added: ",
   "名称只能使用小写字母、数字和连字符，最长 64 位": "Name may only contain lowercase letters, numbers, and hyphens (max 64 chars)",

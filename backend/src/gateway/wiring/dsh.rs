@@ -97,7 +97,7 @@ pub(crate) type DshItem = crate::gateway::yaml_lines::Item;
 
 // 薄转发：本文件 30+ 处调用点沿用原名字，实现都在 `yaml_lines`（抽出来给后续工具复用）。
 fn dsh_parse(text: &str) -> (Vec<String>, Vec<DshItem>) { crate::gateway::yaml_lines::parse(text) }
-fn dsh_join(head: &[String], items: &[DshItem]) -> String { crate::gateway::yaml_lines::join(head, items) }
+fn dsh_join(head: &[String], items: &[DshItem], indent: usize) -> String { crate::gateway::yaml_lines::join_indented(head, items, indent) }
 fn dsh_find(items: &[DshItem], id: &str) -> Option<usize> { crate::gateway::yaml_lines::find(items, id) }
 fn dsh_block_range(lines: &[String], indent: usize, key: &str) -> Option<(usize, usize)> { crate::gateway::yaml_lines::block_range(lines, indent, key) }
 
@@ -376,7 +376,7 @@ pub(crate) fn dsh_patch_wire(text: &str, base: &str, model: &str, models: &[Zcod
         }
     }
     dsh_put_default(&mut items, model);
-    Ok(dsh_join(&head, &items))
+    Ok(dsh_join(&head, &items, crate::gateway::yaml_lines::item_indent(text)))
 }
 
 /// dsh 的接线快照：agent-default-model 条目原行块 + providers.jolu 原行块。
@@ -449,7 +449,7 @@ pub(crate) fn dsh_patch_restore(text: &str, saved: Option<&serde_json::Value>) -
             }
         }
     }
-    Ok(dsh_join(&head, &items))
+    Ok(dsh_join(&head, &items, crate::gateway::yaml_lines::item_indent(text)))
 }
 
 /// dsh 的令牌读取：`.env` 里的 `JOLU_API_KEY`（wire 时写入）。
@@ -763,6 +763,33 @@ mod tests {
         ].join("\n")
     }
 
+    /// 深测 F4：条目里的紧凑序列（`tags:` 下一行 `  - mine`）不能被切成新条目；接线后结构合法、断开后原样。
+    #[test]
+    fn compact_nested_sequence_is_not_split_into_items() {
+        let original = "- id: llm-pi-ai\n  name: \"@deepseek-ai/dsh-llm-pi-ai\"\n  tags:\n  - mine\n  config:\n    providers:\n      deepseek:\n        apiKeyEnv: DEEPSEEK_API_KEY\n";
+        let (_, items) = dsh_parse(original);
+        assert_eq!(items.len(), 1, "只有一个顶层条目");
+        let wired = dsh_patch_wire(original, "http://127.0.0.1:12731", "zcode/GLM-5.3-Flash", &catalog()).unwrap();
+        assert_eq!(wired.matches("\n  config:").count(), 2, "llm-pi-ai 与新加的 agent-default-model 各一个 config，不重复：\n{wired}");
+        assert!(wired.contains("  tags:\n  - mine\n  config:"), "tags 与其列表项不被拆开：\n{wired}");
+        let snap = dsh_snapshot(original, 12731);
+        let back = dsh_patch_restore(&wired, snap.as_ref()).unwrap();
+        assert_eq!(back, original);
+    }
+
+    /// 深测 F4：顶层序列整体缩进两格时，新条目也按两格写，不能出现第 0 列的 `- id:`。
+    #[test]
+    fn indented_top_level_sequence_keeps_its_indent() {
+        let original = "# 用户注释\n  - id: some-plugin\n    name: \"@x/plugin\"\n    config:\n      a: 1\n";
+        let wired = dsh_patch_wire(original, "http://127.0.0.1:12731", "zcode/GLM-5.3-Flash", &catalog()).unwrap();
+        assert!(!wired.lines().any(|line| line.starts_with("- ")), "没有第 0 列条目：\n{wired}");
+        assert!(wired.contains("\n  - id: llm-pi-ai") && wired.contains("\n  - id: agent-default-model"), "{wired}");
+        assert!(wired.contains("\n    config:\n      providers:\n"), "条目内的键随条目缩进：\n{wired}");
+        assert!(wired.starts_with("# 用户注释\n  - id: some-plugin\n    name:"), "用户原有条目一字不改：\n{wired}");
+        let snap = dsh_snapshot(original, 12731);
+        assert_eq!(dsh_patch_restore(&wired, snap.as_ref()).unwrap(), original);
+    }
+
     fn catalog() -> Vec<ZcodeModel> {
         vec![ZcodeModel { id: "zcode/GLM-5.3-Flash".into(), name: "GLM-5.3-Flash".into(), context: 200_000, output: 32_768, image: true }]
     }
@@ -775,7 +802,7 @@ mod tests {
         assert_eq!(items.len(), 3, "三个条目：ui-theme / agent-default-model / llm-pi-ai");
         assert_eq!(dsh_find(&items, "llm-pi-ai"), Some(2));
         // 拼回去要逐字还原（行级拼接的底线；dsh_join 保证文件以换行结尾）
-        assert_eq!(dsh_join(&head, &items), text + "
+        assert_eq!(dsh_join(&head, &items, 0), text + "
 ");
     }
 

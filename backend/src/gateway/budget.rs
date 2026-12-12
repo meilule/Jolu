@@ -217,7 +217,11 @@ pub(crate) fn finish_pending_spend(name: &str, day: &str, tokens: i64, cost_micr
     }
 }
 
+/// 把这次预扣从在途里扣掉。只生效一次：结算与 [`Drop`] 都会调它，重复调用不会多扣别的请求的在途。
 pub(crate) fn release_reservation_inflight(reservation: &Reservation) {
+    if reservation.released.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
     if let Ok(mut map) = INFLIGHT.lock() {
         let key = (reservation.name.clone(), reservation.day.clone());
         if let Some(pending) = map.get_mut(&key) {
@@ -251,13 +255,29 @@ pub(crate) fn pending_spend(
 }
 
 /// 一次预扣；回冲时按它把在途额度换成实际用量。
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(crate) struct Reservation {
     pub name: String,
     pub day: String,
     pub estimate: i64,
     /// 计价用：实际路由到的平台与模型（没路由成功则为空，不计费用）
     pub routed: Routed,
+    /// 在途额度已释放（结算或被丢弃时置位）
+    released: std::sync::atomic::AtomicBool,
+}
+
+impl Reservation {
+    fn new(name: &str, day: String, estimate: i64, routed: Routed) -> Self {
+        Self { name: name.to_string(), day, estimate, routed, released: std::sync::atomic::AtomicBool::new(false) }
+    }
+}
+
+impl Drop for Reservation {
+    /// 请求被取消（客户端在等响应头时断开，handler future 被丢弃）而没走到结算：只释放在途额度、不记花费（深测 E5）。
+    /// 正常结算已在 [`settle_from_meter`] 里释放过，这里不会重复。
+    fn drop(&mut self) {
+        release_reservation_inflight(self);
+    }
 }
 
 #[cfg(test)]
@@ -326,7 +346,7 @@ pub(crate) fn reserve(
         }
     }
     *map.entry((name.to_string(), day.clone())).or_insert(0) += estimate;
-    Ok(Some(Reservation { name: name.to_string(), day, estimate, routed }))
+    Ok(Some(Reservation::new(name, day, estimate, routed)))
 }
 
 /// 基于无锁快照预扣命名 Key 预算（不触碰数据库锁）。
@@ -373,7 +393,7 @@ pub(crate) fn reserve_from_snapshot(
         }
     }
     *map.entry((name.to_string(), day.clone())).or_insert(0) += estimate;
-    Ok(Some(Reservation { name: name.to_string(), day, estimate, routed }))
+    Ok(Some(Reservation::new(name, day, estimate, routed)))
 }
 
 #[cfg(test)]
@@ -387,15 +407,7 @@ pub(crate) fn settle(conn: &Connection, reservation: &Reservation, actual: Optio
 /// 同 [`settle`]，另记这次的费用（美元）。
 #[cfg(test)]
 pub(crate) fn settle_with_cost(conn: &Connection, reservation: &Reservation, actual: Option<i64>, cost: Option<f64>) {
-    if let Ok(mut map) = INFLIGHT.lock() {
-        let key = (reservation.name.clone(), reservation.day.clone());
-        if let Some(pending) = map.get_mut(&key) {
-            *pending = (*pending - reservation.estimate).max(0);
-            if *pending == 0 {
-                map.remove(&key);
-            }
-        }
-    }
+    release_reservation_inflight(reservation);
     let charged = actual.unwrap_or(reservation.estimate).max(0);
     if init(conn).is_err() {
         return;
@@ -882,6 +894,29 @@ mod tests {
         let reservation = reserve(&conn, "k-unknown", br#"{"max_tokens":500}"#, now(), Default::default()).unwrap().unwrap();
         settle(&conn, &reservation, None);
         assert_eq!(spent(&conn, "k-unknown", &reservation.day).unwrap(), reservation.estimate);
+    }
+
+    #[test]
+    fn a_dropped_reservation_releases_inflight_once_without_charging() {
+        let conn = conn();
+        conn.execute("INSERT INTO gateway_client_keys VALUES('k-drop', 100000)", []).unwrap();
+        let body = br#"{"max_tokens":1000}"#;
+        let day = day_of(now());
+        // 请求被取消：没结算就被丢弃，只释放在途，不记花费
+        let cancelled = reserve(&conn, "k-drop", body, now(), Default::default()).unwrap().unwrap();
+        let kept = reserve(&conn, "k-drop", body, now(), Default::default()).unwrap().unwrap();
+        assert_eq!(inflight("k-drop", &day), cancelled.estimate + kept.estimate);
+        drop(cancelled);
+        assert_eq!(inflight("k-drop", &day), kept.estimate, "被丢弃的预扣释放在途");
+        assert_eq!(spent(&conn, "k-drop", &day).unwrap(), 0, "被取消的请求不记花费");
+        // 正常结算后再被丢弃：不重复释放，别的在途请求的额度不受影响
+        let other = reserve(&conn, "k-drop", body, now(), Default::default()).unwrap().unwrap();
+        settle(&conn, &kept, Some(10));
+        drop(kept);
+        assert_eq!(inflight("k-drop", &day), other.estimate, "结算过的预扣丢弃时不再扣在途");
+        assert_eq!(spent(&conn, "k-drop", &day).unwrap(), 10);
+        drop(other);
+        assert_eq!(inflight("k-drop", &day), 0);
     }
 
     #[tokio::test]

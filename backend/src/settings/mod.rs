@@ -55,6 +55,9 @@ pub struct Store {
     inner: Mutex<Settings>,
     revision: std::sync::atomic::AtomicU64,
     disk: Mutex<Vec<u8>>,
+    /// try_update 以磁盘为底合并了外部进程（CLI）的改动：下一次 reload_external 要报一次变化，
+    /// 让监听线程执行脱敏、ZCode 通道等副作用（深测 H2）
+    external_absorbed: std::sync::atomic::AtomicBool,
 }
 
 /// 发给前端的设置快照：设置本身（字段平铺，搜索 Key 照常在序列化时掩码）加修订号。
@@ -69,15 +72,15 @@ impl Store {
     pub fn load(dir: &std::path::Path) -> Self {
         let path = dir.join("settings.json");
         let parse = |text: &str| serde_json::from_str::<Settings>(text).ok();
+        let last_good = || crate::steady::read_to_string(path.with_extension("json.lastgood")).ok().and_then(|text| parse(&text));
+        // 读不到原文件（被独占锁住等）时，本次不能往 settings.json 写任何东西，否则会把用户原文件盖掉
+        let mut keep_file = false;
         let mut inner = match crate::steady::read_to_string(&path) {
             Ok(text) => match parse(&text) {
                 Some(settings) => settings,
                 None => {
                     let _ = std::fs::write(path.with_extension("json.corrupt"), text.as_bytes());
-                    let restored =
-                        crate::steady::read_to_string(path.with_extension("json.lastgood"))
-                            .ok()
-                            .and_then(|text| parse(&text));
+                    let restored = last_good();
                     eprintln!(
                         "[设置] settings.json 无法解析，已另存为 settings.json.corrupt；{}",
                         if restored.is_some() {
@@ -89,10 +92,27 @@ impl Store {
                     restored.unwrap_or_default()
                 }
             },
-            Err(_) => Settings::default(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Settings::default(),
+            // 深测 H1：非 UTF-8（如被存成 GBK）或读取失败——以前直接用默认值并整份写回，用户设置全丢。
+            // 现在与 JSON 损坏同样处理：原始字节另存 .corrupt，回读 .lastgood；连原始字节都读不到就不碰原文件。
+            Err(error) => {
+                match std::fs::read(&path) {
+                    Ok(bytes) => {
+                        let _ = std::fs::write(path.with_extension("json.corrupt"), &bytes);
+                    }
+                    Err(_) => keep_file = true,
+                }
+                let restored = last_good();
+                eprintln!(
+                    "[设置] settings.json 读取失败（{}）；{}",
+                    error.kind(),
+                    if restored.is_some() { "已回读上一版设置" } else { "没有可用的上一版，本次使用默认设置" }
+                );
+                restored.unwrap_or_default()
+            }
         };
         let mut disk = crate::steady::read(&path).unwrap_or_default();
-        if inner.instance_id.trim().is_empty() {
+        if inner.instance_id.trim().is_empty() && !keep_file {
             inner.instance_id = new_instance_id();
             if let Ok(json) = persisted_json(&inner) {
                 let _ = std::fs::create_dir_all(dir);
@@ -106,6 +126,7 @@ impl Store {
             inner: Mutex::new(inner),
             revision: std::sync::atomic::AtomicU64::new(1),
             disk: Mutex::new(disk),
+            external_absorbed: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -127,16 +148,19 @@ impl Store {
     }
 
     pub fn reload_external(&self) -> bool {
+        let absorbed = self
+            .external_absorbed
+            .swap(false, std::sync::atomic::Ordering::AcqRel);
         let Ok(_lock) =
             crate::filelock::FileLock::acquire(&self.path, std::time::Duration::from_secs(2))
         else {
-            return false;
+            return absorbed;
         };
         let Some((settings, bytes)) = self.external() else {
-            return false;
+            return absorbed;
         };
         let Ok(mut guard) = self.inner.lock() else {
-            return false;
+            return absorbed;
         };
         *guard = settings;
         if let Ok(mut known) = self.disk.lock() {
@@ -182,7 +206,9 @@ impl Store {
             .map_err(|e| format!("设置锁获取失败：{e}"))?;
         let _lock =
             crate::filelock::FileLock::acquire(&self.path, std::time::Duration::from_secs(5))?;
-        let mut next = match self.external() {
+        let external = self.external();
+        let absorbed = external.is_some();
+        let mut next = match external {
             Some((settings, _)) => settings,
             None => guard.clone(),
         };
@@ -208,6 +234,10 @@ impl Store {
             *known = json;
         }
         *guard = next.clone();
+        if absorbed {
+            self.external_absorbed
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
         self.revision
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         Ok(next)
@@ -238,6 +268,49 @@ mod tests {
         assert_eq!(value["search_apis"][0]["keys"][0], "tvly••••5678");
         assert_eq!(value["search_apis"][0]["keys"][1], "••••••••");
         assert_eq!(value["search_apis"][0]["vendor"], "tavily");
+    }
+
+    /// 深测 H1：settings.json 被存成 GBK 等非 UTF-8 时，不能被默认值整份覆盖；原样另存 .corrupt 并回读 .lastgood。
+    #[test]
+    fn non_utf8_settings_fall_back_to_last_good_instead_of_defaults() {
+        let dir = std::env::temp_dir().join(format!("jolu-settings-gbk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::load(&dir);
+        store.try_update(|s| s.proxy_port = 23456).unwrap();
+        store.try_update(|s| s.proxy_port = 23457).unwrap();
+        drop(store);
+        let path = dir.join("settings.json");
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes.extend_from_slice(b" \xd6\xd0"); // GBK「中」
+        std::fs::write(&path, &bytes).unwrap();
+        let reloaded = Store::load(&dir);
+        assert_ne!(reloaded.get().proxy_port, 12731, "不能退回默认端口");
+        assert_eq!(std::fs::read(dir.join("settings.json.corrupt")).unwrap(), bytes, "原始字节另存");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 深测 H2：CLI 写入的设置先被桌面端的 try_update「吸收」（并进内存与磁盘），之后的
+    /// reload_external 看到磁盘与已知相同，以前返回 false，监听线程就不会执行脱敏等副作用。
+    #[test]
+    fn external_change_absorbed_by_update_still_reports_reload_once() {
+        let dir = std::env::temp_dir().join(format!("jolu-settings-absorbed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::load(&dir);
+        store.try_update(|s| s.dnd = false).unwrap();
+        assert!(!store.reload_external(), "自己写的不算外部改动");
+        // 模拟 `jolu settings set privacy_masking on`：另一个进程直接改了 settings.json
+        let mut external = Store::load(&dir).get();
+        external.privacy_masking = true;
+        std::fs::write(dir.join("settings.json"), persisted_json(&external).unwrap()).unwrap();
+        // 监听线程读回之前，桌面端先改了别的键：外部改动被吸收
+        let next = store.try_update(|s| s.dnd = true).unwrap();
+        assert!(next.privacy_masking && next.dnd, "以磁盘为底，CLI 的改动不丢");
+        assert!(store.reload_external(), "吸收了外部改动，读回要报一次变化，让脱敏等副作用生效");
+        assert!(store.get().privacy_masking);
+        assert!(!store.reload_external(), "只报一次");
+        store.try_update(|s| s.dnd = false).unwrap();
+        assert!(!store.reload_external(), "没有外部改动的保存不置位");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

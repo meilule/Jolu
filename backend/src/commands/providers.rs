@@ -426,6 +426,10 @@ pub(crate) async fn update_connection(
         if base_changed || key_changed {
             let platform = current.platform.clone();
             let probe_secret = new_secret.clone().or_else(|| current.secret.clone()).ok_or("该连接没有保存凭证，请填写 API Key")?;
+            // 改完会指回本机网关自身：写库与联网校验之前就拒绝，免得只改了一半
+            if final_base.as_deref().is_some_and(|base| crate::gateway::wiring::is_self_upstream(base, &probe_secret)) {
+                return Err(connections::SELF_UPSTREAM_ERROR.into());
+            }
             let probe_base = final_base.clone();
             let probe_model = model.clone();
             tauri::async_runtime::spawn_blocking(move || {
@@ -798,20 +802,8 @@ pub(crate) async fn read_local_connections(app: tauri::AppHandle, db: State<'_, 
             let (selected,region)=(platform.clone(),edition.clone());
             Some(tauri::async_runtime::spawn_blocking(move || login_detect::native_accounts_for(&selected,region.as_deref())).await.map_err(|_|"本地登录检测异常")??)
         } else {None};
-        let selected_platform = platform.clone();
         let result=with_database(db.0.clone(), move |conn| {
-            let result=match accounts {
-                Some(accounts)=>native_sources::register_accounts(conn,&platform,name.as_deref(),accounts),
-                None=>native_sources::register(conn,&platform,name.as_deref()),
-            };
-            let out = result.map(|(added,existing,warnings)|LocalReadSummary {added,existing,warnings})?;
-            if should_serve {
-                if let Ok(mut stmt) = conn.prepare("SELECT id FROM connections WHERE platform = ?1 AND kind = 'auth'") {
-                    let ids: Vec<String> = stmt.query_map([&selected_platform], |r| r.get(0)).map(|rows| rows.flatten().collect()).unwrap_or_default();
-                    for id in ids { let _ = connections::set_serve(conn, &id, true); }
-                }
-            }
-            Ok(out)
+            register_native(conn, &platform, name.as_deref(), accounts, should_serve)
         }).await?;
         let _=app.emit(crate::events::CONNECTIONS_CHANGED,());
         if should_serve { crate::events::catalog_changed(&app); }
@@ -862,6 +854,26 @@ pub(crate) async fn validate_restored_connection(id:&str,current:&connections::C
 
 #[derive(serde::Serialize)]
 pub(crate) struct LocalReadSummary { pub(crate) added: usize, pub(crate) existing: usize, pub(crate) warnings: Vec<String> }
+
+/// 本机登录导入：只让本次新增的连接入池。同平台已有账号的「移出模型池」与暂停是用户的选择，
+/// 导入另一个账号不能顺带把它们拉回池里，所以先记下导入前已有的 id，只对差集开服务。
+fn register_native(conn: &rusqlite::Connection, platform: &str, name: Option<&str>, accounts: Option<Vec<login_detect::NativeAccount>>, should_serve: bool) -> Result<LocalReadSummary, String> {
+    let auth_ids = || -> std::collections::HashSet<String> {
+        conn.prepare("SELECT id FROM connections WHERE platform = ?1 AND kind = 'auth'")
+            .and_then(|mut stmt| stmt.query_map([platform], |r| r.get(0)).map(|rows| rows.flatten().collect()))
+            .unwrap_or_default()
+    };
+    let before = if should_serve { auth_ids() } else { Default::default() };
+    let result = match accounts {
+        Some(accounts) => native_sources::register_accounts(conn, platform, name, accounts),
+        None => native_sources::register(conn, platform, name),
+    };
+    let out = result.map(|(added, existing, warnings)| LocalReadSummary { added, existing, warnings })?;
+    if should_serve {
+        for id in auth_ids().difference(&before) { let _ = connections::set_serve(conn, id, true); }
+    }
+    Ok(out)
+}
 
 #[derive(serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -962,4 +974,36 @@ pub(crate) async fn connection_set_quota_extras(
     invalidate_network_cache(&id);
     let _ = app.emit(crate::events::CONNECTIONS_CHANGED, ());
     Ok(QuotaExtrasResult { has_quota_extras, quota_extras_hint: hint })
+}
+
+#[cfg(test)]
+mod native_import_tests {
+    use super::*;
+
+    fn serving(conn: &rusqlite::Connection, id: &str) -> bool {
+        conn.query_row("SELECT serve_enabled FROM connections WHERE id = ?1", [id], |r| r.get::<_, i64>(0)).unwrap() != 0
+    }
+
+    /// A1：本机登录导入只让本次新增的账号入池；同平台已有账号被用户移出模型池或暂停，导入别的账号不能把它们拉回来。
+    #[test]
+    fn native_import_serves_only_newly_added_accounts() {
+        let conn = crate::db::open(std::path::Path::new(":memory:")).unwrap();
+        let account = |source_id, name| login_detect::NativeAccount { source_id, name, account: None };
+        register_native(&conn, "qoder", None, Some(vec![account("native:qoder:global", "Qoder")]), false).unwrap();
+        let old = "monitor:native:qoder:global";
+        connections::set_paused(&conn, old, true).unwrap();
+        assert!(!serving(&conn, old));
+
+        let summary = register_native(&conn, "qoder", None, Some(vec![account("native:qoder:cn", "Qoder 国内版")]), true).unwrap();
+        assert_eq!((summary.added, summary.existing), (1, 0));
+        assert!(serving(&conn, "monitor:native:qoder:cn"), "新增账号应入池");
+        assert!(!serving(&conn, old), "已暂停、未在池中的旧账号不能被导入别的账号顺带入池");
+        assert!(connections::creds_of(&conn, old).unwrap().unwrap().paused);
+
+        // 重新导入已有账号：用户移出模型池的选择保持不变
+        connections::set_serve(&conn, "monitor:native:qoder:cn", false).unwrap();
+        let summary = register_native(&conn, "qoder", None, Some(vec![account("native:qoder:cn", "Qoder 国内版")]), true).unwrap();
+        assert_eq!((summary.added, summary.existing), (0, 1));
+        assert!(!serving(&conn, "monitor:native:qoder:cn"));
+    }
 }

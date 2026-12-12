@@ -146,6 +146,14 @@ pub fn record_query_result(conn: &Sql, id: &str, expected: &Creds, outcome: Opti
 }
 
 pub fn replace_api_key(conn: &Sql, id: &str, secret: &str) -> Result<(), String> {
+    let base: Option<String> = conn
+        .query_row("SELECT base_url FROM connections WHERE id = ?1 AND kind = 'api'", [id], |r| r.get(0))
+        .optional()
+        .map_err(|e| e.to_string())?
+        .flatten();
+    if base.as_deref().is_some_and(|base| crate::gateway::wiring::is_self_upstream(base, secret)) {
+        return Err(super::SELF_UPSTREAM_ERROR.into());
+    }
     let changed = conn.execute(
         "UPDATE connections
          SET secret = ?2, masked = ?3, status = 'connected', last_sync_ms = ?4
@@ -229,15 +237,21 @@ pub fn update_params(
     effort: Option<&str>,
     context_1m: Option<bool>,
 ) -> Result<(), String> {
-    let meta: Option<(String, Option<String>)> = conn
-        .query_row("SELECT platform, slug FROM connections WHERE id = ?1 AND kind = 'api'", [id], |r| {
-            Ok((r.get(0)?, r.get(1)?))
+    let meta: Option<(String, Option<String>, Option<String>, Option<String>)> = conn
+        .query_row("SELECT platform, slug, base_url, secret FROM connections WHERE id = ?1 AND kind = 'api'", [id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
         })
         .optional()
         .map_err(|e| e.to_string())?;
-    let Some((platform, slug)) = meta else {
+    let Some((platform, slug, old_base, secret)) = meta else {
         return Err("API Key 连接不存在".into());
     };
+    // 只拦「这次改地址导致指回本机网关」；地址没变（只改模型 / 强度）不拦，已有连接照常可编辑
+    let moved_to_self = base_url != old_base.as_deref()
+        && base_url.is_some_and(|base| crate::gateway::wiring::is_self_upstream(base, secret.as_deref().unwrap_or("")));
+    if moved_to_self {
+        return Err(super::SELF_UPSTREAM_ERROR.into());
+    }
     let pool_slug = crate::gateway::identity::pool_slug_for(&platform, base_url, slug.as_deref());
     let changed = conn
         .execute(

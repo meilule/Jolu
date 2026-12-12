@@ -74,6 +74,19 @@ pub(crate) fn connection_models(
     }
 }
 
+/// 指回本机网关自身的 API 连接 id（见 `wiring::is_self_upstream`）。
+fn self_referencing_ids(conn: &Connection) -> rusqlite::Result<std::collections::HashSet<String>> {
+    let mut stmt = conn.prepare("SELECT id, COALESCE(base_url, ''), COALESCE(secret, '') FROM connections WHERE kind = 'api' AND serve_enabled = 1")?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?;
+    let mut out = std::collections::HashSet::new();
+    for (id, base, secret) in rows.flatten() {
+        if crate::gateway::wiring::is_self_upstream(&base, &secret) {
+            out.insert(id);
+        }
+    }
+    Ok(out)
+}
+
 pub fn list(conn: &Connection) -> rusqlite::Result<Vec<CatalogModel>> {
     let order = crate::gateway::groups::source_order(conn);
     let pool_configs = crate::gateway::pools::load_configs(conn);
@@ -107,6 +120,9 @@ pub fn list(conn: &Connection) -> rusqlite::Result<Vec<CatalogModel>> {
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    // 与 `route::load_pool` 一致：指回本机网关自身的 API 连接不进目录（它的模型清单是网关自己的聚合，会层层叠前缀）
+    let looping = self_referencing_ids(conn)?;
+    rows.retain(|row| !looping.contains(&row.0));
     rows.sort_by_key(|row| order.get(&row.0).copied().unwrap_or((i64::MAX, i64::MAX)));
 
     let mut pool_counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
@@ -350,6 +366,28 @@ mod meta_merge_tests {
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
         ));
         (crate::db::open(&path).unwrap(), path)
+    }
+
+    /// 已经膨胀的自引用连接：模型池跳过了它，目录也不能再展示 / 写进工具配置它的模型。
+    #[test]
+    fn self_referencing_connection_is_left_out_of_the_catalog() {
+        let (conn, path) = database();
+        for (id, slug, secret, base) in [
+            ("self", "claude", "jolu-claude-code.19fcc65e", "http://127.0.0.1:12731"),
+            ("real", "deepseek", "sk-real", "https://api.deepseek.com"),
+        ] {
+            conn.execute(
+                "INSERT INTO connections(id,platform,kind,name,secret,masked,base_url,protocol,serve_enabled,created_ms,slug,models_json)
+                 VALUES(?1,'custom','api',?1,?2,'k',?3,'openai',1,1,?4,'[\"m1\"]')",
+                rusqlite::params![id, secret, base, slug],
+            )
+            .unwrap();
+        }
+        let ids: Vec<String> = list(&conn).unwrap().into_iter().map(|m| m.id).collect();
+        assert!(ids.iter().all(|id| !id.starts_with("claude/")), "{ids:?}");
+        assert!(ids.iter().any(|id| id.starts_with("deepseek/")), "{ids:?}");
+        drop(conn);
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

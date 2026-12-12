@@ -421,6 +421,8 @@ pub(crate) fn unwire_claude(
             .as_ref()
             .map(Applied::written_values)
             .unwrap_or_default();
+        // 有 applied 才知道上次写了什么（F9 按键守卫）；旧版记录没有 applied，沿用按快照还原
+        let prior_extra = applied.as_ref().map(|a| a.extra_env.clone());
         claude_restore_with_effort(
             &original,
             saved.as_ref(),
@@ -428,6 +430,7 @@ pub(crate) fn unwire_claude(
             prior_label.as_deref(),
             &prior_values,
             prior_effort.as_deref(),
+            prior_extra.as_ref(),
         )?
     };
     Ok(Some(vec![(input.path.clone(), next.into_bytes())]))

@@ -136,6 +136,8 @@ pub fn restore_agents_headless() -> i32 {
         &directory.join("gateway-backups"),
     ));
     library_lines.extend(crate::agents::hooks::restore_all(&directory));
+    // 深测 D1：停用区里的 Claude Skills 是用户自己的内容，「删除全部本地数据」会连目录删掉——先移回原位
+    library_lines.extend(crate::skills::restore_parked(&directory));
     for line in &library_lines {
         eprintln!("[卸载] {line}");
     }

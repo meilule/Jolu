@@ -104,6 +104,10 @@ pub struct PriceSnapshot {
     pub long_context: bool,
     /// 是否命中谷时折价
     pub off_peak: bool,
+    /// 思考 Token 是否另按输出价计入 `cost`（只有 output 不含思考的 Gemini 原生口径）
+    pub reasoning_billed: bool,
+    /// 工具调用提示 Token 是否按输入价计入 `cost`
+    pub tool_billed: bool,
 }
 
 /// 一条请求的统计视图；`None` 表示来源没提供

@@ -26,12 +26,31 @@ pub(crate) fn move_dir(from: &Path, to: &Path) -> Result<(), String> {
     if let Some(parent) = to.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("无法创建目录：{e}"))?;
     }
-    if fs::rename(from, to).is_ok() {
-        return Ok(());
+    let error = match fs::rename(from, to) {
+        Ok(()) => return Ok(()),
+        Err(error) => error,
+    };
+    // 只有跨盘才改用「复制再删除」；被终端、编辑器占用（os error 32 / 5）等其他错误直接报错，原目录不动（深测 D4）
+    if !is_cross_device(&error) {
+        return Err(format!("无法移动 {}（目录可能被终端、编辑器或其他程序占用），未做任何修改：{error}", from.display()));
     }
     if has_symlink_inside(from) {
         return Err("目录里有符号链接，不能跨磁盘移动；未做任何修改".into());
     }
+    move_across(from, to)
+}
+
+/// 改名失败是不是因为跨磁盘（只有这种情况才值得改用「复制再删除」）
+pub(crate) fn is_cross_device(error: &std::io::Error) -> bool {
+    // Windows ERROR_NOT_SAME_DEVICE = 17；Linux / macOS EXDEV = 18
+    const CROSS_DEVICE: i32 = if cfg!(windows) { 17 } else { 18 };
+    error.raw_os_error() == Some(CROSS_DEVICE)
+}
+
+/// 跨盘移动：复制并校验后，先把原目录同盘改名到旁边的隐藏临时名，再删除。
+/// 改名失败（被占用）时原目录完好，撤掉副本后报错；改名成功后才删除，所以原位置要么完整、要么已移走，
+/// 不会出现「原目录被清空一半、副本又没登记」的状态
+pub(crate) fn move_across(from: &Path, to: &Path) -> Result<(), String> {
     if let Err(e) = copy_dir(from, to) {
         let _ = fs::remove_dir_all(to);
         return Err(format!("移动失败，原目录保持不变：{e}"));
@@ -40,7 +59,17 @@ pub(crate) fn move_dir(from: &Path, to: &Path) -> Result<(), String> {
         let _ = fs::remove_dir_all(to);
         return Err("移动后校验失败，原目录保持不变".into());
     }
-    fs::remove_dir_all(from).map_err(|e| format!("已复制到 {}，但原目录删除失败：{e}", to.display()))
+    let name = from.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let moving = from.with_file_name(format!(".{name}.jolu-moving-{}", stamp()));
+    if let Err(error) = fs::rename(from, &moving) {
+        let _ = fs::remove_dir_all(to);
+        return Err(format!("无法移动 {}（目录可能被终端、编辑器或其他程序占用），未做任何修改：{error}", from.display()));
+    }
+    if let Err(error) = fs::remove_dir_all(&moving) {
+        // 内容已完整复制到目标；残留的是隐藏临时目录（Jolu 扫描跳过以「.」开头的目录），不影响这次移动
+        eprintln!("[skills] 已移动到 {}，但临时目录 {} 删除失败：{error}", to.display(), moving.display());
+    }
+    Ok(())
 }
 
 pub(crate) fn remove_empty(dir: Option<&Path>) {
@@ -91,6 +120,37 @@ pub(crate) fn unpark(cfg: &mut Config, dir: &Path, data: &Path) -> Result<String
     }
     remove_empty(dir.parent());
     Ok(entry.original)
+}
+
+/// 卸载前把停用区里的 Skill 逐个移回原位（深测 D1）。返回给卸载日志的行；以「失败」开头的行会让
+/// 安装器走「还原失败 → 默认保留数据」的二次确认，所以凡是可能丢 Skill 的情况都报「失败」：
+/// 原位置已有同名目录（不覆盖、不改名，副本留在停用区）、移动出错、停用区里还有未登记的目录。
+pub(crate) fn restore_parked(data: &Path) -> Vec<String> {
+    let _guard = super::specs::CONFIG_WRITE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut lines = Vec::new();
+    let mut cfg = super::specs::load_config(data);
+    for entry in cfg.disabled.clone() {
+        let stored = PathBuf::from(&entry.stored);
+        if !stored.exists() {
+            continue;
+        }
+        match unpark(&mut cfg, &stored, data) {
+            Ok(original) => lines.push(format!("已恢复停用的 Skill：{original}")),
+            Err(reason) => lines.push(format!("失败：停用的 Skill「{}」没能移回原位（{reason}），副本仍在 {}", entry.name, entry.stored)),
+        }
+    }
+    // 兜底：停用区里还有未登记的目录（登记丢失等）——不能随数据目录一起删
+    let registered: Vec<PathBuf> = cfg.disabled.iter().map(|e| PathBuf::from(&e.stored)).collect();
+    let parked_root = data.join("skills-disabled");
+    for batch in fs::read_dir(&parked_root).into_iter().flatten().flatten() {
+        for dir in fs::read_dir(batch.path()).into_iter().flatten().flatten() {
+            let path = dir.path();
+            if path.is_dir() && !registered.iter().any(|r| same_path(&r.to_string_lossy(), &path)) {
+                lines.push(format!("失败：停用区里有未登记的 Skill 目录 {}，请手动移回后再删除数据", path.display()));
+            }
+        }
+    }
+    lines
 }
 
 // 名称级开关会作用于同名副本；遇到无法解释的配置拒绝改写。

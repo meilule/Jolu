@@ -198,22 +198,16 @@ pub(crate) fn restore(models_text: &str, settings_text: &str, saved: Option<&Val
         if let Some(object) = settings_root.as_object_mut() {
             let saved_provider = saved.and_then(|s| s.get("defaultProvider")).and_then(Value::as_str).map(str::to_string);
             let saved_model = saved.and_then(|s| s.get("defaultModel")).and_then(Value::as_str).map(str::to_string);
-            match saved_provider {
-                Some(provider) => {
-                    object.insert("defaultProvider".into(), json!(provider));
-                    match saved_model {
-                        Some(model) => {
-                            object.insert("defaultModel".into(), json!(model));
-                        }
-                        None => {
-                            object.remove("defaultModel");
-                        }
+            // 两个键各自还原：快照里有值就写回，没有就删（删掉的 defaultModel 不会留下指向 jolu 的值）。
+            // 深测 F5：以前原来没有 defaultProvider 时连用户自己的 defaultModel 一起删了。
+            for (key, value) in [("defaultProvider", saved_provider), ("defaultModel", saved_model)] {
+                match value {
+                    Some(value) => {
+                        object.insert(key.into(), json!(value));
                     }
-                }
-                None => {
-                    // 原来没有 defaultProvider：两个键一起删（只删 provider 会留下指向 jolu 的 model）
-                    object.remove("defaultProvider");
-                    object.remove("defaultModel");
+                    None => {
+                        object.remove(key);
+                    }
                 }
             }
         }
@@ -225,6 +219,18 @@ pub(crate) fn restore(models_text: &str, settings_text: &str, saved: Option<&Val
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 深测 F5：只设了 defaultModel、没设 defaultProvider 时，断开要还原 defaultModel。
+    #[test]
+    fn default_model_without_provider_survives_round_trip() {
+        let settings = r#"{"defaultModel":"claude-sonnet-4-5","theme":"dark"}"#;
+        let (models_next, settings_next, snap) = wire("", settings, "http://127.0.0.1:12731", "jolu-pi.abcd1234", None, &catalog()).unwrap();
+        let (_, restored) = restore(&models_next, &settings_next, snap.as_ref()).unwrap();
+        let after: Value = serde_json::from_str(&restored).unwrap();
+        assert_eq!(after["defaultModel"], "claude-sonnet-4-5");
+        assert!(after.get("defaultProvider").is_none(), "原来没有的键不留下");
+        assert_eq!(after["theme"], "dark");
+    }
 
     fn catalog() -> Vec<ZcodeModel> {
         vec![

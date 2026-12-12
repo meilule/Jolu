@@ -403,6 +403,43 @@ fn blocking_budget_reason(
         .flatten()
 }
 
+/// 一次候选转发的全部上下文（自有所有权），供 Responses 代搜在后台任务里续发后续轮次。
+struct RoundCtx {
+    deps: Arc<ProxyDeps>,
+    entry: route::PoolEntry,
+    protocol: CallerProtocol,
+    upstream_model: String,
+    path_and_query: String,
+    headers: HeaderMap,
+    session: String,
+    request_id: u64,
+    meta: RouteMeta,
+    started: std::time::Instant,
+    model: String,
+    effort: Option<String>,
+}
+
+impl RoundCtx {
+    async fn forward(&self, parsed: ParsedBody) -> DispatchOutcome {
+        forward_one_parsed(
+            &self.deps,
+            &self.entry,
+            self.protocol,
+            &self.upstream_model,
+            &parsed,
+            &self.path_and_query,
+            &self.headers,
+            &self.session,
+            self.request_id,
+            self.meta.clone(),
+            self.started,
+            &self.model,
+            self.effort.as_deref(),
+        )
+        .await
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn dispatch_candidate_attempt(
     deps: &Arc<ProxyDeps>,
@@ -438,7 +475,33 @@ async fn dispatch_candidate_attempt(
         .or_else(|| crate::gateway::member_effort::extract_request_effort(try_parsed.as_bytes()));
     let native_tools = entry.platform == "claude"
         || crate::gateway::thinking_guard::serves_claude(entry.base_url.as_deref(), target_model);
-    if prepared.protocol == CallerProtocol::Anthropic && !native_tools {
+    let anthropic_loop = prepared.protocol == CallerProtocol::Anthropic && !native_tools;
+    // Codex 的 web_search 只有 OpenAI / ChatGPT / xAI 自己会执行；其余来源由网关代搜
+    let responses_loop = prepared.protocol == CallerProtocol::Responses
+        && !crate::gateway::responses_search::upstream_runs_web_search(entry);
+    if responses_loop {
+        // 流式时后续轮次在后台任务里发，所以每轮转发要自带全部上下文（拷贝一份，不借用本函数的参数）
+        let ctx = Arc::new(RoundCtx {
+            deps: deps.clone(),
+            entry: entry.clone(),
+            protocol: prepared.protocol,
+            upstream_model: upstream_model.to_string(),
+            path_and_query: path_and_query.to_string(),
+            headers: prepared.headers.clone(),
+            session: prepared.session.clone(),
+            request_id: prepared.request_id,
+            meta,
+            started: prepared.started,
+            model: prepared.model.clone(),
+            effort: request_effort,
+        });
+        return super::search_stream::run(&try_parsed, crate::gateway::tool_loop::LOOP_BUDGET, prepared.capture.clone(), move |round: ParsedBody| -> super::search_stream::RoundFuture {
+            let ctx = ctx.clone();
+            Box::pin(async move { ctx.forward(round).await })
+        })
+        .await;
+    }
+    if anthropic_loop {
         let (headers_ref, session_ref, model_ref, meta_ref) = (
             &prepared.headers,
             &prepared.session,
@@ -451,32 +514,28 @@ async fn dispatch_candidate_attempt(
             prepared.protocol,
             request_effort.as_deref(),
         );
-        with_tool_loop_within_parsed(
-            &try_parsed,
-            crate::gateway::tool_loop::LOOP_BUDGET,
-            |round_parsed| {
-                let meta = meta_ref.clone();
-                async move {
-                    forward_one_parsed(
-                        deps,
-                        entry,
-                        protocol,
-                        upstream_model,
-                        &round_parsed,
-                        path_and_query,
-                        headers_ref,
-                        session_ref,
-                        request_id,
-                        meta,
-                        started,
-                        model_ref,
-                        effort_ref,
-                    )
-                    .await
-                }
-            },
-        )
-        .await
+        let round = |round_parsed: ParsedBody| {
+            let meta = meta_ref.clone();
+            async move {
+                forward_one_parsed(
+                    deps,
+                    entry,
+                    protocol,
+                    upstream_model,
+                    &round_parsed,
+                    path_and_query,
+                    headers_ref,
+                    session_ref,
+                    request_id,
+                    meta,
+                    started,
+                    model_ref,
+                    effort_ref,
+                )
+                .await
+            }
+        };
+        with_tool_loop_within_parsed(&try_parsed, crate::gateway::tool_loop::LOOP_BUDGET, prepared.capture.clone(), round).await
     } else {
         forward_one_parsed(
             deps,
@@ -562,7 +621,7 @@ where
     Fut: std::future::Future<Output = Response>,
 {
     let parsed = ParsedBody::from_bytes(body.clone());
-    with_tool_loop_within_parsed(&parsed, budget, |p| {
+    with_tool_loop_within_parsed(&parsed, budget, None, |p| {
         let fut = send(p.clone_bytes());
         async move { DispatchOutcome::plain(fut.await) }
     })
@@ -573,6 +632,7 @@ where
 async fn with_tool_loop_within_parsed<F, Fut>(
     parsed: &ParsedBody,
     budget: std::time::Duration,
+    capture: Option<crate::gateway::context::capture::Capture>,
     send: F,
 ) -> DispatchOutcome
 where
@@ -603,7 +663,10 @@ where
         if !outcome.response.status().is_success() {
             return outcome;
         }
-        let (parts, response_body) = outcome.response.into_parts();
+        // 每轮都是一次真实的上游调用：先套上它自己的出口结算（API 用量、路由流水结束状态、调用方计时）
+        // 再读。以前直接读、把这些挂账丢掉，API 来源代搜的各轮用量都没记进统计。
+        let response = super::egress::pre_restore_fused(outcome.response, outcome.watch, outcome.api_usage, outcome.caller_timing);
+        let (parts, response_body) = response.into_parts();
         let Ok(bytes) = axum::body::to_bytes(response_body, ROUND_BODY_LIMIT).await else {
             return DispatchOutcome::plain(error_response(StatusCode::BAD_GATEWAY, "上游回复读取失败"));
         };
@@ -611,6 +674,14 @@ where
             return DispatchOutcome::plain(Response::from_parts(parts, axum::body::Body::from(bytes)));
         };
         tool_loop::add_usage(&mut usage, &message);
+        if round == 0 {
+            // 深测 E10：上下文按首轮实测输入校准，合并回复里的各轮之和只用于计费
+            if let Some(capture) = capture.as_ref() {
+                let field = |name: &str| message.pointer(&format!("/usage/{name}")).and_then(Value::as_i64);
+                let input = field("input_tokens").map(|n| n + field("cache_read_input_tokens").unwrap_or(0) + field("cache_creation_input_tokens").unwrap_or(0));
+                capture.pin_first_round_input(input, field("cache_read_input_tokens"));
+            }
+        }
         let (calls, foreign) = tool_loop::calls_in(&message, &managed);
         if calls.is_empty() {
             return DispatchOutcome::plain(deliver_message(
@@ -649,6 +720,22 @@ where
         tool_loop::append_round(&mut value, &message, &results);
     }
     DispatchOutcome::plain(error_response(StatusCode::BAD_GATEWAY, "联网工具循环异常结束"))
+}
+
+/// 测试入口：Bytes 进、Response 出（同 [`with_tool_loop_within`]），走真实的 Responses 代搜驱动。
+#[cfg(test)]
+pub(super) async fn with_responses_search<F, Fut>(body: &Bytes, budget: std::time::Duration, send: F) -> Response
+where
+    F: Fn(Bytes) -> Fut + Send + Sync + 'static,
+    Fut: std::future::Future<Output = Response> + Send + 'static,
+{
+    let parsed = ParsedBody::from_bytes(body.clone());
+    super::search_stream::run(&parsed, budget, None, move |p: ParsedBody| -> super::search_stream::RoundFuture {
+        let fut = send(p.clone_bytes());
+        Box::pin(async move { DispatchOutcome::plain(fut.await) })
+    })
+    .await
+    .response
 }
 
 fn deliver_message(message: Value, streaming: bool) -> Response {

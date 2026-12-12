@@ -50,15 +50,15 @@ export function SkillDetail({ item, onBack, onEdit, onCopy, onOpenDir }: {
     setError(null)
     setFile("SKILL.md")
     if (!isTauri) return setDetail(demoSkillDetail(item))
-    return observeActiveRequest(skillsApi.detail(item.path), setDetail, (reason) => setError(String(reason)))
+    return observeActiveRequest(skillsApi.detail(item), setDetail, (reason) => setError(String(reason)))
   }, [item])
 
   useEffect(() => {
     setFileContent(null)
     if (file === "SKILL.md" || !detail) return
     if (!isTauri) return setFileContent({ text: file.endsWith(".png") ? null : `# ${file}\n\n${t("（示例文件内容）")}`, binary: file.endsWith(".png"), size: 0, truncated: false })
-    return observeActiveRequest(skillsApi.file(item.path, file), setFileContent, (reason) => setFileContent({ text: t("读取失败：{reason}", { reason: String(reason) }), binary: false, size: 0, truncated: false }))
-  }, [file, detail, item.path])
+    return observeActiveRequest(skillsApi.file(item, file), setFileContent, (reason) => setFileContent({ text: t("读取失败：{reason}", { reason: String(reason) }), binary: false, size: 0, truncated: false }))
+  }, [file, detail, item])
 
   const current = detail?.item ?? item
   const isSkillFile = file === "SKILL.md"
@@ -85,6 +85,10 @@ export function SkillDetail({ item, onBack, onEdit, onCopy, onOpenDir }: {
         <Button kind="ghost" size="sm" icon="copy" onClick={() => onCopy(current)}>{t("复制到供应商")}</Button>
         {current.readonly ? (
           <Tip label={current.symlink ? t("符号链接安装项只读，请到原位置修改") : t("工具托管的安装项只读，可复制为自定义")}>
+            <span tabIndex={0}><Button kind="primary" size="sm" icon="edit" disabled>{t("编辑 Skill")}</Button></span>
+          </Tip>
+        ) : detail?.truncated ? (
+          <Tip label={t("SKILL.md 超过 512 KB，Jolu 只能读取前 512 KB，为避免截断保存不能在这里编辑；请用外部编辑器修改")}>
             <span tabIndex={0}><Button kind="primary" size="sm" icon="edit" disabled>{t("编辑 Skill")}</Button></span>
           </Tip>
         ) : (

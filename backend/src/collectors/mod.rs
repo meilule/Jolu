@@ -132,6 +132,7 @@ pub(crate) fn dispatch_native_scan<S: Store>(
                 let next_extra = serde_json::to_string(&native::SqliteWatermark {
                     watermark_ms: cur_max_ts,
                     prev_count: cur_count,
+                    rev: 0,
                 })
                 .ok();
                 db.write(|conn| -> Result<(usize, Vec<String>), String> {

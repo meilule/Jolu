@@ -707,6 +707,9 @@ pub(crate) fn scan_files(
 pub(crate) struct SqliteWatermark {
     pub watermark_ms: i64,
     pub prev_count: i64,
+    /// 水位格式版本（旧记录没有该字段，按 0 读）；目前只有 Qoder 账本用到
+    #[serde(default)]
+    pub rev: u8,
 }
 
 pub(crate) fn qoder_ledger(db: &mut impl Store, home: &Path, source_id: &str) -> Result<(usize, Vec<String>), String> {
@@ -731,7 +734,9 @@ pub(crate) fn qoder_ledger(db: &mut impl Store, home: &Path, source_id: &str) ->
         .and_then(|cp| cp.parser_extra.as_deref())
         .and_then(|raw| serde_json::from_str::<SqliteWatermark>(raw).ok());
     let since_ms = match prev_wm {
-        Some(wm) if cur_count >= wm.prev_count && cur_max_ts >= wm.watermark_ms => wm.watermark_ms,
+        Some(wm) if wm.rev >= crate::qoder_usage::WATERMARK_REV && cur_count >= wm.prev_count && cur_max_ts >= wm.watermark_ms => {
+            crate::qoder_usage::incremental_since(wm.watermark_ms)
+        }
         _ => 0,
     };
     let read = crate::qoder_usage::read_usage(&ledger, source_id, since_ms)?;
@@ -739,6 +744,7 @@ pub(crate) fn qoder_ledger(db: &mut impl Store, home: &Path, source_id: &str) ->
     let next_extra = serde_json::to_string(&SqliteWatermark {
         watermark_ms: cur_max_ts,
         prev_count: cur_count,
+        rev: crate::qoder_usage::WATERMARK_REV,
     })
     .ok();
     let changed = db.write(|conn| -> rusqlite::Result<usize> {

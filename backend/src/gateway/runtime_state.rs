@@ -585,7 +585,8 @@ fn load_snapshot_auth_and_keys(conn: &Connection, snap: &mut GatewaySnapshot) {
 
     let mut req_counts: HashMap<String, i64> = HashMap::new();
     if let Ok(mut stmt) = conn.prepare(
-        "SELECT client_key, COUNT(*) FROM gateway_route_log WHERE client_key IS NOT NULL AND result = 'ok' AND ts >= ?1 GROUP BY client_key",
+        // 深测 E9：网关代搜的多轮共用 request_uid，按它去重；旧行没有 uid 时按行计
+        "SELECT client_key, COUNT(DISTINCT request_uid) + SUM(CASE WHEN request_uid IS NULL THEN 1 ELSE 0 END) FROM gateway_route_log WHERE client_key IS NOT NULL AND result = 'ok' AND ts >= ?1 GROUP BY client_key",
     ) {
         if let Ok(rows) = stmt.query_map([day_start_ms], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))) {
             for (k, c) in rows.flatten() {

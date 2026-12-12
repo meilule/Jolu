@@ -64,7 +64,8 @@
         let value: serde_json::Value = serde_json::from_str(&wired).unwrap();
         // label 缺省时退回模型 id 本身——旧「关于」值照样被覆盖，不再指错模型
         assert_eq!(value["env"][&name_key], "zcode/glm-4.6");
-        let restored = claude_restore(&wired, Some(&snapshot), None, None, &[]).unwrap();
+        // 生产断开时会带上接线记录里的主模型（applied.model），据此认出「关于」键是我们写的
+        let restored = claude_restore(&wired, Some(&snapshot), Some("zcode/glm-4.6"), None, &[]).unwrap();
         let value: serde_json::Value = serde_json::from_str(&restored).unwrap();
         assert_eq!(value["env"][&name_key], "我的自定义 Opus");
     }
@@ -91,7 +92,7 @@
         let original = r#"{"env":{"CLAUDE_CODE_SUBAGENT_MODEL":"user/own-sub"}}"#;
         let snapshot = claude_snapshot(original, None, None, &[]).unwrap();
         let wired = claude_wire(original, "http://127.0.0.1:12731", "tok", Some("zcode/glm-4.6"), None, None, Some("zcode/glm-4.6"), None, &no_about, &ClaudeExtras::default()).unwrap();
-        let restored = claude_restore(&wired, Some(&snapshot), None, None, &[]).unwrap();
+        let restored = claude_restore(&wired, Some(&snapshot), Some("zcode/glm-4.6"), None, &["zcode/glm-4.6".to_string()]).unwrap();
         let value: serde_json::Value = serde_json::from_str(&restored).unwrap();
         assert_eq!(value["env"]["CLAUDE_CODE_SUBAGENT_MODEL"], "user/own-sub");
     }
@@ -207,7 +208,9 @@
         assert_eq!(value["env"][CLAUDE_MODEL_CAPABILITIES], "zcode/glm-5.3=effort,xhigh_effort,max_effort", "B6");
         assert_eq!(value["env"][CLAUDE_AUTO_MODE_SERVER], "0", "B7：别家主模型关掉 auto review");
         // 断开还原：用户的 64000 回来，我们加的键删干净，其它键不动
-        let restored = claude_restore(&wired, Some(&snapshot), None, None, &[]).unwrap();
+        // （生产断开时带上接线记录里的 applied.model 与 applied.extra_env）
+        let written = claude_extra_env("zcode/glm-5.3", &extras);
+        let restored = claude_restore_with_effort(&wired, Some(&snapshot), Some("zcode/glm-5.3"), None, &[], None, Some(&written)).unwrap();
         let value: serde_json::Value = serde_json::from_str(&restored).unwrap();
         assert_eq!(value["env"][CLAUDE_MAX_OUTPUT], "64000");
         assert_eq!(value["env"]["OTHER"], "keep");
@@ -366,7 +369,8 @@
         let value: serde_json::Value = serde_json::from_str(&wired).unwrap();
         assert_eq!(value["model"], "zcode/glm-4.6", "顶层 model 换成主模型");
         assert!(value["env"].get("ANTHROPIC_MODEL").is_none());
-        let restored = claude_restore(&wired, Some(&snapshot), None, None, &[]).unwrap();
+        let written = claude_extra_env("zcode/glm-4.6", &ClaudeExtras::default());
+        let restored = claude_restore_with_effort(&wired, Some(&snapshot), Some("zcode/glm-4.6"), Some("zcode/glm-4.6 显示名"), &[], None, Some(&written)).unwrap();
         let value: serde_json::Value = serde_json::from_str(&restored).unwrap();
         assert_eq!(value["env"]["ANTHROPIC_MODEL"], "user/own");
         assert_eq!(value["env"]["ANTHROPIC_SMALL_FAST_MODEL"], "user/fast");
@@ -379,7 +383,9 @@
         // 用户原本没有模型映射：断开后要删掉，不能留下指向网关来源的模型名。
         let wired = claude_wire("{}", "http://127.0.0.1:12731", "jolu-claude-code", Some("zcode/glm-4.6"), Some("zcode/glm-4.6 显示名"), Some("zcode/glm-4.6 的描述，用于 /model 菜单"), None, None, &no_about, &ClaudeExtras::default()).unwrap();
         // prior_model 来自接线记录的 applied：断开时靠它识别「顶层 model / 档位键是我们写的」
-        let restored = claude_restore(&wired, None, Some("zcode/glm-4.6"), Some("zcode/glm-4.6 显示名"), &[]).unwrap();
+        // 派生 env（别家主模型的 auto review 开关 "0"）记在 applied.extra_env 里
+        let written = claude_extra_env("zcode/glm-4.6", &ClaudeExtras::default());
+        let restored = claude_restore_with_effort(&wired, None, Some("zcode/glm-4.6"), Some("zcode/glm-4.6 显示名"), &[], None, Some(&written)).unwrap();
         let value: serde_json::Value = serde_json::from_str(&restored).unwrap();
         assert!(value.get("env").is_none(), "全部是网关写入的键，env 段要清空");
         assert!(value.get("model").is_none(), "顶层 model 也要清掉");
@@ -388,7 +394,8 @@
     #[test]
     fn claude_restore_accepts_legacy_flat_snapshot() {
         // 升级兼容：旧版接线记录的快照是 env 键的平面表，没有 env 子对象。
-        let wired = claude_wire("{}", "http://127.0.0.1:12731", "tok", None, None, None, None, None, &no_about, &ClaudeExtras::default()).unwrap();
+        // 令牌用生产里的 jolu- 令牌（断开按它认出是我们写的）
+        let wired = claude_wire("{}", "http://127.0.0.1:12731", "jolu-claude-code.abcd1234", None, None, None, None, None, &no_about, &ClaudeExtras::default()).unwrap();
         let legacy = serde_json::json!({"ANTHROPIC_BASE_URL": "https://old.example"});
         let restored = claude_restore(&wired, Some(&legacy), None, None, &[]).unwrap();
         let value: serde_json::Value = serde_json::from_str(&restored).unwrap();
@@ -890,6 +897,7 @@
             None,
             &[],
             Some("high"),
+            Some(&Default::default()),
         )
         .unwrap();
         let v_restored: serde_json::Value = serde_json::from_str(&restored).unwrap();
@@ -924,6 +932,7 @@
             None,
             &[],
             Some("max"),
+            Some(&Default::default()),
         )
         .unwrap();
         let v_orig: serde_json::Value = serde_json::from_str(&restored_orig).unwrap();
@@ -1262,3 +1271,89 @@
         std::fs::write(path, text).unwrap();
     }
 
+
+    /// 自引用判定：回环地址 + Jolu 签发的令牌才算；本机 Ollama、别台机器的局域网共享都不误伤。
+    #[test]
+    fn self_upstream_needs_loopback_and_a_jolu_token() {
+        assert!(is_self_upstream("http://127.0.0.1:12731", "jolu-claude-code.19fcc65e"));
+        assert!(is_self_upstream("http://localhost:12731/v1", "jolu-manual-abc"));
+        assert!(is_self_upstream("http://[::1]:12731", "jolu-client-xyz"));
+        assert!(is_self_upstream("http://0.0.0.0:12731", " jolu-codex.1234abcd "));
+        assert!(!is_self_upstream("http://127.0.0.1:11434/v1", "sk-ollama"), "本机 Ollama 不是自引用");
+        assert!(!is_self_upstream("http://192.168.1.20:12731", "jolu-client-xyz"), "别台机器的局域网共享不是自引用");
+        assert!(!is_self_upstream("https://api.example.com", "jolu-client-xyz"));
+        assert!(!is_self_upstream("not a url", "jolu-claude-code.1"));
+        // 端口转发映射到本机的别台 Jolu、本机另一个 Jolu 实例：端口不是本实例的，不拦
+        assert!(!is_self_upstream("http://127.0.0.1:12800", "jolu-client-xyz"));
+        assert!(is_self_upstream_at("http://127.0.0.1:12800", "jolu-client-xyz", 12800), "按本实例端口判");
+        assert!(!is_self_upstream_at("http://127.0.0.1:12731", "jolu-client-xyz", 12800));
+    }
+
+    // ── 深测 F1 / F3 回归 ──
+
+    const DEEP_BASE: &str = "http://127.0.0.1:12731";
+
+    fn deep_catalog() -> Vec<ZcodeModel> {
+        vec![ZcodeModel { id: "zcode/glm-5.3".into(), name: "GLM-5.3".into(), context: 200_000, output: 32_768, image: false }]
+    }
+
+    /// F1：用户原本指向本机的 claude-code-router / LiteLLM，接入再断开后必须原样还原。
+    #[test]
+    fn claude_local_upstream_survives_round_trip() {
+        for base in ["http://127.0.0.1:3456", "http://localhost:4000"] {
+            let original = format!(r#"{{"env":{{"ANTHROPIC_BASE_URL":"{base}","ANTHROPIC_AUTH_TOKEN":"sk-local-user"}},"theme":"dark"}}"#);
+            let snap = claude_snapshot(&original, None, None, &[]);
+            let wired = claude_wire(&original, DEEP_BASE, "jolu-claude-code.abcd1234", None, None, None, None, None, &no_about, &ClaudeExtras::default()).unwrap();
+            let restored: serde_json::Value = serde_json::from_str(&claude_restore(&wired, snap.as_ref(), None, None, &[]).unwrap()).unwrap();
+            assert_eq!(restored["env"]["ANTHROPIC_BASE_URL"], base);
+            assert_eq!(restored["env"]["ANTHROPIC_AUTH_TOKEN"], "sk-local-user");
+        }
+    }
+
+    /// F1 的反面：残留的网关值（本实例端口，或换过端口但令牌仍是 jolu-）照旧不收进快照。
+    #[test]
+    fn claude_snapshot_still_skips_gateway_values() {
+        for (base, token) in [("http://127.0.0.1:12731", "jolu-claude-code.abcd1234"), ("http://127.0.0.1:19999", "jolu-claude-code.abcd1234")] {
+            let text = format!(r#"{{"env":{{"ANTHROPIC_BASE_URL":"{base}","ANTHROPIC_AUTH_TOKEN":"{token}"}}}}"#);
+            assert!(claude_snapshot(&text, None, None, &[]).is_none(), "{base} 是网关写的，不是用户原值");
+        }
+    }
+
+    /// F1：Codex 原来选的本机 Ollama provider，断开后要还原。
+    #[test]
+    fn codex_local_provider_survives_round_trip() {
+        let original = "model = \"qwen3-coder\"\nmodel_provider = \"ollama\"\n\n[model_providers.ollama]\nname = \"Ollama\"\nbase_url = \"http://localhost:11434/v1\"\n";
+        let snap = codex_snapshot(original);
+        let wired = codex_wire(original, DEEP_BASE, CODEX_PROVIDER, false, Some("jolu-codex.abcd1234")).unwrap();
+        let restored = codex_restore(&wired, snap.as_ref(), CODEX_PROVIDER).unwrap();
+        let doc: toml_edit::DocumentMut = restored.parse().unwrap();
+        assert_eq!(doc.get("model_provider").and_then(|v| v.as_str()), Some("ollama"));
+    }
+
+    /// F1：Gemini 原来的本机代理地址，断开后要还原。
+    #[test]
+    fn gemini_local_base_survives_round_trip() {
+        let env = "GOOGLE_GEMINI_BASE_URL=http://localhost:8317\nGEMINI_API_KEY=AIzaUserKey1234567890\n";
+        let settings = r#"{"security":{"auth":{"selectedType":"gemini-api-key"}}}"#;
+        let plan = gemini_plan(env, settings, DEEP_BASE, "jolu-gemini.abcd1234").unwrap();
+        let (restored_env, _) = gemini_restore(&plan.env, &plan.settings, Some(&plan.snapshot));
+        assert!(restored_env.contains("GOOGLE_GEMINI_BASE_URL=http://localhost:8317"), "{restored_env}");
+    }
+
+    /// F3：Kimi 的 providers / models 写成内联表时，用户的供应商与模型不能被抹掉。
+    #[test]
+    fn kimi_inline_tables_keep_user_entries() {
+        let inline_providers = "default_model = \"kimi-k2\"\nproviders = { moonshot = { type = \"kimi\", base_url = \"https://api.moonshot.cn/v1\", api_key = \"sk-user\" } }\n\n[models.kimi-k2]\nprovider = \"moonshot\"\nmodel = \"kimi-k2-0905\"\nmax_context_size = 262144\n";
+        let inline_models = "default_model = \"kimi-k2\"\nmodels = { kimi-k2 = { provider = \"moonshot\", model = \"kimi-k2-0905\", max_context_size = 262144 } }\n\n[providers.moonshot]\ntype = \"kimi\"\nbase_url = \"https://api.moonshot.cn/v1\"\napi_key = \"sk-user\"\n";
+        for original in [inline_providers, inline_models] {
+            let snap = kimi_snapshot(original);
+            let wired = kimi_wire(original, DEEP_BASE, "jolu-kimi.abcd1234", None, &deep_catalog(), false).unwrap();
+            assert!(wired.contains("sk-user") && wired.contains("kimi-k2-0905"), "接线后用户条目还在：\n{wired}");
+            assert!(wired.contains("jolu"), "我们的条目也写进去了");
+            let restored = kimi_restore(&wired, snap.as_ref()).unwrap();
+            assert!(restored.contains("sk-user") && restored.contains("kimi-k2-0905"), "还原后用户条目还在：\n{restored}");
+            assert!(!restored.contains("jolu-kimi"), "我们的条目清干净了：\n{restored}");
+            let doc: toml_edit::DocumentMut = restored.parse().unwrap();
+            assert_eq!(doc.get("default_model").and_then(|v| v.as_str()), Some("kimi-k2"));
+        }
+    }

@@ -86,6 +86,8 @@ pub fn resolve_row_pricing(
         billing_mode: p.billing_mode,
         long_context: p.long_context,
         off_peak: p.off_peak,
+        reasoning_billed: p.reasoning_billed,
+        tool_billed: p.tool_billed,
     });
     let reason = match res.unpriced_reason {
         None => None,

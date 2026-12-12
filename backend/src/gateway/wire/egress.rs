@@ -393,6 +393,15 @@ fn wrap_fused(
     Response::from_parts(parts, axum::body::Body::from_stream(stream))
 }
 
+/// 只结算命名 Key 的 Token 预扣与并发槽（不经 `prepare` 的入口用，见 [`super::client_gate`]）。
+pub(super) fn client_key_fused(
+    response: Response,
+    budget: Option<(crate::gateway::budget::Reservation, Arc<std::sync::Mutex<rusqlite::Connection>>)>,
+    slot: Option<tokio::sync::OwnedSemaphorePermit>,
+) -> Response {
+    wrap_fused(response, None, None, None, None, budget, slot)
+}
+
 /// 需要在响应侧恢复脱敏占位符时，先在恢复流内侧合并 watch / api_usage / caller_timing。
 pub(super) fn pre_restore_fused(
     response: Response,

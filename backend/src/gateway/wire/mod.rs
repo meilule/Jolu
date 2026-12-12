@@ -2,11 +2,15 @@
 //! 跨协议组合返回明确的 400（不做静默翻译，见执行文档 §5.4）。
 
 pub(crate) mod body;
+/// 命名客户端 Key 的请求闸门（Gemini 原生入口复用 wire 入口的限制）。
+pub(crate) mod client_gate;
 pub(crate) mod codec;
 pub(crate) mod dispatch;
 pub(crate) mod egress;
 pub(crate) mod ingress;
 pub(crate) mod select;
+/// Responses 调用方替身联网搜索的转发驱动（流式透传 + 多轮合并）。
+mod search_stream;
 
 #[cfg(test)]
 mod tests;

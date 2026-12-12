@@ -422,6 +422,14 @@ async fn forward_at(
     let system_key = super::workbuddy_retry::system_key(&value);
     super::workbuddy_retry::prepare(&mut value);
     let wants_stream = value["stream"].as_bool() == Some(true);
+    // WorkBuddy 上游拒绝非流式（400 / 11101「Non-stream chat request is currently not supported」）：
+    // 非流式调用方一律改发流式，回来后由下方分支拼成一条完整回复（同 CodeArts 的 fold）。
+    if !wants_stream {
+        if let Some(object) = value.as_object_mut() {
+            object.insert("stream".into(), serde_json::Value::Bool(true));
+            object.insert("stream_options".into(), serde_json::json!({"include_usage": true}));
+        }
+    }
     let send = |body: &serde_json::Value| {
         super::direct::forward(deps.clone(), &target, model.clone(), Method::POST, "/chat/completions", &headers, Bytes::from(body.to_string()))
     };
@@ -452,8 +460,16 @@ async fn forward_at(
     // 非流式请求却收到事件流：拼成一条完整回复（3.6）
     let streamed = response.headers().get("content-type").and_then(|v| v.to_str().ok()).is_some_and(|ct| ct.contains("event-stream"));
     if !wants_stream && streamed && response.status().is_success() {
-        let bytes = axum::body::to_bytes(response.into_body(), 32 * 1024 * 1024).await.unwrap_or_default();
-        let assembled = match super::workbuddy_retry::assemble_chat_stream(&String::from_utf8_lossy(&bytes)) {
+        // 断流 / 超长不能吞成空字节拼出一条「成功」的空回复：调用方拿不到错误，故障转移也不会触发
+        let bytes = match axum::body::to_bytes(response.into_body(), 32 * 1024 * 1024).await {
+            Ok(bytes) => bytes,
+            Err(_) => return error_response(StatusCode::BAD_GATEWAY, "WorkBuddy 上游在输出中途断开"),
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        if !super::workbuddy_retry::stream_finished(&text) {
+            return error_response(StatusCode::BAD_GATEWAY, "WorkBuddy 上游的输出没有正常结束（缺少结束标记）");
+        }
+        let assembled = match super::workbuddy_retry::assemble_chat_stream(&text) {
             Ok(assembled) => assembled,
             Err(reason) => return error_response(StatusCode::BAD_GATEWAY, &format!("WorkBuddy 上游在输出中途报错：{reason}")),
         };
@@ -733,6 +749,63 @@ mod tests {
             .unwrap();
         let conn = deps.db.lock().unwrap();
         assert!(bound(&conn, "missing").is_err());
+        server.abort();
+    }
+
+    /// WorkBuddy 上游不接受非流式（400 / 11101）：非流式调用方（如 Claude Code 的 auto 模式分类器）
+    /// 也要改发流式、再拼成一条完整回复，不能把 400 透传回去。
+    #[tokio::test]
+    async fn non_stream_caller_is_sent_upstream_as_stream_and_assembled() {
+        let deps = crate::proxy::test_support::bare_deps();
+        account(&deps, "a", "cn", None);
+        let app = axum::Router::new().route(
+            "/v2/chat/completions",
+            axum::routing::post(|body: String| async move {
+                let sent: serde_json::Value = serde_json::from_str(&body).unwrap();
+                if sent["stream"] != true {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        [("content-type", "application/json")],
+                        r#"{"code":11101,"msg":"Non-stream chat request is currently not supported"}"#.to_string(),
+                    );
+                }
+                assert_eq!(sent["stream_options"]["include_usage"], true, "改发流式时要带用量");
+                (
+                    StatusCode::OK,
+                    [("content-type", "text/event-stream")],
+                    "data: {\"id\":\"c1\",\"model\":\"glm-5.3\",\"choices\":[{\"delta\":{\"content\":\"{\\\"decision\\\":\"}}]}\n\n\
+data: {\"choices\":[{\"delta\":{\"content\":\"\\\"allow\\\"}\"},\"finish_reason\":\"stop\"}]}\n\n\
+data: {\"choices\":[],\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":3}}\n\ndata: [DONE]\n\n"
+                        .to_string(),
+                )
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let base = format!("http://{}/v2", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let entry = PoolEntry {
+            connection_id: "a".into(),
+            slug: "a".into(),
+            name: "A".into(),
+            platform: "workbuddy".into(),
+            kind: "auth".into(),
+            protocol: "openai".into(),
+            base_url: None,
+            secret: None,
+            account_fp: None,
+            model: None,
+            status: "connected".into(),
+            unredacted: false,
+        };
+        let body = json!({"model":"a/glm-5.3","stream":false,"messages":[{"role":"user","content":"可以执行吗"}]});
+        let response = forward_at(deps.clone(), &entry, CallerProtocol::Chat, Bytes::from(body.to_string()), Some(&base)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(response.headers()["content-type"].to_str().unwrap().contains("application/json"));
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+        let out: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(out["choices"][0]["message"]["content"], "{\"decision\":\"allow\"}");
+        assert_eq!(out["choices"][0]["finish_reason"], "stop");
+        assert_eq!(out["usage"]["completion_tokens"], 3);
         server.abort();
     }
 

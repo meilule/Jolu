@@ -287,10 +287,16 @@ pub(super) fn fallback_plan_models(base_url: &str) -> Option<&'static [&'static 
     }
 }
 
+/// 连接指回本机 Jolu 网关自身时的统一提示（见 `gateway::wiring::is_self_upstream`）。
+pub const SELF_UPSTREAM_ERROR: &str = "这个地址和 Key 是 Jolu 自己的模型路由（接线后写进工具配置的值），不能再作为上游来源；请填写真实供应商的地址与 Key";
+
 /// 「获取模型」（画布 18）：从网关拉取可用模型列表。
 /// Claude 与 Anthropic 兼容的自定义供应商走 x-api-key + anthropic-version，OpenAI 兼容网关走 Bearer；
 /// 主地址返回 404/405 时按兼容候选列表顺序回退。
 pub fn fetch_models(platform: &str, protocol: Option<&str>, base_url: &str, secret: &str) -> Result<Vec<String>, String> {
+    if crate::gateway::wiring::is_self_upstream(base_url, secret) {
+        return Err(SELF_UPSTREAM_ERROR.into());
+    }
     if platform == "croli" || crate::croli_quota::is_croli_gateway_base(base_url) {
         return crate::croli_quota::fetch_models_blocking(secret);
     }

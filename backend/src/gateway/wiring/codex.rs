@@ -132,13 +132,13 @@ pub(crate) fn codex_snapshot(text: &str) -> Option<serde_json::Value> {
     let document = text.parse::<toml_edit::DocumentMut>().ok()?;
     let mut saved = serde_json::Map::new();
     if let Some(base) = document.get("openai_base_url").and_then(|v| v.as_str()) {
-        if !is_gateway_value(base) {
+        if !super::gateway_written(base, false) {
             saved.insert("openai_base_url".into(), serde_json::Value::String(base.to_string()));
         }
     }
     if let Some(current) = document.get("model_provider").and_then(|v| v.as_str()) {
         if current != CODEX_PROVIDER
-            && !codex_provider_base(text, current).is_some_and(|base| is_gateway_value(&base))
+            && !codex_provider_base(text, current).is_some_and(|base| super::gateway_written(&base, false))
         {
             saved.insert("model_provider".into(), serde_json::Value::String(current.to_string()));
         }

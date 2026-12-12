@@ -204,7 +204,8 @@ enum BatchItem {
     Flush(std::sync::mpsc::Sender<()>),
 }
 
-static PENDING_OK: std::sync::LazyLock<std::sync::Mutex<Vec<(u64, String, i64)>>> =
+/// (序号, 命名 Key, 时间, request_uid)：同一请求的多轮（网关代搜）共用 uid，计数时按它去重。
+static PENDING_OK: std::sync::LazyLock<std::sync::Mutex<Vec<(u64, String, i64, Option<i64>)>>> =
     std::sync::LazyLock::new(Default::default);
 static PENDING_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
@@ -385,7 +386,7 @@ fn clear_pending_ok(seqs: &[u64]) {
         return;
     }
     if let Ok(mut pending) = PENDING_OK.lock() {
-        pending.retain(|(seq, _, _)| !seqs.contains(seq));
+        pending.retain(|(seq, _, _, _)| !seqs.contains(seq));
     }
 }
 
@@ -437,9 +438,12 @@ pub(crate) fn pending_ok_for_client_key(name: &str, day_start_ms: i64) -> i64 {
     let Ok(pending) = PENDING_OK.lock() else {
         return 0;
     };
+    // 深测 E9：网关代搜的多轮共用一个 request_uid，算一次请求
+    let mut uids = std::collections::HashSet::new();
     pending
         .iter()
-        .filter(|(_, k, ts)| k == name && *ts >= day_start_ms)
+        .filter(|(_, k, ts, _)| k == name && *ts >= day_start_ms)
+        .filter(|(_, _, _, uid)| uid.is_none_or(|uid| uids.insert(uid)))
         .count() as i64
 }
 
@@ -468,7 +472,7 @@ pub(crate) fn queue_record(db: &Db, ts: i64, entry: OwnedEntry) -> RowSlot {
     };
     if let Some((k, t)) = tracked_client_key.as_ref() {
         if let Ok(mut pending) = PENDING_OK.lock() {
-            pending.push((seq, k.clone(), *t));
+            pending.push((seq, k.clone(), *t, entry.request_uid));
         }
     }
     enqueue_item(BatchItem::RouteInsert {
@@ -1014,7 +1018,8 @@ pub fn day_overview_until(
             continue;
         }
         out.today += 1;
-        if attempts.len() > 1 {
+        // 深测 E9：只有前面某次尝试失败、换了下一个候选才算「转移」；网关代搜的多轮都成功，不算
+        if attempts.len() > 1 && attempts[..attempts.len() - 1].iter().any(|a| a.result != "ok") {
             out.reroutes += 1;
         }
         if let Some(agent) = attempts[0].agent.clone().filter(|a| !a.is_empty()) {

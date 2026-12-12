@@ -67,8 +67,9 @@ pub(crate) fn gemini_selected_type(settings_text: &str) -> Option<String> {
 
 pub(crate) fn gemini_plan(env_text: &str, settings_text: &str, base: &str, token: &str) -> Result<GeminiPlan, String> {
     let mut env_saved = serde_json::Map::new();
+    let token_is_ours = dotenv_get(env_text, "GEMINI_API_KEY").is_some_and(|t| t.trim().starts_with("jolu-"));
     for key in ["GOOGLE_GEMINI_BASE_URL", "GEMINI_API_KEY"] {
-        if let Some(value) = dotenv_get(env_text, key).filter(|value| !is_gateway_value(value)) {
+        if let Some(value) = dotenv_get(env_text, key).filter(|value| !super::gateway_written(value, token_is_ours)) {
             env_saved.insert(key.into(), serde_json::Value::String(value));
         }
     }

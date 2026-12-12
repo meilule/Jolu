@@ -177,7 +177,8 @@ fn plan_agent(
     record: Option<&WiringRecord>,
 ) -> Result<crate::gateway::wiring::WirePlan, String> {
     let applied = record.and_then(WiringRecord::applied);
-    let prior_snapshot = record.and_then(|r| r.original_json.clone());
+    // 深测 F6：只有文件仍是我们写的才沿用旧快照；被外部改走（漂移）就按当前文件重新取快照
+    let prior_snapshot = crate::gateway::wiring::reusable_snapshot(agent, port, record).map(str::to_string);
     let prior_model = applied.as_ref().and_then(|a| a.model.clone());
     let prior_label = applied.as_ref().and_then(|a| a.label.clone());
     let prior_values = applied.as_ref().map(crate::gateway::wiring_store::Applied::written_values).unwrap_or_default();
@@ -359,7 +360,7 @@ pub(crate) fn wired_tool_names(app: &tauri::AppHandle) -> Vec<String> {
         let record = record_for(app, agent);
         let status = crate::gateway::wiring::status_with(agent, port, record.as_ref());
         let pending = record.as_ref().is_some_and(|r| r.state == "pending");
-        if status.wired || pending {
+        if status.wired || pending || crate::gateway::wiring::token_still_ours(agent, record.as_ref()) {
             names.push(agent.to_string());
         }
     }
@@ -385,7 +386,8 @@ pub(crate) fn restore_all(app: &tauri::AppHandle) -> EscapeOutcome {
         let record = record_for(app, agent);
         let status = crate::gateway::wiring::status_with(agent, port, record.as_ref());
         let pending = record.as_ref().is_some_and(|r| r.state == "pending");
-        if !status.wired && !pending {
+        // 端口改过、但文件里仍是我们的令牌（深测 F2）：也要还原，不能留着指向旧端口的配置
+        if !status.wired && !pending && !crate::gateway::wiring::token_still_ours(agent, record.as_ref()) {
             // 未接线：无需动作（也可能外部已改，正是想要的结果）
             continue;
         }
@@ -480,6 +482,12 @@ pub fn startup(app: &tauri::AppHandle) {
             continue;
         }
         if record.as_ref().is_some_and(|r| r.state != "idle") {
+            // 深测 F2：令牌仍是我们的、只是端口对不上——不是外部改动，保留记录与原值快照，之后仍可断开还原
+            if crate::gateway::wiring::token_still_ours(agent, record.as_ref()) {
+                eprintln!("[网关] {agent} 的配置仍是 Jolu 接管的，但指向的端口与当前设置不同；保留接线记录，请在模型路由里重新接入或断开");
+                wired_any = true;
+                continue;
+            }
             eprintln!("[网关] {agent} 的配置已不指向网关，尊重外部修改，清理接线记录");
             drifted.push(agent.to_string());
         }

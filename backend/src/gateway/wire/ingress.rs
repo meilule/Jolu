@@ -482,7 +482,7 @@ pub(crate) fn agent_from_headers(headers: &HeaderMap) -> AgentIdentity {
 }
 
 /// 命名 Key 的拒绝 → 响应：状态按拒绝种类，只有限额拒绝带 Retry-After。
-fn refusal_response(refusal: &crate::gateway::access::RequestLimitRefusal) -> Response {
+pub(super) fn refusal_response(refusal: &crate::gateway::access::RequestLimitRefusal) -> Response {
     let status = StatusCode::from_u16(refusal.status).unwrap_or(StatusCode::TOO_MANY_REQUESTS);
     match refusal.retry_after() {
         Some(seconds) => error_response_with_retry(status, &refusal.message, seconds as u64),

@@ -169,17 +169,23 @@ export interface SkillDirSettingsInput {
 /** 编辑保存时文件已被其他程序改动（画板 84「检测到外部修改」） */
 export const SKILL_EXTERNAL_CHANGE = "external_change"
 
+/**
+ * 指向列表里的一项 Skill：同一个目录可能同时被多个工具扫描（如 `~/.claude/skills` 也是 OpenCode 的目录），
+ * 后端按 `platform` 只在该工具的目录里定位，避免在 OpenCode 页误改 Claude Code / Codex（深测 D2）。
+ */
+export type SkillRef = Pick<SkillItemDto, "platform" | "path">
+
 export const skillsApi = {
   /** `force` 时重新读取会话记录里的项目目录（否则用 10 分钟内的缓存） */
   overview: (platform: string, force = false) => invoke<SkillsOverviewDto>("skills_overview", { platform, force }),
-  detail: (path: string) => invoke<SkillDetailDto>("skill_detail", { path }),
-  file: (path: string, rel: string) => invoke<SkillFileContentDto>("skill_file", { path, rel }),
+  detail: (item: SkillRef) => invoke<SkillDetailDto>("skill_detail", { platform: item.platform, path: item.path }),
+  file: (item: SkillRef, rel: string) => invoke<SkillFileContentDto>("skill_file", { platform: item.platform, path: item.path, rel }),
   /** 返回启停后的目录：Claude Code 停用后位于 Jolu 停用区 */
-  setEnabled: (path: string, enabled: boolean) => invoke<string>("skill_set_enabled", { path, enabled }),
+  setEnabled: (item: SkillRef, enabled: boolean) => invoke<string>("skill_set_enabled", { platform: item.platform, path: item.path, enabled }),
   save: (input: SkillSaveInput) => invoke<SkillSaveResultDto>("skill_save", { input }),
   copy: (path: string, platform: string, scope: SkillScope, project: string | null, dryRun: boolean) =>
     invoke<SkillCopyResultDto>("skill_copy", { path, platform, scope, project, dryRun }),
-  remove: (path: string) => invoke<string>("skill_remove", { path }),
+  remove: (item: SkillRef) => invoke<string>("skill_remove", { platform: item.platform, path: item.path }),
   importScan: (source: string, platform: string, scope: SkillScope, project: string | null) =>
     invoke<SkillImportScanDto>("skills_import_scan", { source, platform, scope, project }),
   importSkills: (source: string, platform: string, scope: SkillScope, project: string | null, choices: { name: string; action: SkillImportAction }[], enable: boolean) =>

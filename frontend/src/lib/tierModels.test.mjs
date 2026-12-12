@@ -38,3 +38,14 @@ test("后端值回填草稿：Auto 等于子代理值时视为跟随子代理", 
   assert.match(tierSummary(draft, "opus", "a/main"), /跟随主模型 · a\/main/)
   assert.equal(tierSummary(draft, "sonnet", "a/main"), "自选 · x/y:high")
 })
+
+// 深测 G1：Agent 列表卡写「6 个档位」，详情页按 TIERS 显示 4 个。列表卡的档位数必须取自同一个 TIERS
+test("Agent 列表卡的档位数与详情页同源（TIERS.length）", async () => {
+  const { readFileSync } = await import("node:fs")
+  const { fileURLToPath } = await import("node:url")
+  const { dirname, resolve } = await import("node:path")
+  const view = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../views/AgentsView.tsx"), "utf8")
+  const line = view.match(/tierCount:\s*([^,\n]+)/)?.[1]?.trim()
+  assert.equal(line, "TIERS.length", `AgentsView 的 tierCount 应为 TIERS.length，实际 ${line}`)
+  assert.match(view, /import\s*\{[^}]*\bTIERS\b[^}]*\}\s*from\s*"@\/lib\/tierModels"/, "TIERS 须从 @/lib/tierModels 引入")
+})

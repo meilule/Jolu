@@ -194,32 +194,43 @@ pub(crate) fn unwire(_agent: &str, input: &UnwireInput<'_>) -> Result<Option<Vec
     }
     let mut next = root;
     let object = next.as_object_mut().ok_or("settings.json 顶层不是对象")?;
+    // 深测 F9：每个键只在仍是我们写的值时才还原——接线期间用户改过 / 新加的一律不动。
+    // model：上面已确认仍是 `jolu/` 开头（我们写的）。
     match input.saved.as_ref() {
-        Some(saved) => {
-            restore_key(object, saved, "model");
-            restore_key(object, saved, "modelProvider");
-            restore_key(object, saved, "customModelsConfig");
-        }
+        Some(saved) => restore_key(object, saved, "model"),
         None => {
-            // 没有快照的兜底：只清我们写进去的模型与选择键，用户其他键不动。
             object.remove("model");
-            if object.get("modelProvider").and_then(Value::as_str) == Some("gemini") {
+        }
+    }
+    // modelProvider：仍是我们写的 "gemini" 才还原；用户改成别的就不动
+    if object.get("modelProvider").and_then(Value::as_str) == Some("gemini") {
+        match input.saved.as_ref() {
+            Some(saved) => restore_key(object, saved, "modelProvider"),
+            None => {
                 object.remove("modelProvider");
-            }
-            if let Some(models) = object
-                .get_mut("customModelsConfig")
-                .and_then(Value::as_object_mut)
-                .and_then(|config| config.get_mut("customModels"))
-                .and_then(Value::as_object_mut)
-            {
-                models.retain(|key, _| !key.starts_with(PREFIX));
-                if models.is_empty() {
-                    object.remove("customModelsConfig");
-                }
             }
         }
     }
+    drop_our_models(object, input.saved.as_ref());
     Ok(Some(vec![(input.path.clone(), render(&next)?.into_bytes())]))
+}
+
+/// customModelsConfig：只删 `jolu/` 前缀的条目，用户的（含接线期间新加的）原样保留；
+/// 接线时为放我们的条目才新建的 `customModels` / `customModelsConfig`，删空后一并去掉。
+fn drop_our_models(object: &mut Map<String, Value>, saved: Option<&Value>) {
+    let before = saved.and_then(|saved| saved.get("customModelsConfig"));
+    let had_config = before.and_then(|entry| entry.get("present")).and_then(Value::as_bool) == Some(true);
+    let had_models = before.and_then(|entry| entry.get("value")).and_then(|config| config.get("customModels")).is_some();
+    let Some(config) = object.get_mut("customModelsConfig").and_then(Value::as_object_mut) else { return };
+    if let Some(models) = config.get_mut("customModels").and_then(Value::as_object_mut) {
+        models.retain(|key, _| !key.starts_with(PREFIX));
+        if models.is_empty() && !had_models {
+            config.remove("customModels");
+        }
+    }
+    if config.is_empty() && !had_config {
+        object.remove("customModelsConfig");
+    }
 }
 
 /// 断开后的清理：删除同目录的启动脚本。`after_unwire` 传的是用户 home，不是配置文件路径。

@@ -63,6 +63,86 @@ pub(crate) fn wait_or_kill_tree(child: &mut Child, timeout: Duration, poll: Dura
     }
 }
 
+/// 「随 Jolu 一起结束」的作业对象（Windows Job Object + KILL_ON_JOB_CLOSE）：最后一个句柄关闭
+/// （Jolu 正常退出、崩溃或被强制结束都会由系统关闭）时，作业里的进程全部结束。
+/// 句柄不可继承，子进程不会替 Jolu 撑住作业。允许子进程显式脱离（BREAKAWAY_OK），
+/// 避免个别工具用 CREATE_BREAKAWAY_FROM_JOB 拉进程时直接失败；正常退出仍有 `kill_tree` 兜底。
+/// 进程放进作业之前（拉起后的极短窗口）起的孙进程不在作业里，这是不挂起启动的已知限制。
+#[cfg(windows)]
+pub(crate) struct KillOnClose(isize);
+
+#[cfg(windows)]
+impl KillOnClose {
+    pub(crate) fn new() -> Option<Self> {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::JobObjects::{
+            CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        };
+        // SAFETY: 参数都是本函数内的有效指针与大小；失败时关闭已创建的句柄
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job.is_null() { return None; }
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+            let ok = SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            );
+            if ok == 0 {
+                CloseHandle(job);
+                return None;
+            }
+            Some(Self(job as isize))
+        }
+    }
+
+    /// 把子进程放进作业；之后它起的子进程也在作业里
+    pub(crate) fn assign(&self, child: &Child) -> bool {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+        // SAFETY: 作业句柄在 self 存活期间有效；子进程句柄由 Child 持有
+        unsafe { AssignProcessToJobObject(self.0 as _, child.as_raw_handle() as _) != 0 }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for KillOnClose {
+    fn drop(&mut self) {
+        // SAFETY: 句柄由 new 创建，只在这里关闭一次
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0 as _); }
+    }
+}
+
+#[cfg(not(windows))]
+pub(crate) struct KillOnClose;
+
+#[cfg(not(windows))]
+impl KillOnClose {
+    pub(crate) fn new() -> Option<Self> {
+        None
+    }
+
+    pub(crate) fn assign(&self, _child: &Child) -> bool {
+        false
+    }
+}
+
+/// 把子进程挂到全局作业上，让它随 Jolu 一起结束（作业句柄整个进程生命周期都不关闭）。
+/// 建不了作业或放不进去时只记日志，不影响执行；正常退出仍由调用方的 `kill_tree` 结束
+pub(crate) fn tie_to_app(child: &Child) {
+    static JOB: std::sync::OnceLock<Option<KillOnClose>> = std::sync::OnceLock::new();
+    match JOB.get_or_init(KillOnClose::new) {
+        Some(job) if job.assign(child) => {}
+        Some(_) => eprintln!("[进程] 子进程 {} 未能放进随 Jolu 结束的作业", child.id()),
+        None if cfg!(windows) => eprintln!("[进程] 无法创建随 Jolu 结束的作业"),
+        None => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -112,6 +192,45 @@ mod tests {
         let _ = child.wait();
         std::thread::sleep(Duration::from_millis(2_800));
         assert!(marker.exists(), "只杀外层时孙进程会继续跑完");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 深测 C2：Jolu 崩溃（作业句柄被系统关闭）时，作业里的子进程与孙进程一起结束
+    #[cfg(windows)]
+    #[test]
+    fn closing_the_job_kills_child_and_grandchildren() {
+        use std::os::windows::process::CommandExt;
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("jolu-proc-job-{}-{stamp}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let marker = dir.join("grandchild-finished.txt");
+        // 外层先等约 1 秒再起内层 cmd（孙进程），保证孙进程是放进作业之后才创建的；内层再等约 3 秒写标记
+        let line = format!("/C ping -n 2 127.0.0.1 >NUL & cmd /C \"ping -n 4 127.0.0.1 >NUL & echo done>\"{}\"\"", marker.display());
+        let mut child = std::process::Command::new("cmd").raw_arg(line).spawn().unwrap();
+        let job = KillOnClose::new().expect("应能创建作业对象");
+        assert!(job.assign(&child), "应能把子进程放进作业");
+        std::thread::sleep(Duration::from_millis(1_800));
+        assert!(child.try_wait().unwrap().is_none(), "此时孙进程正在跑，外层还没结束");
+        drop(job);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(child.try_wait().unwrap().is_some(), "关闭作业后子进程应已结束");
+        std::thread::sleep(Duration::from_millis(3_500));
+        assert!(!marker.exists(), "孙进程也应随作业结束，不该写出标记文件");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 对照：同样的场景不放进作业时孙进程会跑完写出标记，证明上面的测试场景成立
+    #[cfg(windows)]
+    #[test]
+    fn delayed_grandchild_writes_marker_without_job() {
+        use std::os::windows::process::CommandExt;
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("jolu-proc-nojob-{}-{stamp}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let marker = dir.join("grandchild-finished.txt");
+        let line = format!("/C ping -n 2 127.0.0.1 >NUL & cmd /C \"ping -n 4 127.0.0.1 >NUL & echo done>\"{}\"\"", marker.display());
+        let status = std::process::Command::new("cmd").raw_arg(line).status().unwrap();
+        assert!(status.success() && marker.exists(), "不放进作业时孙进程应跑完：{status:?}");
         std::fs::remove_dir_all(&dir).ok();
     }
 

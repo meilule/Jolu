@@ -138,22 +138,24 @@ pub fn fetch_local(conn: &Sql, id: &str) -> rusqlite::Result<FetchResult> {
 /// 自动同步（默认常开）：把本机当前应用的配置原位写回已有连接。
 ///
 /// 只处理无歧义的连接：同平台同类型恰好一条时才尝试原位更新；本机没读到、
-/// 多条同类型（分不清本机配置属于哪条）时一律不动。paused 的连接会被
-/// apply_local 拒绝，不会被打断或改写。返回是否有实际变更，供调用方
-/// 决定是否推送事件。
+/// 多条同类型（分不清本机配置属于哪条）时一律不动。paused 的连接是用户主动
+/// 断开的：apply_local 不看暂停状态（它会把 status 改回 connected），所以在这里
+/// 跳过，不改写凭证也不恢复连接；计数仍包含它，避免另一条因此被误判为唯一。
+/// 返回是否有实际变更，供调用方决定是否推送事件。
 pub fn sync_from_local_with(
     conn: &Sql,
     read: &dyn Fn(&str, &str) -> Option<LocalPair>,
 ) -> Result<bool, String> {
-    let rows: Vec<(String, String, String)> = conn
-        .prepare("SELECT id, platform, kind FROM connections")
+    let rows: Vec<(String, String, String, bool)> = conn
+        .prepare("SELECT id, platform, kind, status = 'paused' FROM connections")
         .and_then(|mut stmt| {
-            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
             rows.collect::<rusqlite::Result<Vec<_>>>()
         })
         .map_err(|e| e.to_string())?;
     let mut changed = false;
-    for (id, platform, kind) in rows {
+    for (id, platform, kind, paused) in rows {
+        if paused { continue; }
         let count: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM connections WHERE platform = ?1 AND kind = ?2",

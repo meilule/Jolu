@@ -290,15 +290,24 @@ async fn call(deps: &Arc<ProxyDeps>, entry: &PoolEntry, model: &str, request: Va
 }
 
 /// 用量入库（Gemini 的 usageMetadata 换成通用字段）。
+///
+/// 与 `budget::UsageMeter` 同一口径：`candidatesTokenCount` 不含思考，输出 = candidates + thoughts；
+/// 思考已并进输出，所以不单列 reasoning（否则按 Gemini 原生口径计价会再叠加一遍）。
+/// `toolUsePromptTokenCount` 不在 `promptTokenCount` 里，单列为工具提示 Token、按输入价计。
 fn record(deps: &Arc<ProxyDeps>, entry: &PoolEntry, model: &str, response: &Value, started: std::time::Instant, first_token_ms: Option<i64>) {
     let usage = &response["usageMetadata"];
     if !usage.is_object() {
         return;
     }
+    let n = |key: &str| usage.get(key).and_then(Value::as_i64).filter(|v| *v >= 0);
+    let output = match (n("candidatesTokenCount"), n("thoughtsTokenCount")) {
+        (None, None) => None,
+        (candidates, thoughts) => Some(candidates.unwrap_or(0) + thoughts.unwrap_or(0)),
+    };
     crate::gateway::subscription::record_usage_with_timing(
         deps,
         entry,
-        &json!({"id":response["id"],"model":model,"usage":{"input_tokens":usage["promptTokenCount"],"output_tokens":usage["candidatesTokenCount"],"total_tokens":usage["totalTokenCount"],"cache_read_input_tokens":usage["cachedContentTokenCount"]}}),
+        &json!({"id":response["id"],"model":model,"usage":{"input_tokens":usage["promptTokenCount"],"output_tokens":output,"total_tokens":usage["totalTokenCount"],"cache_read_input_tokens":usage["cachedContentTokenCount"],"tool_prompt_tokens":n("toolUsePromptTokenCount")}}),
         started.elapsed().as_millis() as i64,
         first_token_ms,
     );
@@ -537,6 +546,49 @@ mod tests {
         assert!(text.starts_with("data: {\"candidates\""), "原生流式拆掉 response 外壳：{text}");
         let count: i64 = deps.db.lock().unwrap().query_row("SELECT COUNT(*) FROM requests WHERE source='gateway-subscription' AND connection_id='s' AND total_tokens=3", [], |r| r.get(0)).unwrap();
         assert_eq!(count, 2, "两次流式都按最后的用量记账");
+        server.abort();
+    }
+
+    /// B2：记账时输出要按 `budget.rs` 的口径算成 candidates + thoughts（Gemini 的 candidatesTokenCount 不含思考），
+    /// 工具调用提示 Token（toolUsePromptTokenCount，不在 promptTokenCount 里）单独进 `request_metrics.tool`。
+    /// 输出已含思考，所以不写 reasoning 列——否则按 Gemini 原生口径计价时会再叠加一遍。
+    #[tokio::test]
+    async fn thoughts_and_tool_prompt_tokens_are_recorded_without_double_counting() {
+        let deps = crate::proxy::test_support::bare_deps();
+        let session = crate::cli_browser_auth::Session {
+            platform: "gemini".into(),
+            credentials: json!({"access_token":"t-token","expiry_date":4102444800000i64}),
+            account: Some("t@example.invalid".into()),
+        };
+        let sealed = provider_browser_auth::seal("t", &Credential::Cli { session }).unwrap();
+        deps.db.lock().unwrap().execute("INSERT INTO connections(id,platform,kind,name,secret,created_ms,slug) VALUES('t','gemini','auth','t',?1,1,'t')", [sealed]).unwrap();
+        let app = axum::Router::new()
+            .route("/v1internal:loadCodeAssist", post(|| async { json!({"cloudaicompanionProject":"p"}).to_string() }))
+            .route("/v1internal:generateContent", post(|| async {
+                json!({"traceId":"thinking-response","response":{"candidates":[{"content":{"parts":[{"text":"ok"}]}}],
+                  "usageMetadata":{"promptTokenCount":100,"candidatesTokenCount":30,"thoughtsTokenCount":70,"toolUsePromptTokenCount":5,"totalTokenCount":205}}}).to_string()
+            }));
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let base = format!("http://{}/v1internal", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
+        let entry = PoolEntry {
+            connection_id: "t".into(), slug: "t".into(), name: "T".into(), platform: "gemini".into(), kind: "auth".into(),
+            protocol: "openai".into(), base_url: None, secret: None, account_fp: None, model: None, status: "connected".into(), unredacted: false,
+        };
+        let native = json!({"contents":[{"role":"user","parts":[{"text":"hi"}]}]});
+        let response = forward_at(deps.clone(), &entry, "gemini-2.5-pro", super::super::gemini::GeminiMethod::Generate, Bytes::from(native.to_string()), &base).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let conn = deps.db.lock().unwrap();
+        let (input, output, total, reasoning, tool): (i64, i64, i64, Option<i64>, Option<i64>) = conn.query_row(
+            "SELECT r.input_tokens, r.output_tokens, r.total_tokens, m.reasoning, m.tool
+             FROM requests r LEFT JOIN request_metrics m ON m.request_id = r.id WHERE r.source='gateway-subscription'",
+            [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        ).unwrap();
+        assert_eq!(input, 100, "输入仍是 promptTokenCount");
+        assert_eq!(output, 100, "输出 = candidates 30 + thoughts 70");
+        assert_eq!(total, 205);
+        assert_eq!(reasoning, None, "思考已并入输出，不再单列，避免计价叠加两遍");
+        assert_eq!(tool, Some(5), "工具调用提示 Token 单列，按输入价计");
         server.abort();
     }
 }

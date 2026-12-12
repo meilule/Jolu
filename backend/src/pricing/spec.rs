@@ -1,8 +1,8 @@
 //! 同一组合键可复用的计费与定价规格预解析（供 `usage_utc_hourly_rollup` 与 `calls()` 复用）。
 
 use super::{
-    compute_tariff_cost, AppliedPrice, BillingMode, ModelCostTier, PriceResolver, ResolvedTariff,
-    GEMINI_LONG_PROMPT_TOKENS,
+    compute_tariff_cost, output_excludes_reasoning, AppliedPrice, BillingMode, ModelCostTier,
+    PriceResolver, ResolvedTariff, GEMINI_LONG_PROMPT_TOKENS,
 };
 
 pub(super) fn free_applied_price(primary: Option<&str>, billing_mode: BillingMode) -> AppliedPrice {
@@ -20,6 +20,8 @@ pub(super) fn free_applied_price(primary: Option<&str>, billing_mode: BillingMod
         billing_mode: billing_mode.as_str().into(),
         long_context: false,
         off_peak: false,
+        reasoning_billed: false,
+        tool_billed: false,
     }
 }
 
@@ -41,6 +43,8 @@ pub struct ResolvedSpec {
     pub price_multiplier: f64,
     pub primary_model: Option<String>,
     tariff: Option<ResolvedTariff>,
+    /// 该平台记录的 output 不含思考，聚合的 reasoning 需另行叠加（与逐行计价同一口径）
+    reasoning_separate: bool,
 }
 
 impl ResolvedSpec {
@@ -114,7 +118,7 @@ impl ResolvedSpec {
             cache_read,
             cache_write_5m,
             cache_write_1h,
-            reasoning,
+            self.reasoning_separate.then_some(reasoning),
             tool,
             min_prompt.max(0),
             false,
@@ -151,6 +155,7 @@ impl PriceResolver {
             price_multiplier,
             primary_model: primary.map(str::to_string),
             tariff,
+            reasoning_separate: output_excludes_reasoning(platform),
         }
     }
 }

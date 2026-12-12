@@ -762,8 +762,13 @@ fn render_chat(message: &Value, model: &str) -> Value {
 /// 事件按 magpie 官方客户端的序列：message_start → (content_block_start / _delta / _stop)* →
 /// message_delta（stop_reason + usage）→ message_stop。
 struct ChatDecoder {
-    /// 回给调用方的 model（message_start 里的为准，缺省用请求里的）
+    /// 回给每个 chunk 的 id（message_start 的 msg_ id 换成 chatcmpl-，缺省随机生成）
+    id: String,
+    /// 回给调用方的 model：调用方请求的模型名（与非流式 `render_chat`、反方向 `Encoder` 一致，不换成上游真名）
     model: String,
+    created: i64,
+    /// message_start 里的用量（输入、缓存读写）；message_delta 里出现的字段覆盖它（深测 E4）
+    usage: serde_json::Map<String, Value>,
     tool_seq: i64,
     /// 当前打开的内容块类型：text / thinking / tool_use
     open: Option<&'static str>,
@@ -773,15 +778,33 @@ struct ChatDecoder {
 
 impl ChatDecoder {
     fn new(model: &str) -> Self {
-        Self { model: model.into(), tool_seq: 0, open: None, done: false, buf: Vec::new() }
+        Self {
+            id: format!("chatcmpl-{}", new_id()),
+            model: model.into(),
+            created: chrono::Utc::now().timestamp(),
+            usage: serde_json::Map::new(),
+            tool_seq: 0,
+            open: None,
+            done: false,
+            buf: Vec::new(),
+        }
     }
 
-    fn chunk(out: &mut Vec<u8>, delta: Value, finish: Option<&str>, usage: Option<&Value>) {
+    /// 把一份 Anthropic usage 并进已记下的用量：出现且非 null 的字段覆盖。
+    fn merge_usage(&mut self, usage: &Value) {
+        for (key, value) in usage.as_object().into_iter().flatten() {
+            if !value.is_null() {
+                self.usage.insert(key.clone(), value.clone());
+            }
+        }
+    }
+
+    fn chunk(&self, out: &mut Vec<u8>, delta: Value, finish: Option<&str>, usage: Option<&Value>) {
         let mut choice = json!({"index":0,"delta":delta});
         if let Some(finish) = finish {
             choice["finish_reason"] = json!(finish);
         }
-        let mut body = json!({"object":"chat.completion.chunk","choices":[choice]});
+        let mut body = json!({"id":self.id,"object":"chat.completion.chunk","created":self.created,"model":self.model,"choices":[choice]});
         if let Some(usage) = usage {
             body["usage"] = usage.clone();
         }
@@ -797,21 +820,21 @@ impl ChatDecoder {
             "message_start" => {
                 if let Some(m) = data["message"].as_object() {
                     // Map 的 [] 索引在键缺失时会 panic，get 才是「缺了就 None」
-                    if let Some(id) = m.get("id").and_then(Value::as_str) {
-                        self.model = format!("chatcmpl-{}", id.trim_start_matches("msg_"));
+                    if let Some(id) = m.get("id").and_then(Value::as_str).filter(|id| !id.is_empty()) {
+                        self.id = format!("chatcmpl-{}", id.trim_start_matches("msg_"));
                     }
-                    if let Some(model) = m.get("model").and_then(Value::as_str) {
-                        self.model = model.into();
+                    if let Some(usage) = m.get("usage") {
+                        self.merge_usage(usage);
                     }
                 }
-                Self::chunk(out, json!({"role":"assistant","content":""}), None, None);
+                self.chunk(out, json!({"role":"assistant","content":""}), None, None);
             }
             "content_block_start" => {
                 let index = data["index"].as_i64().unwrap_or(0);
                 let block_type = data["content_block"]["type"].as_str().unwrap_or("text").to_owned();
                 if block_type == "tool_use" {
                     let id = data["content_block"]["id"].as_str().filter(|s| !s.is_empty()).map(out_id).unwrap_or_else(|| format!("call_{}", new_id()));
-                    Self::chunk(out, json!({"tool_calls":[{"index":self.tool_seq,"id":id,"type":"function",
+                    self.chunk(out, json!({"tool_calls":[{"index":self.tool_seq,"id":id,"type":"function",
                         "function":{"name":data["content_block"]["name"],"arguments":""}}]}), None, None);
                     self.tool_seq += 1;
                 }
@@ -821,17 +844,17 @@ impl ChatDecoder {
             "content_block_delta" => match data["delta"]["type"].as_str().unwrap_or_default() {
                 "text_delta" => {
                     if let Some(t) = data["delta"]["text"].as_str() {
-                        Self::chunk(out, json!({"content":t}), None, None);
+                        self.chunk(out, json!({"content":t}), None, None);
                     }
                 }
                 "thinking_delta" => {
                     if let Some(t) = data["delta"]["thinking"].as_str() {
-                        Self::chunk(out, json!({"reasoning_content":t}), None, None);
+                        self.chunk(out, json!({"reasoning_content":t}), None, None);
                     }
                 }
                 "input_json_delta" if self.open == Some("tool_use") => {
                     if let Some(args) = data["delta"]["partial_json"].as_str() {
-                        Self::chunk(out, json!({"tool_calls":[{"index":self.tool_seq.saturating_sub(1),"function":{"arguments":args}}]}), None, None);
+                        self.chunk(out, json!({"tool_calls":[{"index":self.tool_seq.saturating_sub(1),"function":{"arguments":args}}]}), None, None);
                     }
                 }
                 _ => {}
@@ -839,8 +862,9 @@ impl ChatDecoder {
             "content_block_stop" => self.open = None,
             "message_delta" => {
                 let stop = data["delta"]["stop_reason"].as_str().unwrap_or("end_turn");
-                let usage = data["usage"].as_object().filter(|u| !u.is_empty()).map(|u| chat_usage(&Value::Object(u.clone())));
-                Self::chunk(out, json!({}), Some(chat_finish_reason(stop)), usage.as_ref());
+                self.merge_usage(&data["usage"]);
+                let usage = (!self.usage.is_empty()).then(|| chat_usage(&Value::Object(self.usage.clone())));
+                self.chunk(out, json!({}), Some(chat_finish_reason(stop)), usage.as_ref());
             }
             "message_stop" => {
                 out.extend_from_slice(b"data: [DONE]\n\n");
@@ -1203,5 +1227,35 @@ mod tests {
         let chat: serde_json::Value = serde_json::from_slice(&anthropic_request(body.to_string().as_bytes()).unwrap()).unwrap();
         let tool = chat["messages"].as_array().unwrap().iter().find(|m| m["role"] == "tool").unwrap();
         assert!(tool["content"].as_str().unwrap().starts_with("Error:"), "{tool}");
+    }
+}
+#[cfg(test)]
+mod e_tests {
+    use super::*;
+
+    /// E-6：Anthropic 上游把输入用量放在 message_start（message_delta 只给 output_tokens，第三方兼容端点常见），
+    /// 转成 Chat 流后 prompt_tokens 丢失。
+    #[tokio::test]
+    async fn e_message_start_input_usage_is_lost_in_chat_stream() {
+        let sse = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"role\":\"assistant\",\"model\":\"upstream-real-name\",\"content\":[],\"usage\":{\"input_tokens\":1200,\"cache_read_input_tokens\":800,\"output_tokens\":1}}}\n\n\
+event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n\
+event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}\n\n\
+event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n\
+event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":7}}\n\n\
+event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+        let response = Response::builder().header("content-type", "text/event-stream").body(Body::from(sse)).unwrap();
+        let response = chat_response(response, "m").await;
+        let text = String::from_utf8(axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap().to_vec()).unwrap();
+        let usage = text.lines().filter_map(|l| l.strip_prefix("data: ")).filter_map(|d| serde_json::from_str::<Value>(d).ok())
+            .find_map(|c| c.get("usage").cloned()).unwrap();
+        eprintln!("E-6 usage={usage}");
+        assert_eq!(usage["prompt_tokens"], 1200, "message_start 里的输入用量应带给调用方");
+        assert_eq!(usage["completion_tokens"], 7, "message_delta 的输出用量覆盖 message_start 的");
+        assert_eq!(usage["prompt_tokens_details"]["cached_tokens"], 800);
+        let chunks: Vec<Value> = text.lines().filter_map(|l| l.strip_prefix("data: ")).filter_map(|d| serde_json::from_str::<Value>(d).ok()).collect();
+        assert!(!chunks.is_empty());
+        for chunk in &chunks {
+            assert_eq!((chunk["id"].as_str(), chunk["model"].as_str()), (Some("chatcmpl-1"), Some("m")), "每个 chunk 都带 id 与调用方请求的 model：{chunk}");
+        }
     }
 }

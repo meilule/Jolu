@@ -246,8 +246,17 @@ fn deliver(foreground: bool, in_app: impl FnOnce() -> bool, native: impl FnOnce(
     if !foreground || !in_app() { native(); }
 }
 
+/// 所有提醒（前台卡片与系统通知）发出前的统一闸门：免打扰与各类开关（深测 H3：额度提醒
+/// 以前不经过这里，系统通知无视免打扰和「额度提醒」开关）。余额、任务、预算在进来之前
+/// 已按同样规则过滤，这里再过一遍结果不变；读不到设置时不发，与它们原来的处理一致
+fn dispatch_allowed(settings: Option<&Settings>, notice: &AppNotice) -> bool {
+    settings.is_some_and(|settings| allowed(settings, notice))
+}
+
 fn dispatch(app: &AppHandle, body: NoticeBody) {
     let notice = AppNotice { id: NEXT_NOTICE.fetch_add(1, Ordering::Relaxed), body };
+    let settings = app.try_state::<crate::Cfg>().map(|cfg| cfg.0.get());
+    if !dispatch_allowed(settings.as_ref(), &notice) { return; }
     let foreground = crate::MAIN_READY.load(Ordering::Acquire) && app.get_webview_window(crate::MAIN)
         .is_some_and(|window| window.is_visible().unwrap_or(false) && window.is_focused().unwrap_or(false) && !window.is_minimized().unwrap_or(true));
     deliver(foreground, || {
@@ -508,6 +517,49 @@ mod tests {
 
     fn window(used: f64) -> crate::quota::QuotaWindow {
         crate::quota::QuotaWindow { key: "5h".into(), window_name: "5 小时".into(), used_percent: Some(used), amount_text: None, remaining_text: None, resets_at: None }
+    }
+
+    fn quota_notice() -> AppNotice {
+        AppNotice { id: 1, body: NoticeBody::Quota { connection_id: "c".into(), connection_name: "账号".into(), platform: "claude".into(), alert: "low", detail: "5 小时剩余 5%".into() } }
+    }
+
+    /// 深测 H3：额度提醒（系统通知）以前不经过 allowed()，无视免打扰与「额度提醒」开关
+    #[test]
+    fn quota_notices_respect_dnd_and_the_quota_switch() {
+        let mut settings = Settings::default();
+        settings.notify_quota_alerts = true;
+        settings.dnd = false;
+        assert!(dispatch_allowed(Some(&settings), &quota_notice()));
+        settings.dnd = true;
+        assert!(!dispatch_allowed(Some(&settings), &quota_notice()), "免打扰期间不弹");
+        settings.dnd = false;
+        settings.notify_quota_alerts = false;
+        assert!(!dispatch_allowed(Some(&settings), &quota_notice()), "关了「额度提醒」不弹");
+        assert!(!dispatch_allowed(None, &quota_notice()), "读不到设置时不发（与任务、余额、预算一致）");
+    }
+
+    /// 统一闸门不改变余额、任务、预算原有的放行结果：它们在进 dispatch 前已经按同样规则过滤
+    #[test]
+    fn dispatch_gate_keeps_balance_task_and_budget_semantics() {
+        let mut settings = Settings::default();
+        settings.dnd = false;
+        settings.notify_task_finished = true;
+        settings.notify_task_resumed = false;
+        settings.balance_alert_threshold = Some(5.0);
+        settings.balance_alert_currency = "USD".into();
+        let task = |state: &'static str| AppNotice { id: 2, body: NoticeBody::Task { task_id: 1, state, platform: "Codex".into(), task_name: "t".into(), reason: None } };
+        assert!(dispatch_allowed(Some(&settings), &task("completed")));
+        assert!(dispatch_allowed(Some(&settings), &task("failed")));
+        assert!(!dispatch_allowed(Some(&settings), &task("resumed")));
+        assert_eq!(dispatch_allowed(Some(&settings), &task("resumed")), should_notify(&settings, &TaskNotice::Resumed), "与 notify_task 的 should_notify 一致");
+        let balance = AppNotice { id: 3, body: NoticeBody::Balance { connection_id: "c".into(), connection_name: "n".into(), platform: "p".into(), remaining: 1.0, currency: "USD".into(), threshold: 5.0 } };
+        assert!(dispatch_allowed(Some(&settings), &balance), "check_balance 发出的提醒阈值、币种都来自当前设置");
+        let budget = AppNotice { id: 4, body: NoticeBody::Budget { scope_key: "global:warn".into(), title: "t".into(), detail: "d".into() } };
+        assert!(dispatch_allowed(Some(&settings), &budget));
+        settings.dnd = true;
+        for notice in [task("completed"), balance, budget] {
+            assert!(!dispatch_allowed(Some(&settings), &notice), "免打扰一律不弹");
+        }
     }
 
     #[test]

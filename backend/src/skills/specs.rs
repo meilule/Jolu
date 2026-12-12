@@ -421,6 +421,20 @@ pub(crate) fn config_guard(dir: &Path) -> Result<(), String> {
     }
 }
 
+/// 进程内串行化所有会改动 skills.json 的操作（深测 D3）
+pub(crate) static CONFIG_WRITE: Mutex<()> = Mutex::new(());
+
+/// 执行一次会改动 skills.json 的操作：持锁后重新读取磁盘上的 skills.json，再交给 `work` 修改。
+/// 命令开头读到的 `stale` 只提供运行时字段（会话项目），其余内容一律以锁内读取的为准，
+/// 避免两条命令各拿一份旧副本整体写回、互相覆盖停用登记。skills.json 损坏时不执行 `work`
+pub(crate) fn with_config<T>(dir: &Path, stale: Config, work: impl FnOnce(&mut Config) -> Result<T, String>) -> Result<T, String> {
+    let _guard = CONFIG_WRITE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut cfg = load_config(dir);
+    cfg.session_projects = stale.session_projects;
+    config_guard(dir)?;
+    work(&mut cfg)
+}
+
 pub(crate) fn save_config(dir: &Path, cfg: &Config) -> Result<(), String> {
     config_guard(dir)?;
     fs::create_dir_all(dir).map_err(|e| e.to_string())?;

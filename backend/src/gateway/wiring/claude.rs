@@ -392,9 +392,15 @@ pub(crate) fn claude_restore(
     prior_label: Option<&str>,
     prior_values: &[String],
 ) -> Result<String, String> {
-    claude_restore_with_effort(text, saved, prior_model, prior_label, prior_values, None)
+    claude_restore_with_effort(text, saved, prior_model, prior_label, prior_values, None, Some(&Default::default()))
 }
 
+/// `prior_extra` 是上次接线写下的派生 env（`Applied.extra_env`）：按键比对，认出「这是 Jolu 写的」。
+///
+/// 深测 F9：知道上次写了什么（`prior_extra` 为 `Some`，即接线记录带 applied）时，每个键只在
+/// 「当前值仍是我们写的」或「已被我们移除（当前没有）」时才按快照还原 / 删除；接线期间用户自己
+/// 改过、加上的值一律不动——与确认弹窗「接入后你自己改过的值不会被还原」一致。
+/// `None` = 旧版记录没有 applied，分不出哪些是我们写的，沿用原来的「按快照逐键还原」。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn claude_restore_with_effort(
     text: &str,
@@ -403,6 +409,7 @@ pub(crate) fn claude_restore_with_effort(
     prior_label: Option<&str>,
     prior_values: &[String],
     prior_effort: Option<&str>,
+    prior_extra: Option<&std::collections::BTreeMap<String, String>>,
 ) -> Result<String, String> {
     let mut root: serde_json::Value =
         serde_json::from_str(text).map_err(|error| format!("settings.json 不是有效 JSON：{error}"))?;
@@ -428,16 +435,22 @@ pub(crate) fn claude_restore_with_effort(
     };
     if let Some(env) = object.get_mut("env").and_then(|e| e.as_object_mut()) {
         for key in claude_env_keys() {
-            // 没有快照（旧版记录）时，档位键若等于我们写的主模型也删掉
-            let ours_value = env_saved.is_none()
-                && key != "ANTHROPIC_BASE_URL"
-                && key != "ANTHROPIC_AUTH_TOKEN"
-                && env.get(key.as_str()).and_then(|v| v.as_str()).is_some_and(|v| ours(v, &key));
-            if ours_value {
-                env.remove(key.as_str());
+            let current = env.get(key.as_str()).map(|v| v.as_str().map(str::to_string));
+            let Some(written_extra) = prior_extra else {
+                // 旧版记录：分不出谁写的，按快照还原（快照里没有就删）
+                restore_env_key(env, &key);
                 continue;
+            };
+            match current {
+                // 当前没有：接线时被我们移除的（云开关、ANTHROPIC_MODEL、旧「关于」键等）按快照放回
+                None => restore_env_key(env, &key),
+                // 当前值仍是我们写的：按快照还原，快照里没有就删
+                Some(Some(value)) if ours(&value, &key) || written_extra.get(&key).is_some_and(|written| written == &value) => {
+                    restore_env_key(env, &key)
+                }
+                // 接线期间用户自己改成 / 加上的值（或不是字符串）：不动
+                Some(_) => {}
             }
-            restore_env_key(env, &key);
         }
         if env.is_empty() {
             object.remove("env");
@@ -451,15 +464,25 @@ pub(crate) fn claude_restore_with_effort(
             object.remove("effortLevel");
         }
     }
-    // 顶层 model：新快照按原值还原/删除；没有快照但等于我们写的主模型时删掉；
-    // 旧版快照从没写过顶层 model，保持用户现状不动。
-    if let Some(model_saved) = structured.and_then(|s| s.get("model")).and_then(|v| v.as_str()) {
-        object.insert("model".into(), serde_json::Value::String(model_saved.into()));
-    } else if structured.is_some() {
-        object.remove("model");
-    } else if let Some(current) = object.get("model").and_then(|v| v.as_str()) {
-        if ours(current, "model") {
-            object.remove("model");
+    // 顶层 model（/model 写这里）：只有当前值仍是我们写的才按快照还原 / 删除（F9）；
+    // 当前没有时按新快照放回；接线期间用户在 /model 里换成的值不动。
+    // 旧版快照从没写过顶层 model，只在当前值是我们写的时删掉。
+    // 旧版记录（prior_extra 为 None）：新快照照旧按原值还原 / 删除。
+    let current_model = object.get("model").map(|v| v.as_str().map(str::to_string));
+    let model_ours = match &current_model {
+        _ if prior_extra.is_none() && structured.is_some() => true,
+        None => structured.is_some(),
+        Some(Some(current)) => ours(current, "model"),
+        Some(None) => false,
+    };
+    if model_ours {
+        match structured.and_then(|s| s.get("model")).and_then(|v| v.as_str()) {
+            Some(model_saved) => {
+                object.insert("model".into(), serde_json::Value::String(model_saved.into()));
+            }
+            None => {
+                object.remove("model");
+            }
         }
     }
     serde_json::to_string_pretty(&root).map_err(|error| format!("settings.json 序列化失败：{error}"))
@@ -495,11 +518,13 @@ pub(crate) fn claude_snapshot(
     let mut saved = serde_json::Map::new();
     let mut env_saved = serde_json::Map::new();
     if let Some(env) = root.get("env").and_then(|e| e.as_object()) {
+        // 令牌是 jolu- 时，同一份配置里的回环地址也是网关写的（含换端口后的旧地址）
+        let token_is_ours = env.get("ANTHROPIC_AUTH_TOKEN").and_then(|v| v.as_str()).is_some_and(|t| t.trim().starts_with("jolu-"));
         for key in claude_env_keys() {
             if let Some(value) = env.get(&key).and_then(|v| v.as_str()) {
                 // 上次接线写下的值不是用户原值（主模型、子代理、各档自选、Auto、「关于」键）
                 let ours = written_by_us(value, &key, prior_model, prior_label, prior_values);
-                if !is_gateway_value(value) && !ours {
+                if !super::gateway_written(value, token_is_ours) && !ours {
                     env_saved.insert(key, serde_json::Value::String(value.to_string()));
                 }
             }
@@ -515,7 +540,7 @@ pub(crate) fn claude_snapshot(
     // 顶层 model：等于我们上次写的主模型时不算用户原值
     if let Some(value) = root.get("model").and_then(|v| v.as_str()) {
         let ours = prior_model.is_some_and(|model| value.trim() == model.trim());
-        if !is_gateway_value(value) && !ours {
+        if !super::gateway_written(value, false) && !ours {
             saved.insert("model".into(), serde_json::Value::String(value.to_string()));
         }
     }

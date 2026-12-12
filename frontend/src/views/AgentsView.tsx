@@ -10,7 +10,7 @@ import { canRunAgentUpdate, formatAgentUpdateToast, formatVersionTag } from "@/l
 import { buildAgentRows, customAgentRow, isCustomAgent, readHidden, writeHidden, type AgentFilter, type AgentRow } from "@/lib/agentPage"
 import { wiredCount } from "@/lib/gatewayPage"
 import { isPortBindError, portChangeSuccessText } from "@/lib/gatewayPort"
-import { emptyTierDraft, tierDraftFrom, tierModelsFrom, type TierDraft } from "@/lib/tierModels"
+import { emptyTierDraft, TIERS, tierDraftFrom, tierModelsFrom, type TierDraft } from "@/lib/tierModels"
 import type { MainPage } from "@/lib/mainNavigation"
 import { useToast } from "@/components/ui/Toast"
 import { useI18n, translateDynamic } from "@/i18n"
@@ -252,7 +252,7 @@ export function AgentsView({ onNavigate, onOpenPool }: { onNavigate: (page: Main
 
   const tiersFor = (nextDraft: TierDraft, main: string, sub: string) => tierModelsFrom(nextDraft, main, sub) ?? undefined
 
-  const wire = (agent: string) => {
+  const doWire = (agent: string) => {
     const name = rows.find((entry) => entry.agent === agent)?.name ?? agent
     const claude = agent === "claude-code"
     void run(
@@ -262,7 +262,31 @@ export function AgentsView({ onNavigate, onOpenPool }: { onNavigate: (page: Main
       },
       t("已接入 {name}", { name }),
       false,
-      (reason) => setPortModal({ reason, retry: () => wire(agent) }),
+      (reason) => setPortModal({ reason, retry: () => doWire(agent) }),
+    )
+  }
+
+  /** 深测 F8：Gemini 接入前先确认后端给的提醒（项目里的 .env 会让接线失效、登录方式会切到 API Key）。 */
+  const wire = (agent: string) => {
+    if (agent !== "gemini") {
+      doWire(agent)
+      return
+    }
+    const name = rows.find((entry) => entry.agent === agent)?.name ?? agent
+    void gatewayApi.wiringPreflight(agent).then(
+      (notices) => {
+        if (!notices.length) {
+          doWire(agent)
+          return
+        }
+        setConfirm({
+          title: t("接入 {name} 前请确认", { name }),
+          description: notices.map((notice) => translateDynamic(notice)).join("\n"),
+          label: t("仍然接入"),
+          work: async () => doWire(agent),
+        })
+      },
+      () => doWire(agent),
     )
   }
 
@@ -454,7 +478,7 @@ export function AgentsView({ onNavigate, onOpenPool }: { onNavigate: (page: Main
     port: status?.port ?? null,
     selected,
     modelsCount: modelIds.length,
-    tierCount: 6,
+    tierCount: TIERS.length,
     busy,
     filter,
     onFilter: setFilter,

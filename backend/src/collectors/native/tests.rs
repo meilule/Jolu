@@ -222,6 +222,99 @@
         std::fs::remove_dir_all(&root).ok();
     }
 
+    /// B3：Qoder 先建 assistant 行、流式结束后才补 `token_info`。若另一条后建的消息先完成，
+    /// 水位已越过先建那条的 `gmt_create`，只按 `gmt_create >= 水位` 增量读会让它永久漏采。
+    /// 修复后每次回看一个安全窗口；写入按 (source, dedup_key) 幂等，重读不重复计数。
+    #[test]
+    fn a_qoder_message_whose_usage_lands_late_is_still_collected_once() {
+        let root = fixture_dir("qoder-ledger-late-usage");
+        let home = root.join("home");
+        let ledger_path = crate::qoder_usage::ledger_path(&home);
+        std::fs::create_dir_all(ledger_path.parent().unwrap()).unwrap();
+        let t0 = 1_700_000_000_000i64;
+        {
+            let ledger = Connection::open(&ledger_path).unwrap();
+            ledger.execute_batch(&format!(
+                "CREATE TABLE chat_message(id TEXT, session_id TEXT, role TEXT, token_info TEXT, gmt_create INTEGER);
+                 INSERT INTO chat_message VALUES('a1','A','assistant','{{}}',{t0});
+                 INSERT INTO chat_message VALUES('b1','B','assistant',
+                   '{{\"prompt_tokens\":10,\"completion_tokens\":5,\"cached_tokens\":0}}',{});",
+                t0 + 1_000
+            )).unwrap();
+        }
+        let mut conn = crate::db::open(&root.join("jolu.db")).unwrap();
+        let rows = |c: &Connection| -> (i64, i64, i64) {
+            c.query_row(
+                "SELECT COUNT(*), COALESCE(SUM(output_tokens),0), COALESCE(SUM(total_tokens),0) FROM requests WHERE platform='qoder'",
+                [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            ).unwrap()
+        };
+        let events = |c: &Connection| -> i64 {
+            c.query_row("SELECT COALESCE(SUM(delta_total),0) FROM usage_events WHERE platform='qoder'", [], |r| r.get(0)).unwrap()
+        };
+        assert!(scan_at(&mut conn, &home, &home).errors.is_empty());
+        assert_eq!(rows(&conn), (1, 5, 15), "a1 还在流式中，只有 b1");
+
+        // a1 此时才写入用量（gmt_create 不变，仍早于水位）
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        Connection::open(&ledger_path).unwrap().execute(
+            "UPDATE chat_message SET token_info='{\"prompt_tokens\":900,\"completion_tokens\":300,\"cached_tokens\":0}' WHERE id='a1'",
+            [],
+        ).unwrap();
+        assert!(scan_at(&mut conn, &home, &home).errors.is_empty());
+        assert_eq!(rows(&conn), (2, 305, 1215), "后补用量的 a1 必须被采到");
+
+        // 账本再变（无关的 user 行），回看窗口会重读 a1 / b1：不能重复计数
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        Connection::open(&ledger_path).unwrap().execute(
+            &format!("INSERT INTO chat_message VALUES('u1','A','user','',{})", t0 + 2_000), [],
+        ).unwrap();
+        assert!(scan_at(&mut conn, &home, &home).errors.is_empty());
+        assert_eq!(rows(&conn), (2, 305, 1215), "重读是幂等的");
+        assert_eq!(events(&conn), 1215, "用量事件增量不重复累计");
+        drop(conn);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// B3：账本有更新时间列（`gmt_modified`）时按 `COALESCE(gmt_modified, gmt_create)` 推进水位，
+    /// 补用量时间离创建时间再远（超过回看窗口）也能采到。
+    #[test]
+    fn a_qoder_ledger_with_update_time_advances_by_it() {
+        let root = fixture_dir("qoder-ledger-modified");
+        let home = root.join("home");
+        let ledger_path = crate::qoder_usage::ledger_path(&home);
+        std::fs::create_dir_all(ledger_path.parent().unwrap()).unwrap();
+        let t0 = 1_700_000_000_000i64;
+        let hour = 3_600_000i64;
+        {
+            let ledger = Connection::open(&ledger_path).unwrap();
+            ledger.execute_batch(&format!(
+                "CREATE TABLE chat_message(id TEXT, session_id TEXT, role TEXT, token_info TEXT, gmt_create INTEGER, gmt_modified INTEGER);
+                 INSERT INTO chat_message VALUES('a1','A','assistant','{{}}',{t0},{t0});
+                 INSERT INTO chat_message VALUES('b1','B','assistant',
+                   '{{\"prompt_tokens\":10,\"completion_tokens\":5,\"cached_tokens\":0}}',{},{});",
+                t0 + hour, t0 + hour
+            )).unwrap();
+        }
+        let mut conn = crate::db::open(&root.join("jolu.db")).unwrap();
+        let count = |c: &Connection| -> i64 {
+            c.query_row("SELECT COUNT(*) FROM requests WHERE platform='qoder'", [], |r| r.get(0)).unwrap()
+        };
+        assert!(scan_at(&mut conn, &home, &home).errors.is_empty());
+        assert_eq!(count(&conn), 1);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        Connection::open(&ledger_path).unwrap().execute(
+            &format!("UPDATE chat_message SET token_info='{{\"prompt_tokens\":900,\"completion_tokens\":300}}', gmt_modified={} WHERE id='a1'", t0 + hour + 5_000),
+            [],
+        ).unwrap();
+        assert!(scan_at(&mut conn, &home, &home).errors.is_empty());
+        assert_eq!(count(&conn), 2, "按更新时间推进，晚一小时补上的用量也要采到");
+        let ts: i64 = conn.query_row("SELECT ts FROM requests WHERE dedup_key='A:a1'", [], |r| r.get(0)).unwrap();
+        assert_eq!(ts, t0, "归日仍按创建时间");
+        drop(conn);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
     /// C-5：账本里的坏行进入扫描错误（按来源定界），好行照常入库。
     #[test]
     fn qoder_bad_rows_surface_as_scan_errors_without_blocking_good_rows() {

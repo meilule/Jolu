@@ -69,6 +69,14 @@ pub(crate) fn kimi_default_ours(document: &toml_edit::DocumentMut) -> bool {
         .is_some_and(|model| model.trim().starts_with(&format!("{KIMI_PROVIDER}/")))
 }
 
+/// 顶层 `key` 是内联表时原样提升成普通表（`[key]` 段），内容与顺序不变；不是内联表则什么也不做。
+fn promote_inline_table(document: &mut toml_edit::DocumentMut, key: &str) {
+    let inline = document.get(key).and_then(|item| item.as_inline_table()).cloned();
+    if let Some(inline) = inline {
+        document.insert(key, toml_edit::Item::Table(inline.into_table()));
+    }
+}
+
 /// 接线：写 providers.jolu（就地更新，保留用户自加的 custom_headers 等）+ 重建全部
 /// `models."jolu/..."` 表 + 设 default_model。返回新文件内容；快照见 [`kimi_snapshot`]。
 /// 参照 magpie `kimiIn` 的 writeMagpie / kimiModelTables / setDefault。
@@ -87,6 +95,11 @@ pub(crate) fn kimi_wire(
         return Err("网关模型清单为空；先在「模型池」里启用要提供给 Kimi 的模型".into());
     }
     let mut document = parse_toml_document(text, "config.toml")?;
+    // 深测 F3：`providers = { moonshot = {…} }` 这种内联表是合法 TOML，`is_table()` 却为 false，
+    // 以前会走「整段换成新表」的分支，用户的供应商和 Key 被抹掉。先原样提升成普通表，内容一条不丢。
+    for key in ["providers", "models"] {
+        promote_inline_table(&mut document, key);
+    }
     // 快照（断开时还原的原值）由 [`kimi_snapshot`] 单独算，这里只管写。
     // providers.jolu：段是表时就地更新（magpie kimiProvider：整表重写会把
     // 用户设的 custom_headers、env 以及挂在 provider 上的 default_model 冲掉，magpie #2030）；
@@ -197,6 +210,9 @@ pub(crate) fn kimi_wire(
 /// 当前 default_model 已被用户改成别的（非 `jolu/`）时不动——外部意图优先。
 pub(crate) fn kimi_restore(text: &str, saved: Option<&serde_json::Value>) -> Result<String, String> {
     let mut document = parse_toml_document(text, "config.toml")?;
+    for key in ["providers", "models"] {
+        promote_inline_table(&mut document, key);
+    }
     if let Some(models_table) = document.get_mut("models").and_then(|value| value.as_table_mut()) {
         let ours: Vec<String> = models_table
             .iter()

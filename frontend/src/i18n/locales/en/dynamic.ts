@@ -31,6 +31,7 @@ export const dynamic: Record<string, string> = {
   "保留 ChatGPT 登录时只改请求地址；需重启 Codex 后生效": "Updates endpoint only while keeping ChatGPT sign-in; restart Codex to take effect",
   "接线期间改用网关 Key，断开时恢复原登录；需重启 Gemini 后生效": "Uses gateway key while connected and restores original sign-in on disconnect; restart Gemini to take effect",
   "需重启该工具后生效": "Restart the tool to take effect",
+  "Gemini CLI 只加载最先找到的一个 .env（从当前目录向上找到项目根，再到 ~/.gemini/.env），不会合并：在自带 .env 或 .gemini/.env 的项目目录里运行时，它读不到 ~/.gemini/.env 里的网关地址与 Key，接线在这些项目里不生效。另外，接入会把登录方式（security.auth.selectedType）改为 API Key，接线期间不再使用原来的 Google 登录，在上述项目里 Gemini 可能无法登录；断开后恢复原登录方式。": "Gemini CLI loads only the first .env file it finds (searching up from the current folder to the project root, then ~/.gemini/.env) and never merges them: in project folders that have their own .env or .gemini/.env, it cannot see the gateway URL and key in ~/.gemini/.env, so the connection does not take effect there. Connecting also switches the sign-in method (security.auth.selectedType) to API Key; your Google sign-in is not used while connected, so Gemini may fail to sign in inside those projects. The original sign-in method is restored when you disconnect.",
   "需重启 ZCode 后生效": "Restart ZCode to take effect",
   "需重启 Kimi 后生效": "Restart Kimi to take effect",
   "新会话生效；已打开的会话保持原模型": "Applies to new sessions; open sessions keep their current model",

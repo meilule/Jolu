@@ -159,9 +159,10 @@ pub(crate) fn current_base(agent: &str, text: &str) -> Option<String> {
     }
 }
 
-pub(crate) fn unwire_text(agent: &str, current: &str, saved: Option<&serde_json::Value>) -> Result<String, String> {
+/// `base` 是接线时写下的地址：NAT 下它是主机地址而不是回环，Claude 的还原要靠它认出「这是我们写的」（深测 F9）。
+pub(crate) fn unwire_text(agent: &str, current: &str, saved: Option<&serde_json::Value>, base: &str) -> Result<String, String> {
     match agent {
-        "claude-code" => wiring::claude_restore(current, saved, None, None, &[]),
+        "claude-code" => wiring::claude_restore(current, saved, None, None, &[base.to_string()]),
         "codex" => wiring::codex_restore(current, saved, wiring::CODEX_PROVIDER),
         "opencode" => wiring::opencode_restore(current, saved),
         _ => Err(format!("WSL 里暂不支持接入 {agent}")),
@@ -228,7 +229,7 @@ pub(crate) fn unwire(conn: &Connection, distro: &str, agent: &str, backup_dir: &
         let ours = current_base(agent, &current).is_some_and(|now| now.trim_end_matches('/').starts_with(base.trim_end_matches('/')));
         if ours {
             let saved = snapshot.and_then(|s| serde_json::from_str(&s).ok());
-            let next = unwire_text(agent, &current, saved.as_ref())?;
+            let next = unwire_text(agent, &current, saved.as_ref(), &base)?;
             wiring::backup(&path, backup_dir)?;
             wiring::write_json_atomic_public(&path, next.into_bytes())?;
             changed = true;

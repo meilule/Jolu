@@ -249,6 +249,19 @@ fn set_proxy_locked(
             }
             return Ok(next);
         }
+        // 深测 F2：已接入的工具指向旧端口，直接换端口会让它们全部连不上。与「模型路由 › 改端口」
+        // 同一条规矩：有工具接入时先拒绝，由用户在模型路由里改端口（那里会先还原再改）。
+        let old_port = app.state::<crate::Cfg>().0.get().proxy_port;
+        if port != old_port {
+            let wired = crate::gateway::escape::wired_tool_names(app);
+            if !wired.is_empty() {
+                return Err(format!(
+                    "当前有 {} 个工具已接入端口 {old_port}（{}），直接改端口会让它们连不上；请到「模型路由」里修改端口，那里会先还原工具配置",
+                    wired.len(),
+                    wired.join("、")
+                ));
+            }
+        }
         stop();
         let next = app.state::<crate::Cfg>().0.try_update(|settings| {
             settings.proxy_enabled = true;

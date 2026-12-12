@@ -228,11 +228,12 @@ function CostBreakdown({ row, fx, onOpenPricing }: { row: StatsCallRowDto; fx: F
   const cwTotal = row.cache_write ?? 0
   const cw1h = Math.min(Math.max(row.cache_write_1h ?? 0, 0), cwTotal)
   const cw5m = Math.max(0, cwTotal - cw1h)
+  // 思考 / 工具提示只在后端确实另行计价时列出：多数来源的输出已含思考，再列一行各行之和就不等于合计
   const lines: { label: string; tokens: number | null; unit: number }[] = [
     { label: t("输入"), tokens: row.fresh_input, unit: p.input },
-    { label: t("工具提示"), tokens: row.tool ?? 0, unit: p.input },
+    ...(p.tool_billed ? [{ label: t("工具提示"), tokens: row.tool ?? 0, unit: p.input }] : []),
     { label: t("输出"), tokens: row.output, unit: p.output },
-    { label: t("思考"), tokens: row.reasoning ?? 0, unit: p.output },
+    ...(p.reasoning_billed ? [{ label: t("思考"), tokens: row.reasoning ?? 0, unit: p.output }] : []),
     { label: t("缓存读"), tokens: row.cache_read, unit: p.cached_input },
     { label: cw1h > 0 ? t("缓存写 5m") : t("缓存写"), tokens: cw5m, unit: p.cache_write ?? p.input },
     ...(cw1h > 0 ? [{ label: t("缓存写 1h"), tokens: cw1h, unit: p.cache_write_1h ?? p.cache_write ?? p.input }] : []),

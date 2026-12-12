@@ -1303,6 +1303,10 @@ export interface PriceSnapshotDto {
   long_context: boolean
   /** 是否命中谷时折价 */
   off_peak: boolean
+  /** 思考 Token 是否另按输出价计入了金额（只有 output 不含思考的 Gemini 原生口径）；旧后端不返回 */
+  reasoning_billed?: boolean
+  /** 工具调用提示 Token 是否按输入价计入了金额（Gemini 价目）；旧后端不返回 */
+  tool_billed?: boolean
 }
 
 export interface StatsCallRowDto {

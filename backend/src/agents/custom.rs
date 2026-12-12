@@ -203,6 +203,10 @@ pub fn remove(conn: &Connection, id: &str) -> Result<(), String> {
         return Err("请先断开并还原，再删除".into());
     }
     conn.execute("DELETE FROM custom_agents WHERE id = ?1", [id]).map_err(|e| e.to_string())?;
+    // 接入时为满足 agent_wiring 外键补的 agents 行与（已断开的）接线记录一并清掉（深测 F7）。
+    // agent_wiring 的外键没有 ON DELETE CASCADE，要先删它。
+    conn.execute("DELETE FROM agent_wiring WHERE agent_id = ?1", [id]).map_err(|e| e.to_string())?;
+    conn.execute("DELETE FROM agents WHERE id = ?1", [id]).map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -361,8 +365,10 @@ pub fn plan_wire(agent: &CustomAgent, text: &str, values: &BTreeMap<String, Stri
     for (key, value) in values {
         let before = get_key(&agent.format, text, key)?;
         let ours = agent.applied.as_ref().and_then(|applied| applied.get(key)).is_some_and(|written| Some(written) == before.as_ref());
+        // 深测 F6（自定义工具同款）：只有这个键仍是我们上次写的值才沿用旧快照；
+        // 接入后被用户改成别的，用户的新值才是断开要还原的原值
         let prior = match agent.original.as_ref().and_then(|saved| saved.get(key)) {
-            Some(saved) if ours || agent.applied.is_some() => saved.clone(),
+            Some(saved) if ours => saved.clone(),
             _ => before,
         };
         original.insert(key.clone(), prior);
@@ -427,14 +433,9 @@ pub fn view(agent: &CustomAgent) -> CustomAgentView {
     }
 }
 
+/// 写前备份：与内置工具接线共用同一套唯一命名（深测 D6/F10：同名文件不再互相覆盖）。
 fn backup(path: &Path, backup_dir: &Path) -> Result<(), String> {
-    if !crate::steady::exists(path) {
-        return Ok(());
-    }
-    std::fs::create_dir_all(backup_dir).map_err(|e| format!("创建备份目录失败：{e}"))?;
-    let name = format!("{}-{}.bak", path.file_name().and_then(|n| n.to_str()).unwrap_or("config"), chrono::Local::now().format("%Y%m%d%H%M%S"));
-    std::fs::copy(path, backup_dir.join(name)).map_err(|e| format!("备份 {} 失败：{e}", path.display()))?;
-    Ok(())
+    crate::gateway::wiring::backup(path, backup_dir)
 }
 
 fn write(path: &Path, text: &str) -> Result<(), String> {
@@ -457,23 +458,64 @@ pub fn wire(conn: &Connection, id: &str, port: u16, instance_id: &str, model: Op
     let text = crate::steady::read_optional(&path).map_err(|e| format!("读取 {} 失败：{e}", path.display()))?.unwrap_or_default();
     let values = plan_values(&agent, port, &instance_short, model);
     let (next, original) = plan_wire(&agent, &text, &values)?;
-    backup(&path, backup_dir)?;
-    write(&path, &next)?;
-    let now = chrono::Local::now().timestamp_millis();
-    conn.execute(
-        "UPDATE custom_agents SET original_json = ?2, applied_json = ?3, wired_ms = ?4 WHERE id = ?1",
-        params![id, serde_json::to_string(&original).map_err(|e| e.to_string())?, serde_json::to_string(&values).map_err(|e| e.to_string())?, now],
-    )
-    .map_err(|e| e.to_string())?;
     let applied = crate::gateway::wiring_store::Applied {
         base: values.get(&agent.base_url_key).cloned().unwrap_or_default(),
         token: values.get(&agent.auth_key).cloned(),
         ..Default::default()
     };
-    crate::gateway::wiring_store::mark_pending(conn, id, instance_id, "relay", None, &applied, applied.token.as_deref()).map_err(|e| e.to_string())?;
+    // 深测 F7：先记账、后写文件。agent_wiring.agent_id 外键指向 agents 表，自定义工具没有种子行，
+    // 先补一行（删除自定义工具时一并清掉）；再写 pending 记录与快照，最后才动用户的配置文件——
+    // 记账失败时文件一行不动，不会出现「报错了但配置已经被改」。
+    let previous = (
+        agent.original.as_ref().map(serde_json::to_string).transpose().map_err(|e| e.to_string())?,
+        agent.applied.as_ref().map(serde_json::to_string).transpose().map_err(|e| e.to_string())?,
+        agent.wired_ms,
+        crate::gateway::wiring_store::load(conn, id),
+    );
+    let now = chrono::Local::now().timestamp_millis();
+    let original_json = serde_json::to_string(&original).map_err(|e| e.to_string())?;
+    let values_json = serde_json::to_string(&values).map_err(|e| e.to_string())?;
+    let bookkeeping = || -> Result<(), String> {
+        conn.execute("INSERT OR IGNORE INTO agents(id) VALUES(?1)", [id]).map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE custom_agents SET original_json = ?2, applied_json = ?3, wired_ms = ?4 WHERE id = ?1",
+            params![id, original_json, values_json, now],
+        )
+        .map_err(|e| e.to_string())?;
+        crate::gateway::wiring_store::mark_pending(conn, id, instance_id, "relay", None, &applied, applied.token.as_deref()).map_err(|e| e.to_string())
+    };
+    // 记账任何一步失败、或写文件失败：记账放回接入前的样子，文件不动（写失败时 write 自己不留半截）
+    if let Err(error) = bookkeeping().and_then(|_| backup(&path, backup_dir)).and_then(|_| write(&path, &next)) {
+        rollback_bookkeeping(conn, id, previous);
+        return Err(error);
+    }
     crate::gateway::wiring_store::mark_wired(conn, id, now).map_err(|e| e.to_string())?;
     let agent = load(conn, id).map_err(|e| e.to_string())?.ok_or("没有这个自定义工具")?;
     Ok(view(&agent))
+}
+
+/// 写文件失败：把接入前的记账放回去（文件没改，记账也不能显示「已接入」）。
+fn rollback_bookkeeping(
+    conn: &Connection,
+    id: &str,
+    previous: (Option<String>, Option<String>, Option<i64>, Option<crate::gateway::wiring_store::WiringRecord>),
+) {
+    let (original, applied, wired_ms, record) = previous;
+    let _ = conn.execute(
+        "UPDATE custom_agents SET original_json = ?2, applied_json = ?3, wired_ms = ?4 WHERE id = ?1",
+        params![id, original, applied, wired_ms],
+    );
+    match record {
+        // 之前就是已接入（重新接入失败）：恢复成 wired，原记录的快照与令牌原样保留
+        Some(record) if record.state == "wired" => {
+            let restored = record.applied().unwrap_or_default();
+            let _ = crate::gateway::wiring_store::mark_pending(conn, id, &record.instance_id, &record.owner, record.original_json.as_deref(), &restored, record.token.as_deref());
+            let _ = crate::gateway::wiring_store::mark_wired(conn, id, record.wired_ms.unwrap_or_default());
+        }
+        _ => {
+            let _ = crate::gateway::wiring_store::mark_idle(conn, id);
+        }
+    }
 }
 
 /// 断开并还原。返回 true = 改过文件。
@@ -584,6 +626,99 @@ mod tests {
         a.applied = Some(values.clone());
         let (_, again) = plan_wire(&a, &wired, &values).unwrap();
         assert_eq!(again.get("BASE").cloned().flatten().as_deref(), Some("https://old"), "重新接入不把自己写的值当原值");
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "jolu-custom-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().subsec_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn crush_input(config: &Path) -> CustomAgentInput {
+        CustomAgentInput {
+            name: "Crush".into(),
+            config_path: config.display().to_string(),
+            format: "json".into(),
+            base_url_key: "providers.jolu.base_url".into(),
+            auth_key: "providers.jolu.api_key".into(),
+            model_key: None,
+            base_suffix: Some("/v1".into()),
+        }
+    }
+
+    /// 深测 F7：走真实开库路径（foreign_keys=ON）——agent_wiring 外键指向 agents 种子表，
+    /// 自定义工具的 id 不在其中，接入必然报 FOREIGN KEY constraint failed。
+    #[test]
+    fn wire_with_foreign_keys_on_succeeds_and_remove_cleans_up() {
+        let dir = scratch("f7");
+        let conn = crate::db::open(Path::new(":memory:")).unwrap();
+        let config = dir.join("crush.json");
+        std::fs::write(&config, r#"{"theme":"x"}"#).unwrap();
+        let agent = add(&conn, &crush_input(&config), 1).unwrap();
+        let view = wire(&conn, &agent.id, 12731, "abcd1234-0000", None, &dir.join("bak")).unwrap_or_else(|e| panic!("自定义工具接入不应报错：{e}"));
+        assert!(view.wired);
+        let record = crate::gateway::wiring_store::load(&conn, &agent.id).expect("要有接线记录");
+        assert_eq!(record.state, "wired");
+        assert_eq!(record.token.as_deref(), Some("jolu-custom-crush.abcd1234"));
+        assert!(unwire(&conn, &agent.id, &dir.join("bak")).unwrap());
+        remove(&conn, &agent.id).unwrap();
+        let left: i64 = conn.query_row("SELECT COUNT(*) FROM agents WHERE id = ?1", [&agent.id], |r| r.get(0)).unwrap();
+        let wiring: i64 = conn.query_row("SELECT COUNT(*) FROM agent_wiring WHERE agent_id = ?1", [&agent.id], |r| r.get(0)).unwrap();
+        assert_eq!((left, wiring), (0, 0), "删除自定义工具要一并清掉 agents 行与接线记录");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 写文件失败：数据库不能留下「已接入」的记账，配置文件也不能被改。
+    #[test]
+    fn failed_write_leaves_no_wired_bookkeeping() {
+        let dir = scratch("f7-fail");
+        let conn = crate::db::open(Path::new(":memory:")).unwrap();
+        // 父目录是一个文件：create_dir_all 必然失败
+        std::fs::write(dir.join("blocker"), "x").unwrap();
+        let config = dir.join("blocker").join("crush.json");
+        let agent = add(&conn, &crush_input(&config), 1).unwrap();
+        assert!(wire(&conn, &agent.id, 12731, "abcd1234-0000", None, &dir.join("bak")).is_err());
+        let agent = load(&conn, &agent.id).unwrap().unwrap();
+        assert!(agent.applied.is_none() && agent.original.is_none(), "写失败后不能留下 applied 记账");
+        let state = crate::gateway::wiring_store::load(&conn, &agent.id).map(|r| r.state);
+        assert!(state.as_deref().is_none_or(|s| s == "idle"), "写失败后接线记录不能是 pending / wired：{state:?}");
+        remove(&conn, &agent.id).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 深测 D6/F10：同名配置文件（不同目录）的备份不能互相覆盖。
+    #[test]
+    fn backups_of_same_named_files_are_kept_apart() {
+        let dir = scratch("f10");
+        let a = dir.join("a").join(".env");
+        let b = dir.join("b").join(".env");
+        std::fs::create_dir_all(a.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(b.parent().unwrap()).unwrap();
+        std::fs::write(&a, "A=1\n").unwrap();
+        std::fs::write(&b, "B=1\n").unwrap();
+        backup(&a, &dir.join("bak")).unwrap();
+        backup(&b, &dir.join("bak")).unwrap();
+        let count = std::fs::read_dir(dir.join("bak")).unwrap().count();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(count, 2);
+    }
+
+    /// 深测 F6（自定义工具同款）：接入后用户把某个键改成了别的，再点接入——快照要换成用户的新值。
+    #[test]
+    fn rewire_after_user_change_snapshots_the_new_value() {
+        let mut a = agent("env", "BASE", "KEY", None);
+        let values = plan_values(&a, 15721, "abcd1234", None);
+        let (wired, saved) = plan_wire(&a, "BASE=https://old\n", &values).unwrap();
+        a.original = Some(saved);
+        a.applied = Some(values.clone());
+        let edited = set_key("env", &wired, "BASE", Some("https://user-new")).unwrap();
+        let (_, again) = plan_wire(&a, &edited, &values).unwrap();
+        assert_eq!(again.get("BASE").cloned().flatten().as_deref(), Some("https://user-new"));
     }
 
     #[test]

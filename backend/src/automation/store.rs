@@ -698,6 +698,21 @@ pub fn apply_account_check(conn: &Connection, connection_id: &str, extra: Option
 }
 
 /// 启动时：上次退出时还在执行的运行标为需要处理（不自动重跑）；等待中的立即重新检查额度
+/// 把执行中的运行标为「被中断」（需要处理），返回这些运行 ID。
+/// 启动恢复与应用退出（深测 C2）共用
+pub fn interrupt_running(conn: &Connection, now: i64) -> rusqlite::Result<Vec<i64>> {
+    let mut stmt = conn.prepare("SELECT id FROM automation_runs WHERE status = 'running'")?;
+    let ids: Vec<i64> = stmt.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+    for id in &ids {
+        conn.execute(
+            "UPDATE automation_runs SET status='attention', block_kind='interrupted', reason='Jolu 退出时运行被中断；已保留进度，不会自动从头重跑，可查看关联会话后手动继续', exec_started_at=NULL WHERE id=?1",
+            [id],
+        )?;
+        add_event(conn, *id, now, "attention", "运行被中断", Some("Jolu 退出或重启"))?;
+    }
+    Ok(ids)
+}
+
 pub fn recover(conn: &Connection, now: i64) -> rusqlite::Result<()> {
     let mut missing = conn.prepare("SELECT id, status, block_kind, reason FROM automation_runs WHERE task_snapshot IS NULL AND status IN ('queued','waiting','running','attention') AND COALESCE(block_kind, '') != 'snapshot_missing'")?;
     let unknown: Vec<(i64, String, Option<String>, Option<String>)> = missing.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<Result<_, _>>()?;
@@ -705,15 +720,7 @@ pub fn recover(conn: &Connection, now: i64) -> rusqlite::Result<()> {
         conn.execute("UPDATE automation_runs SET status='attention', block_kind='snapshot_missing', reason=?2, next_check_at=NULL, exec_started_at=NULL WHERE id=?1", params![id, MISSING_SNAPSHOT])?;
         add_event(conn, id, now, "attention", "原始执行配置未知", Some(&format!("迁移前状态：{status}；原因类型：{}；说明：{}。{MISSING_SNAPSHOT}", kind.as_deref().unwrap_or("无"), reason.as_deref().unwrap_or("无"))))?;
     }
-    let mut stmt = conn.prepare("SELECT id FROM automation_runs WHERE status = 'running'")?;
-    let ids: Vec<i64> = stmt.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
-    for id in ids {
-        conn.execute(
-            "UPDATE automation_runs SET status='attention', block_kind='interrupted', reason='Jolu 退出时运行被中断；已保留进度，不会自动从头重跑，可查看关联会话后手动继续', exec_started_at=NULL WHERE id=?1",
-            [id],
-        )?;
-        add_event(conn, id, now, "attention", "运行被中断", Some("Jolu 退出或重启"))?;
-    }
+    interrupt_running(conn, now)?;
     conn.execute("UPDATE automation_runs SET next_check_at=?1 WHERE status='waiting'", [now])?;
     Ok(())
 }

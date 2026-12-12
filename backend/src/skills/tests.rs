@@ -4,6 +4,39 @@ use std::time::Duration;
 
     use super::*;
 
+    /// 深测 D1：卸载前把停用区的 Claude Skills 移回原位；原位已有同名目录或有未登记的副本时报「失败」，
+    /// 安装器据此默认保留数据，不随数据目录一起删掉用户的 Skill。
+    #[test]
+    fn uninstall_restores_parked_skills_or_reports_failure() {
+        let base = temp("uninstall-parked"); let h = homes_at(&base); let data = base.join("data");
+        let mut cfg = load_config(&data);
+        let root = write_root(&h, &cfg, "claude", Scope::Global, None).unwrap();
+        let mine = skill(&root.path, "mine", &body("mine"));
+        let clash = skill(&root.path, "clash", &body("clash"));
+        set_enabled_impl(&h, &mut cfg, &root, &mine, "mine", false, &data).unwrap();
+        set_enabled_impl(&h, &mut cfg, &root, &clash, "clash", false, &data).unwrap();
+        assert!(!mine.exists() && !clash.exists(), "停用后原位置已移走");
+        // 用户后来又建了一个同名的 clash
+        skill(&root.path, "clash", &body("clash-new"));
+
+        let lines = crate::skills::restore_parked(&data);
+        assert!(mine.join("SKILL.md").is_file(), "mine 移回原位：{lines:?}");
+        let failures: Vec<_> = lines.iter().filter(|l| l.starts_with("失败")).collect();
+        assert_eq!(failures.len(), 1, "同名冲突报失败、不覆盖：{lines:?}");
+        assert!(fs::read_to_string(clash.join("SKILL.md")).unwrap().contains("clash-new"), "用户新建的同名目录不被覆盖");
+        let left = load_config(&data).disabled;
+        assert_eq!(left.len(), 1, "冲突的那条登记保留，副本仍在停用区");
+        assert!(Path::new(&left[0].stored).join("SKILL.md").is_file());
+
+        // 停用区里有未登记的副本（例如 skills.json 丢了记录）：也要报失败，让安装器保留数据
+        let orphan_base = temp("uninstall-orphan"); let orphan_data = orphan_base.join("data");
+        fs::create_dir_all(orphan_data.join("skills-disabled").join("123-claude").join("lost")).unwrap();
+        assert!(crate::skills::restore_parked(&orphan_data).iter().any(|l| l.starts_with("失败")));
+        // 什么都没停用过：不报失败
+        let empty = temp("uninstall-empty").join("data");
+        assert!(crate::skills::restore_parked(&empty).iter().all(|l| !l.starts_with("失败")));
+    }
+
     #[test]
     fn additional_tools_and_name_based_settings() {
         let base = temp("additional"); let h = homes_at(&base); let mut cfg=Config::default();
@@ -473,7 +506,7 @@ use std::time::Duration;
         assert_eq!(global_item.status, "enabled", "同名的全局副本不受影响");
         let parked = o.items.iter().find(|i| i.disabled_by == Some("parked")).unwrap();
         assert_eq!((parked.status, parked.original_path.as_deref()), ("disabled", Some(local.display().to_string().as_str())));
-        assert!(detail_with(&h, &cfg, &parked.path).is_ok());
+        assert!(detail_with(&h, &cfg, "claude", &parked.path).is_ok());
 
         // 原位置被占用时拒绝启用，两边文件都保留
         fs::create_dir_all(&local).unwrap();
@@ -635,8 +668,8 @@ use std::time::Duration;
         assert!(locate(&h, &cfg, &outside.display().to_string()).is_err());
         assert!(locate(&h, &cfg, &format!("{}/../elsewhere/evil", dir.display())).is_err());
         assert!(locate(&h, &cfg, "relative/path").is_err());
-        assert!(file_with(&h, &cfg, &dir.display().to_string(), "../../elsewhere/evil/SKILL.md").is_err());
-        assert!(file_with(&h, &cfg, &dir.display().to_string(), "SKILL.md").unwrap().text.is_some());
+        assert!(file_with(&h, &cfg, "claude", &dir.display().to_string(), "../../elsewhere/evil/SKILL.md").is_err());
+        assert!(file_with(&h, &cfg, "claude", &dir.display().to_string(), "SKILL.md").unwrap().text.is_some());
         fs::remove_dir_all(&base).ok();
     }
 
@@ -665,7 +698,7 @@ use std::time::Duration;
         let o = overview_with(&h, &cfg, "claude").unwrap();
         let imported = o.items.iter().find(|i| i.name == "api-review").unwrap();
         assert_eq!((imported.source, imported.status, imported.disabled_by), ("imported", "disabled", Some("parked")));
-        let backup = remove_with(&h, &mut cfg, &imported.path, &data).unwrap();
+        let backup = remove_with(&h, &mut cfg, "claude", &imported.path, &data).unwrap();
         assert!(Path::new(&backup).join(SKILL_FILE).is_file());
         assert!(!Path::new(&imported.path).exists() && cfg.disabled.is_empty());
         let copy = copy_with(&h, &cfg, &o.items.iter().find(|i| i.name == "frontend-design").unwrap().path, "codex", Scope::Global, None, false).unwrap();

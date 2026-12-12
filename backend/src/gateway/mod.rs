@@ -48,6 +48,8 @@ pub mod mask;
 /// （参照 magpie `a6a9971`）。
 pub mod thinking_guard;
 pub mod tool_loop;
+/// 替身联网搜索的 Responses 调用方版（Codex 的 `web_search` 经第三方来源时由网关代搜）。
+pub(crate) mod responses_search;
 /// 来源级模型上限覆盖：来源实测值优先于 models.dev（WorkBuddy deepseek-v4.1-flash 案例）。
 pub mod model_overrides;
 /// 地址安全校验：Jolu 没选过的 URL 解析出的地址能不能连（参照 magpie netguard）。

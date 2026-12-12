@@ -12,8 +12,20 @@ pub(crate) fn has_parent_component(path: &Path) -> bool {
     path.components().any(|c| matches!(c, Component::ParentDir))
 }
 
-/// 校验 `path` 是某个已知根目录的直接子目录，或停用区里登记过的副本，返回所属根目录
+/// 只在 `platform` 这个工具的根目录与它的停用区登记里定位（深测 D2：共享目录被多个工具扫描）
+pub(crate) fn locate_for(h: &Homes, cfg: &Config, platform: &str, path: &str) -> Result<(Root, PathBuf), String> {
+    let id = spec(platform).ok_or_else(|| format!("{platform} 暂未接入 Skills 管理"))?.id;
+    locate_in(h, cfg, Some(id), path)
+}
+
+/// 校验 `path` 是某个已知根目录的直接子目录，或停用区里登记过的副本，返回所属根目录。
+/// 不限定平台时按 `SPECS` 顺序取第一个命中的根目录；会改动文件或工具配置的命令一律用 `locate_for`
 pub(crate) fn locate(h: &Homes, cfg: &Config, path: &str) -> Result<(Root, PathBuf), String> {
+    locate_in(h, cfg, None, path)
+}
+
+fn locate_in(h: &Homes, cfg: &Config, platform: Option<&str>, path: &str) -> Result<(Root, PathBuf), String> {
+    let wanted = |id: &str| platform.is_none_or(|p| p == id);
     let dir = PathBuf::from(path);
     if !dir.is_absolute() || has_parent_component(&dir) {
         return Err("路径无效".into());
@@ -23,7 +35,7 @@ pub(crate) fn locate(h: &Homes, cfg: &Config, path: &str) -> Result<(Root, PathB
     if name.is_empty() || name.starts_with('.') {
         return Err("路径无效".into());
     }
-    if let Some(entry) = cfg.disabled.iter().find(|e| same_path(&e.stored, &dir)) {
+    if let Some(entry) = cfg.disabled.iter().find(|e| same_path(&e.stored, &dir) && wanted(&e.platform)) {
         if !dir.join(SKILL_FILE).is_file() {
             return Err("停用区里找不到这份 Skill".into());
         }
@@ -41,7 +53,7 @@ pub(crate) fn locate(h: &Homes, cfg: &Config, path: &str) -> Result<(Root, PathB
     }
     let parent_c = fs::canonicalize(parent).map_err(|_| "Skill 所在目录不存在")?;
     let projects = cfg.project_paths(h);
-    for s in SPECS {
+    for s in SPECS.iter().filter(|s| wanted(s.id)) {
         for root in roots(h, cfg, s.id, &projects) {
             let Ok(root_c) = fs::canonicalize(&root.path) else { continue };
             if root_c == parent_c && !root.skip.contains(&name.as_str()) {

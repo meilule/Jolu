@@ -201,6 +201,17 @@ pub(super) fn succeeded(original_key: Option<u64>, how: &str, system_changed: bo
     }
 }
 
+/// Chat 事件流是否正常结束：有 `data: [DONE]`，或某个块带了非空的 `finish_reason`。
+/// 连接被正常关闭但只给了半截内容时两者都没有，不能当作完整回复。
+pub(super) fn stream_finished(text: &str) -> bool {
+    text.lines().filter_map(|line| line.trim().strip_prefix("data:").map(str::trim)).any(|data| {
+        data == "[DONE]"
+            || serde_json::from_str::<Value>(data).is_ok_and(|chunk| {
+                chunk["choices"].as_array().into_iter().flatten().any(|choice| choice["finish_reason"].as_str().is_some_and(|r| !r.is_empty()))
+            })
+    })
+}
+
 /// 客户端要非流式、上游却回了事件流时：把 Chat 的流拼成一条完整回复（文字、推理、工具调用按序号合并、用量、结束原因）。
 ///
 /// 流中途出现 `{"error": …}` 块时返回错误说明：以前错误块被跳过，拼出一条看似成功、
@@ -323,6 +334,14 @@ mod tests {
         let sse = "data: {\"id\":\"c1\",\"choices\":[{\"delta\":{\"content\":\"半截\"}}]}\n\n\
 data: {\"error\":{\"message\":\"quota exceeded\"}}\n\ndata: [DONE]\n\n";
         assert_eq!(assemble_chat_stream(sse).unwrap_err(), "quota exceeded");
+    }
+
+    #[test]
+    fn a_stream_without_done_or_finish_reason_is_not_finished() {
+        assert!(stream_finished("data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\ndata: [DONE]\n\n"));
+        assert!(stream_finished("data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n"), "只有结束原因也算");
+        assert!(!stream_finished("data: {\"choices\":[{\"delta\":{\"content\":\"半截\"},\"finish_reason\":null}]}\n\n"), "半截不算");
+        assert!(!stream_finished(""));
     }
 
     #[test]

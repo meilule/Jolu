@@ -490,13 +490,13 @@ FunctionEnd
 ; Jolu: 自定义文案（卸载页的删除数据勾选、二次确认，安装目录不可写提示）
 !ifdef LANG_SIMPCHINESE
   LangString joluDeleteAllData ${LANG_SIMPCHINESE} "同时删除 Jolu 的全部本地数据（不可恢复）"
-  LangString joluDeleteAllDataConfirm ${LANG_SIMPCHINESE} "将永久删除 Jolu 的全部本地数据：$\r$\n$\r$\n· 已连接的账号与授权、API Key$\r$\n· 设置、模型路由与自动化任务$\r$\n· 用量统计、签到记录与备份$\r$\n$\r$\n删除后无法恢复。Claude Code、Codex 等工具自己的会话与配置不受影响。$\r$\n$\r$\n确定要删除吗？"
+  LangString joluDeleteAllDataConfirm ${LANG_SIMPCHINESE} "将永久删除 Jolu 的全部本地数据：$\r$\n$\r$\n· 已连接的账号与授权、API Key$\r$\n· 设置、模型路由与自动化任务$\r$\n· 用量统计、签到记录与备份$\r$\n$\r$\n删除后无法恢复。Claude Code、Codex 等工具自己的会话与配置不受影响；在 Jolu 里停用过的 Claude Skills 会先移回原目录，移不回时会提示并默认保留数据。$\r$\n$\r$\n确定要删除吗？"
   LangString joluRestoreFailedKeepData ${LANG_SIMPCHINESE} "部分工具的配置未能自动还原。还原所需的记录保存在 Jolu 数据里，删除后将无法再自动还原。$\r$\n$\r$\n仍要删除全部本地数据吗？（选「否」会保留数据，重新安装 Jolu 后可再次还原）"
   LangString joluDirNotWritable ${LANG_SIMPCHINESE} "无法写入所选目录，可能需要管理员权限。$\r$\n$\r$\n$INSTDIR$\r$\n$\r$\n请换一个目录，例如 D:\Jolu 或默认位置。"
 !endif
 !ifdef LANG_ENGLISH
   LangString joluDeleteAllData ${LANG_ENGLISH} "Also delete all Jolu local data (cannot be undone)"
-  LangString joluDeleteAllDataConfirm ${LANG_ENGLISH} "This permanently deletes all Jolu local data:$\r$\n$\r$\n- connected accounts, authorizations and API keys$\r$\n- settings, model routing and automation tasks$\r$\n- usage statistics, check-in records and backups$\r$\n$\r$\nThis cannot be undone. Sessions and settings of tools such as Claude Code and Codex are not affected.$\r$\n$\r$\nDelete now?"
+  LangString joluDeleteAllDataConfirm ${LANG_ENGLISH} "This permanently deletes all Jolu local data:$\r$\n$\r$\n- connected accounts, authorizations and API keys$\r$\n- settings, model routing and automation tasks$\r$\n- usage statistics, check-in records and backups$\r$\n$\r$\nThis cannot be undone. Sessions and settings of tools such as Claude Code and Codex are not affected; Claude Skills you disabled in Jolu are moved back to their original folders first, and data is kept if that fails.$\r$\n$\r$\nDelete now?"
   LangString joluRestoreFailedKeepData ${LANG_ENGLISH} "Some tool configurations could not be restored automatically. The records needed to restore them are stored in Jolu data and will be lost if deleted.$\r$\n$\r$\nDelete all local data anyway? (Choose No to keep the data and restore after reinstalling Jolu.)"
   LangString joluDirNotWritable ${LANG_ENGLISH} "The selected folder is not writable and may require administrator rights.$\r$\n$\r$\n$INSTDIR$\r$\n$\r$\nPlease choose another folder, e.g. D:\Jolu or the default location."
 !endif

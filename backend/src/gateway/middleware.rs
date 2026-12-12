@@ -495,27 +495,31 @@ where
     S: futures_util::Stream<Item = Result<axum::body::Bytes, E>> + Send + 'static,
 {
     use futures_util::StreamExt;
+    // 按字节缓冲，切出完整事件后再转字符串：TCP 块可能切在多字节字符或 `\r\n` 中间（深测 E6）
     futures_util::stream::unfold(
-        (Box::pin(upstream), chain, String::new(), false),
+        (Box::pin(upstream), chain, Vec::<u8>::new(), false),
         |(mut upstream, mut chain, mut buffer, done)| async move {
             if done {
                 return None;
             }
             loop {
-                let (ended, chunk) = match upstream.next().await {
-                    Some(Ok(bytes)) => (false, String::from_utf8_lossy(&bytes).replace("\r\n", "\n")),
-                    _ => (true, String::new()),
+                let ended = match upstream.next().await {
+                    Some(Ok(bytes)) => {
+                        buffer.extend_from_slice(&bytes);
+                        false
+                    }
+                    _ => true,
                 };
-                buffer.push_str(&chunk);
                 let mut out = String::new();
-                while let Some(at) = buffer.find("\n\n") {
-                    let block: String = buffer.drain(..at + 2).collect();
+                while let Some(end) = sse_event_end(&buffer) {
+                    let block = String::from_utf8_lossy(&buffer[..end]).replace("\r\n", "\n");
+                    buffer.drain(..end);
                     out.push_str(&rewrite_block(&mut chain, &block));
                 }
                 if ended {
-                    if !buffer.trim().is_empty() {
-                        let rest = std::mem::take(&mut buffer) + "\n\n";
-                        out.push_str(&rewrite_block(&mut chain, &rest));
+                    let rest = String::from_utf8_lossy(&std::mem::take(&mut buffer)).replace("\r\n", "\n");
+                    if !rest.trim().is_empty() {
+                        out.push_str(&rewrite_block(&mut chain, &(rest + "\n\n")));
                     }
                     return Some((Ok(axum::body::Bytes::from(out)), (upstream, chain, buffer, true)));
                 }
@@ -525,6 +529,24 @@ where
             }
         },
     )
+}
+
+/// 第一个完整 SSE 事件的结束位置（含分隔的空行）：一个 `\n` 后紧跟 `\n` 或 `\r\n`，
+/// 覆盖 `\n\n`、`\r\n\r\n` 及混用的写法（同 `mask::restore` 的 `find_event_end`）。分隔符还没收全时返回 None。
+fn sse_event_end(buf: &[u8]) -> Option<usize> {
+    let mut i = 0;
+    while i + 1 < buf.len() {
+        if buf[i] == b'\n' {
+            if buf[i + 1] == b'\n' {
+                return Some(i + 2);
+            }
+            if buf[i + 1] == b'\r' && buf.get(i + 2) == Some(&b'\n') {
+                return Some(i + 3);
+            }
+        }
+        i += 1;
+    }
+    None
 }
 
 fn rewrite_block(chain: &mut EventChain, block: &str) -> String {
@@ -798,5 +820,40 @@ mod tests {
         assert!(listed[0].enabled);
         delete(&conn, "model-map").unwrap();
         assert!(list(&conn).unwrap().len() == 1);
+    }
+}
+#[cfg(test)]
+mod e_tests {
+    use super::*;
+
+    /// E-7：think-tags 中间件的流式变换在每个 TCP 块上单独做 from_utf8_lossy，
+    /// 多字节字符被切在块边界时变成乱码。
+    #[tokio::test]
+    async fn e_transform_sse_corrupts_utf8_split_across_chunks() {
+        use futures_util::StreamExt;
+        let full = "data: {\"choices\":[{\"delta\":{\"content\":\"中文\"}}]}\n\n".as_bytes().to_vec();
+        let cut = full.iter().position(|b| *b == 0xE4).unwrap() + 1; // 切在「中」的第 1 个字节之后
+        let (a, b) = (axum::body::Bytes::copy_from_slice(&full[..cut]), axum::body::Bytes::copy_from_slice(&full[cut..]));
+        let upstream = futures_util::stream::iter(vec![Ok::<_, std::io::Error>(a), Ok(b)]);
+        let chain = EventChain::new(&[Middleware { name: "think-tags".into(), kind: "think-tags".into(), config: serde_json::json!({"mode": "strip"}), enabled: true, sort: 0 }]).unwrap();
+        let out: Vec<u8> = transform_sse(upstream, chain).map(|r| r.unwrap().to_vec()).collect::<Vec<_>>().await.concat();
+        let text = String::from_utf8_lossy(&out).to_string();
+        eprintln!("E-7 out={text}");
+        assert!(text.contains("中文"), "多字节字符被拆坏：{text}");
+    }
+
+    /// `\r\n\r\n` 分隔符被切在块边界、逐字节到达时也要按事件切开，并照常经过中间件。
+    #[tokio::test]
+    async fn crlf_separators_split_across_chunks_still_frame_events() {
+        use futures_util::StreamExt;
+        let full = "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"想\"}}]}\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"答\"}}]}\r\n\r\ndata: [DONE]\r\n\r\n";
+        let pieces: Vec<Result<axum::body::Bytes, std::io::Error>> =
+            full.as_bytes().iter().map(|b| Ok(axum::body::Bytes::copy_from_slice(&[*b]))).collect();
+        let chain = EventChain::new(&[Middleware { name: "think-tags".into(), kind: "think-tags".into(), config: serde_json::json!({"mode": "strip"}), enabled: true, sort: 0 }]).unwrap();
+        let out: Vec<u8> = transform_sse(futures_util::stream::iter(pieces), chain).map(|r| r.unwrap().to_vec()).collect::<Vec<_>>().await.concat();
+        let text = String::from_utf8(out).unwrap();
+        assert!(!text.contains("想"), "strip 模式去掉推理：{text}");
+        assert!(text.contains("答") && text.contains("data: [DONE]\n\n"), "{text}");
+        assert_eq!(text.matches("data: ").count(), 3, "三个事件各自成帧：{text}");
     }
 }

@@ -688,6 +688,8 @@ pub(crate) fn handle_window_event(window: &tauri::Window, event: &WindowEvent) {
 }
 
 pub(crate) fn handle_run_exit(app: &tauri::AppHandle) {
+    // 深测 C2：先结束自动化执行器进程树，避免 Jolu 退出后 AI 仍在改项目
+    crate::automation::shutdown_runs(app);
     if let Ok(placement) = MAIN_PLACEMENT.lock() {
         if let Some(placement) = placement.clone() {
             persist_main_placement(app, placement);

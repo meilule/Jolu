@@ -28,6 +28,8 @@ struct Shared {
     route: Option<(String, String, String)>,
     window: Option<i64>,
     data_dir: Option<Option<std::path::PathBuf>>,
+    /// 多轮代搜时钉住的首轮输入（输入总量, 缓存读）；见 [`Capture::pin_first_round_input`]
+    pinned_input: Option<(Option<i64>, Option<i64>)>,
 }
 
 /// 一次请求的采集。克隆共享同一份状态。
@@ -159,11 +161,26 @@ impl Capture {
     }
 
     /// 上游回了用量（或确定没有）。
-    pub(crate) fn finish(&self, usage: Usage) {
+    /// 网关代搜（多轮上游调用合成一条回复）：采集的请求体就是首轮发给上游的提示词，上下文按**首轮**实测输入校准。
+    /// 最后合并回复里的用量是各轮之和（预算按它记账，这是对的），不能拿来校准上下文——会把占用放大（深测 E10）。
+    /// 只认第一次调用。
+    pub(crate) fn pin_first_round_input(&self, input: Option<i64>, cache_read: Option<i64>) {
+        if let Ok(mut shared) = self.shared.lock() {
+            if shared.pinned_input.is_none() {
+                shared.pinned_input = Some((input, cache_read));
+            }
+        }
+    }
+
+    pub(crate) fn finish(&self, mut usage: Usage) {
         let should_queue = {
             let Ok(mut shared) = self.shared.lock() else { return };
             if shared.usage.is_some() {
                 return;
+            }
+            if let Some((input, cache_read)) = shared.pinned_input {
+                usage.input = input;
+                usage.cache_read = cache_read;
             }
             shared.usage = Some(usage);
             true

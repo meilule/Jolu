@@ -81,6 +81,8 @@ export function SkillEditor({ target, items, platforms, projects, onCancel, onSa
   const toast = useToast()
   const editing = target.mode === "edit"
   const initialContent = editing ? target.detail.content : skillTemplate("", "")
+  /** 原文件超过 512 KB：编辑器里只有前 512 KB，保存会截断原文件，只读展示（深测 D5） */
+  const tooLarge = editing && target.detail.truncated
   const [platform, setPlatform] = useState(editing ? target.item.platform : target.platform === "all" ? "claude" : target.platform)
   const [scopeKey, setScopeKey] = useState(editing ? (target.item.scope === "project" ? `project:${target.item.project}` : target.item.scope) : "global")
   const [name, setName] = useState(editing ? target.item.dir_name : "")
@@ -122,7 +124,7 @@ export function SkillEditor({ target, items, platforms, projects, onCancel, onSa
   }
 
   const save = async () => {
-    if (saving || problems.length || conflict) return
+    if (saving || problems.length || conflict || tooLarge) return
     setSaving(true)
     setError(null)
     try {
@@ -155,7 +157,7 @@ export function SkillEditor({ target, items, platforms, projects, onCancel, onSa
     if (latestModified !== undefined) setExpected(latestModified)
     else if (editing && isTauri) {
       try {
-        const latest = await skillsApi.detail(target.item.path)
+        const latest = await skillsApi.detail(target.item)
         setExpected(latest.item.modified_ms)
       } catch (reason) {
         return setError(String(reason))
@@ -171,7 +173,7 @@ export function SkillEditor({ target, items, platforms, projects, onCancel, onSa
     if (!isTauri) return setDiff({ text: initialContent, modified: expected, truncated: false })
     setLoadingDiff(true)
     try {
-      const latest = await skillsApi.detail(target.item.path)
+      const latest = await skillsApi.detail(target.item)
       setDiff({ text: latest.content, modified: latest.item.modified_ms, truncated: latest.truncated })
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason))
@@ -189,7 +191,7 @@ export function SkillEditor({ target, items, platforms, projects, onCancel, onSa
   }
 
   const cancel = () => (dirty ? setLeaving(true) : onCancel())
-  const ok = !problems.length && !conflict
+  const ok = !problems.length && !conflict && !tooLarge
 
   return (
     <div className="flex w-full flex-col gap-4">
@@ -270,6 +272,7 @@ export function SkillEditor({ target, items, platforms, projects, onCancel, onSa
             </div>
             <textarea
               disabled={saving}
+              readOnly={tooLarge}
               value={content}
               onChange={(e) => setContent(e.target.value)}
               onScroll={(e) => {
@@ -286,6 +289,8 @@ export function SkillEditor({ target, items, platforms, projects, onCancel, onSa
           <MarkdownPreview source={content} />
         </section>
       </div>
+
+      {tooLarge && <Banner tone="danger">{t("SKILL.md 超过 512 KB，Jolu 只能读取前 512 KB，为避免截断保存不能在这里编辑；请用外部编辑器修改")}</Banner>}
 
       {external ? (
         <Banner tone="danger">
@@ -308,7 +313,7 @@ export function SkillEditor({ target, items, platforms, projects, onCancel, onSa
         <div className={cn("flex min-h-11 items-center gap-2.5 rounded-[14px] px-4 text-xs", ok ? "bg-jn-primary-wash text-jn-primary-ink" : "bg-jn-danger-soft text-jn-danger")}>
           <Icon name={ok ? "success" : "danger"} size="sm" className="shrink-0" />
           <span className="min-w-0 flex-1 truncate">
-            {error ?? (ok ? (editing ? t("名称、描述与目标目录校验通过 · 尚未保存") : t("名称、描述与目标目录校验通过 · 尚未写入")) : conflict ? t("目标已有同名 Skill，请换一个名称或选择其他范围") : problems[0])}
+            {error ?? (ok ? (editing ? t("名称、描述与目标目录校验通过 · 尚未保存") : t("名称、描述与目标目录校验通过 · 尚未写入")) : conflict ? t("目标已有同名 Skill，请换一个名称或选择其他范围") : problems[0] ?? t("文件超过 512 KB，不能在这里编辑"))}
           </span>
           {!editing && validSkillName(name) && <Tag tone={conflict ? "danger" : "on"}>{conflict ? t("同名冲突") : t("无同名冲突")}</Tag>}
         </div>

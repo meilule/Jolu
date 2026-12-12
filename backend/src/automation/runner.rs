@@ -349,6 +349,8 @@ pub(crate) struct Procs {
     pub(crate) pids: HashMap<i64, u32>,
     /// 已请求停止的运行
     pub(crate) stopping: HashSet<i64>,
+    /// 应用正在退出：不再登记新进程、不再写运行结果（由退出流程统一标为「被中断」）
+    pub(crate) shutting_down: bool,
 }
 
 impl Procs {
@@ -363,10 +365,20 @@ impl Procs {
         self.pids.get(&run_id).copied()
     }
 
-    /// 登记进程；返回 true 表示登记前已有停止请求，需要立即结束
+    /// 登记进程；返回 true 表示登记前已有停止请求（或应用正在退出），需要立即结束
     pub(crate) fn register(&mut self, run_id: i64, pid: u32) -> bool {
         self.pids.insert(run_id, pid);
-        self.stopping.contains(&run_id)
+        self.stopping.contains(&run_id) || self.shutting_down
+    }
+
+    /// 应用退出：置位退出标记，返回所有执行中的进程 ID，由调用方结束进程树
+    pub(crate) fn begin_shutdown(&mut self) -> Vec<u32> {
+        self.shutting_down = true;
+        self.pids.values().copied().collect()
+    }
+
+    pub(crate) fn is_shutting_down(&self) -> bool {
+        self.shutting_down
     }
 
     /// 进程退出：注销，返回是否因停止请求结束

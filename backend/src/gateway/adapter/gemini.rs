@@ -92,6 +92,15 @@ pub(crate) async fn handle(
     let raw_id = model_id.strip_prefix("models/").unwrap_or(model_id);
     let (clean_id, _) = crate::gateway::model_name::strip_markers_and_effort(raw_id);
     let snap = deps.runtime_state.snapshot(&deps.db);
+    // 深测 E1：命名客户端 Key 的白名单 / 限额 / 并发 / Token 预扣，与 wire 入口一致
+    let client_gate = crate::gateway::wire::client_gate::admit(&snap, meta.client_key.as_deref(), &clean_id, &body).await;
+    let client_hold = match client_gate {
+        Ok(hold) => hold,
+        Err(refused) => {
+            crate::gateway::wire::record_route(&deps, request_id, &meta, None, None, Some(refused.status().as_u16()), "rejected", started);
+            return refused;
+        }
+    };
     let (entry, upstream_model) = match resolve_gemini_target(&deps, &snap, &clean_id, meta.agent.as_deref()) {
         Ok(pair) => pair,
         Err((status, message, retry_after)) => {
@@ -109,9 +118,13 @@ pub(crate) async fn handle(
         crate::gateway::wire::record_route(&deps, request_id, &meta, None, None, Some(503), "rejected", started);
         return error_response(StatusCode::SERVICE_UNAVAILABLE, "来源已关闭或配置已变化，请刷新后重试");
     }
+    if let Err(refused) = crate::gateway::wire::client_gate::account_allowed(&snap, meta.client_key.as_deref(), &entry) {
+        crate::gateway::wire::record_route(&deps, request_id, &meta, None, None, Some(403), "rejected", started);
+        return refused;
+    }
     let upstream_model = crate::gateway::model_name::align_for_entry_cached(&snap, &entry, &upstream_model);
     let outcome = |response: &Response| if response.status().is_success() { "ok" } else { "failed" };
-    if entry.kind == "api" {
+    let response = if entry.kind == "api" {
         let mut meta = crate::gateway::wire::linked(&meta, &entry);
         let skip = entry.skips_redaction_cached();
         let (send_body, rec_id) = if skip {
@@ -169,7 +182,8 @@ pub(crate) async fn handle(
         let response = error_response(StatusCode::BAD_REQUEST, "Gemini 请求只支持 API Key 来源，订阅适配器暂不支持");
         crate::gateway::wire::record_route(&deps, request_id, &meta, Some(&entry.slug), None, Some(400), "failed", started);
         response
-    }
+    };
+    crate::gateway::wire::client_gate::hold(response, client_hold, deps.db.clone())
 }
 
 fn resolve_gemini_target(

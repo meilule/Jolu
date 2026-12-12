@@ -44,7 +44,8 @@ pub(crate) fn record_usage_with_timing(
         cache_write_tokens: n("cache_creation_input_tokens"), total_tokens: total, effort: None,
     };
     let saved = deps.db.lock().map_err(|_| ()).and_then(|mut conn| {
-        crate::db::insert_gateway_record_with_timing(&mut conn, &record, &entry.connection_id, elapsed_ms, first_token_ms).map_err(|_| ())
+        // `tool_prompt_tokens`：工具调用提示 Token（目前只有 Gemini 订阅给），进 request_metrics.tool
+        crate::db::insert_gateway_record_with_timing(&mut conn, &record, &entry.connection_id, elapsed_ms, first_token_ms, n("tool_prompt_tokens")).map_err(|_| ())
     });
     if saved.is_err() { eprintln!("[网关] 订阅调用已完成，但本次用量记录保存失败"); }
 }

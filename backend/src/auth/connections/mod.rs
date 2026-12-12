@@ -497,6 +497,9 @@ pub fn prepare_new(mut c: NewConnection) -> Result<NewConnection, String> {
         if !matches!(url.scheme(), "http" | "https") {
             return Err("网关地址必须使用 HTTP 或 HTTPS".into());
         }
+        if c.kind == "api" && crate::gateway::wiring::is_self_upstream(base, c.secret.as_deref().unwrap_or("")) {
+            return Err(SELF_UPSTREAM_ERROR.into());
+        }
     }
     if crate::provider_key::supported(&c.platform) {
         crate::provider_key::check_base(&c.platform, c.base_url.as_deref())?;

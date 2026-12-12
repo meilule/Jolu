@@ -50,7 +50,35 @@ pub struct Read {
     pub skipped: Vec<String>,
 }
 
-/// 查询满足基本条件的行数与最大 `gmt_create`，用于增量高水位与缩表重置判定。
+/// 增量读取的回看窗口。Qoder 先建 assistant 行、流式结束后才补 `token_info`（`gmt_create` 不变）；
+/// 若另一条后建的消息先完成，水位已越过先建那条，只按水位往后读会让它永久漏采。
+/// 每次从「水位 − 窗口」开始重读；写入按 (source, dedup_key) 幂等，重读不会重复计数。
+pub(crate) const LOOKBACK_MS: i64 = 10 * 60 * 1000;
+
+/// 水位格式版本。旧版本（只按 `gmt_create`、无回看）留下的水位不可信：升级后首轮整份重读一次，
+/// 补回此前漏采的后补用量行（幂等）。
+pub(crate) const WATERMARK_REV: u8 = 1;
+
+/// 由上次水位算出本轮增量起点。
+pub(crate) fn incremental_since(watermark_ms: i64) -> i64 {
+    watermark_ms.saturating_sub(LOOKBACK_MS).max(0)
+}
+
+/// 水位游标：账本有更新时间列（`gmt_modified`）时取它与 `gmt_create` 的较大者，否则只有 `gmt_create`。
+/// 归日的 `ts` 始终是 `gmt_create`，游标只决定增量读哪些行。
+fn cursor_expr(db: &Connection) -> &'static str {
+    let has_modified = db
+        .prepare("SELECT 1 FROM pragma_table_info('chat_message') WHERE name = 'gmt_modified'")
+        .and_then(|mut stmt| stmt.exists([]))
+        .unwrap_or(false);
+    if has_modified {
+        "MAX(COALESCE(gmt_modified, gmt_create), gmt_create)"
+    } else {
+        "gmt_create"
+    }
+}
+
+/// 查询满足基本条件的行数与最大水位游标（见 [`cursor_expr`]），用于增量高水位与缩表重置判定。
 pub fn usage_stats(db: &Connection) -> Result<(i64, i64), String> {
     let exists: bool = db
         .query_row(
@@ -63,17 +91,20 @@ pub fn usage_stats(db: &Connection) -> Result<(i64, i64), String> {
         return Err("Qoder 用量库结构不受支持（缺 chat_message 表）".into());
     }
     db.query_row(
-        "SELECT COUNT(*), COALESCE(MAX(gmt_create), 0)
-         FROM chat_message
-         WHERE role = 'assistant'
-           AND token_info IS NOT NULL AND token_info NOT IN ('', '{}')",
+        &format!(
+            "SELECT COUNT(*), COALESCE(MAX({}), 0)
+             FROM chat_message
+             WHERE role = 'assistant'
+               AND token_info IS NOT NULL AND token_info NOT IN ('', '{{}}')",
+            cursor_expr(db)
+        ),
         [],
         |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
     )
     .map_err(|_| "Qoder 用量库结构不受支持".to_string())
 }
 
-/// 从只读连接读全部用量。`since_ms` 为 0 表示全量重建。
+/// 从只读连接读水位游标 `>= since_ms` 的用量。`since_ms` 为 0 表示全量重建。
 ///
 /// 返回的 `dedup_key` 形如 `{session_id}:{message_id}`。注意它与旧的 projects 日志解析器
 /// （`native_parse::qoder`）**不一致**：那边优先用 `request_id` 当 id，这边用消息 id。
@@ -92,14 +123,15 @@ pub fn read_usage(db: &Connection, source: &str, since_ms: i64) -> Result<Read, 
         return Err("Qoder 用量库结构不受支持（缺 chat_message 表）".into());
     }
     let mut stmt = db
-        .prepare(
+        .prepare(&format!(
             "SELECT session_id, id, gmt_create, token_info
              FROM chat_message
              WHERE role = 'assistant'
-               AND token_info IS NOT NULL AND token_info NOT IN ('', '{}')
-               AND gmt_create >= ?1
+               AND token_info IS NOT NULL AND token_info NOT IN ('', '{{}}')
+               AND {} >= ?1
              ORDER BY gmt_create",
-        )
+            cursor_expr(db)
+        ))
         .map_err(|_| "Qoder 用量库结构不受支持".to_string())?;
     // 每列都按可空读：某一行缺值或类型不对只跳过这一行
     let rows = stmt
@@ -353,6 +385,29 @@ mod tests {
         let db = Connection::open_in_memory().unwrap();
         let error = read_usage(&db, "native:qoder:global", 0).unwrap_err();
         assert!(error.contains("chat_message"), "结构不支持要说清楚：{error}");
+    }
+
+    /// B3：有 `gmt_modified` 列时，水位与增量过滤都按 `COALESCE(gmt_modified, gmt_create)`。
+    #[test]
+    fn update_time_drives_the_watermark_when_the_ledger_has_it() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE chat_message(id TEXT, session_id TEXT, role TEXT, token_info TEXT, gmt_create INTEGER, gmt_modified INTEGER);
+             INSERT INTO chat_message VALUES('late','s1','assistant','{\"prompt_tokens\":1,\"completion_tokens\":1}',100,900);
+             INSERT INTO chat_message VALUES('new','s1','assistant','{\"prompt_tokens\":1,\"completion_tokens\":1}',500,NULL);",
+        ).unwrap();
+        assert_eq!(usage_stats(&db).unwrap(), (2, 900));
+        let records = read_usage(&db, "native:qoder:global", 600).unwrap().records;
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].request.dedup_key, "s1:late");
+        assert_eq!(records[0].request.ts, 100, "ts 仍取创建时间");
+    }
+
+    /// 回看窗口：增量起点比水位早一个安全窗口，不会越过 0。
+    #[test]
+    fn incremental_start_looks_back_a_safety_window() {
+        assert_eq!(incremental_since(1_700_000_000_000), 1_700_000_000_000 - LOOKBACK_MS);
+        assert_eq!(incremental_since(1_000), 0);
     }
 
     #[test]

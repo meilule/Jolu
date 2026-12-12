@@ -6,7 +6,7 @@ use tauri::State;
 
 use super::backup::{
     backup_dir_tree, backup_file, copy_dir, ensure_writable, has_parent_component, locate,
-    overwrite_dir, safe_rel, write_atomic,
+    locate_for, overwrite_dir, safe_rel, write_atomic,
 };
 use super::scan::{collect, is_symlink, modified_ms, read_limited, ScanError, SkillItem};
 use super::specs::{
@@ -59,8 +59,8 @@ pub(crate) fn list_files(dir: &Path, base: &Path, depth: u8, out: &mut Vec<FileE
     false
 }
 
-pub fn detail_with(h: &Homes, cfg: &Config, path: &str) -> Result<Detail, String> {
-    let (root, dir) = locate(h, cfg, path)?;
+pub fn detail_with(h: &Homes, cfg: &Config, platform: &str, path: &str) -> Result<Detail, String> {
+    let (root, dir) = locate_for(h, cfg, platform, path)?;
     let mut errors = Vec::new();
     let (items, _) = collect(h, cfg, spec(root.platform).ok_or("路径无效")?, &mut errors);
     let item = items.into_iter().find(|i| same_path(&i.path, &dir)).ok_or("没有找到这个 Skill，可能已被移除")?;
@@ -78,8 +78,8 @@ pub struct FileContent {
     pub truncated: bool,
 }
 
-pub fn file_with(h: &Homes, cfg: &Config, path: &str, rel: &str) -> Result<FileContent, String> {
-    let (_, dir) = locate(h, cfg, path)?;
+pub fn file_with(h: &Homes, cfg: &Config, platform: &str, path: &str, rel: &str) -> Result<FileContent, String> {
+    let (_, dir) = locate_for(h, cfg, platform, path)?;
     let full = dir.join(safe_rel(rel)?);
     let full_c = fs::canonicalize(&full).map_err(|_| "文件不存在")?;
     let dir_c = fs::canonicalize(&dir).map_err(|e| e.to_string())?;
@@ -155,12 +155,16 @@ pub fn save_with(h: &Homes, cfg: &mut Config, input: SaveInput, data: &Path) -> 
         return Err("SKILL.md 里的 name 与名称不一致".into());
     }
     if let Some(original) = &input.original_path {
-        let (root, dir) = locate(h, cfg, original)?;
+        let (root, dir) = locate_for(h, cfg, &input.platform, original)?;
         ensure_writable(&root, &dir)?;
         if root.platform != input.platform || dir.file_name().map(|n| n.to_string_lossy() != input.name).unwrap_or(true) {
             return Err("编辑时不能修改名称、供应商或位置；请用「复制到供应商」".into());
         }
         let file = dir.join(SKILL_FILE);
+        // 编辑器只读到前 MAX_PREVIEW_BYTES，原文件更大时保存会截断尾部（深测 D5）
+        if fs::metadata(&file).is_ok_and(|m| m.len() > MAX_PREVIEW_BYTES) {
+            return Err("SKILL.md 超过 512 KB，Jolu 只能读取前 512 KB，为避免截断不能在这里保存；请用外部编辑器修改".into());
+        }
         if let (Some(expected), Some(actual)) = (input.expected_modified_ms, modified_ms(&file)) {
             if (expected - actual).abs() > 1 {
                 return Err(EXTERNAL_CHANGE.into());
@@ -217,8 +221,8 @@ pub fn copy_with(h: &Homes, cfg: &Config, path: &str, platform: &str, scope: Sco
     Ok(CopyResult { target: target.display().to_string(), copied: true, conflict: false, issue: None })
 }
 
-pub fn remove_with(h: &Homes, cfg: &mut Config, path: &str, data: &Path) -> Result<String, String> {
-    let (root, dir) = locate(h, cfg, path)?;
+pub fn remove_with(h: &Homes, cfg: &mut Config, platform: &str, path: &str, data: &Path) -> Result<String, String> {
+    let (root, dir) = locate_for(h, cfg, platform, path)?;
     ensure_writable(&root, &dir)?;
     let backup = backup_dir_tree(&dir, root.platform, &data.join("skill-backups").join("removed"))?;
     fs::remove_dir_all(&dir).map_err(|e| format!("移除失败（备份已保存在 {}）：{e}", backup.display()))?;

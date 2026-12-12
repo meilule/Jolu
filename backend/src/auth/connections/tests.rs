@@ -174,6 +174,42 @@ mod gateway_tests {
         assert!(prepare_new(input("trae","api",Some("synthetic-key"))).is_err());
     }
 
+    /// 接线后的工具配置（回环地址 + jolu 令牌）不能被当成自定义供应商保存，也不能拿来拉模型。
+    #[test]
+    fn self_referencing_custom_provider_is_rejected() {
+        let connection = |base: &str, secret: &str| NewConnection { service: None,
+            platform: "custom".into(), kind: "api".into(), name: "自引用".into(),
+            secret: Some(secret.into()), base_url: Some(base.into()),
+            model: None, effort: None, context_1m: None, protocol: Some("anthropic".into()), slug_base: None, edition: None,
+        };
+        let err = prepare_new(connection("http://127.0.0.1:12731", "jolu-claude-code.19fcc65e")).unwrap_err();
+        assert_eq!(err, SELF_UPSTREAM_ERROR);
+        assert!(prepare_new(connection("http://127.0.0.1:11434", "sk-local")).is_ok(), "本机其他回环上游照常");
+        assert_eq!(fetch_models("custom", Some("anthropic"), "http://127.0.0.1:12731", "jolu-claude-code.19fcc65e").unwrap_err(), SELF_UPSTREAM_ERROR);
+    }
+
+    /// 编辑已有连接：改地址或换 Key 之后会指回本机网关的拒绝，且不写库；其余编辑照常。
+    #[test]
+    fn editing_a_connection_into_a_self_reference_is_rejected() {
+        let db = crate::db::open(std::path::Path::new(":memory:")).unwrap();
+        let add_one = |secret: &str, base: &str| add(&db, NewConnection { service: None,
+            platform: "custom".into(), kind: "api".into(), name: "编辑测试".into(),
+            secret: Some(secret.into()), base_url: Some(base.into()),
+            model: None, effort: None, context_1m: None, protocol: Some("openai".into()), slug_base: None, edition: None,
+        }).unwrap();
+        let base_of = |id: &str| db.query_row("SELECT base_url FROM connections WHERE id = ?1", [id], |r| r.get::<_, Option<String>>(0)).unwrap();
+
+        let token = add_one("jolu-claude-code.19fcc65e", "https://api.example.com");
+        assert_eq!(update_params(&db, &token, Some("http://127.0.0.1:12731"), None, None, None).unwrap_err(), SELF_UPSTREAM_ERROR);
+        assert_eq!(base_of(&token).as_deref(), Some("https://api.example.com"), "拒绝时不写库");
+        update_params(&db, &token, Some("https://api.example.com"), Some("m"), None, None).unwrap();
+
+        let real = add_one("sk-real", "http://127.0.0.1:12731");
+        assert_eq!(replace_api_key(&db, &real, "jolu-claude-code.19fcc65e").unwrap_err(), SELF_UPSTREAM_ERROR);
+        replace_api_key(&db, &real, "sk-other").unwrap();
+        update_params(&db, &real, Some("http://127.0.0.1:12731"), Some("m2"), None, None).unwrap();
+    }
+
     #[test]
     fn gateway_accepts_http_and_https_domains_but_rejects_other_schemes() {
         let connection = |base: &str| NewConnection { service: None,
@@ -563,6 +599,25 @@ mod local_sync_tests {
         assert!(!sync_from_local_with(&db, &|_, _| local("sk-new-4444")).unwrap());
         assert_eq!(creds_of(&db, &a).unwrap().unwrap().secret.as_deref(), Some("sk-aaa-1111"));
         assert_eq!(creds_of(&db, &b).unwrap().unwrap().secret.as_deref(), Some("sk-bbb-2222"));
+    }
+
+    /// A2：同平台同类型只有一条且已暂停时，自动同步也不能把它改回「已连接」或换掉凭证。
+    #[test]
+    fn sync_leaves_the_only_paused_connection_untouched() {
+        let db = db();
+        let id = add(&db, claude_api("暂停中", "sk-old-1111", Some("https://old.example.test"))).unwrap();
+        set_paused(&db, &id, true).unwrap();
+        let changed = sync_from_local_with(&db, &|_, _| {
+            Some(LocalPair { secret: "sk-new-2222".into(), base_url: Some("https://new.example.test".into()) })
+        })
+        .unwrap();
+        assert!(!changed);
+        let row = list(&db).unwrap().into_iter().find(|c| c.id == id).unwrap();
+        assert_eq!(row.status, "paused");
+        assert_eq!(row.base_url.as_deref(), Some("https://old.example.test"));
+        assert_eq!(creds_of(&db, &id).unwrap().unwrap().secret.as_deref(), Some("sk-old-1111"));
+        // 手动「更新」原有的暂停拦截不受影响
+        assert!(!fetch_local(&db, &id).unwrap().ok);
     }
 }
 

@@ -141,18 +141,48 @@ pub(crate) fn verify_written(path: &Path, expected: &[u8]) -> Result<(), String>
 }
 
 /// 写前备份到应用数据目录（沿用 cli_apply 的纪律：备份失败则不写）。
+///
+/// 深测 D6/F10：备份名 = `文件名-路径哈希8位-时间到毫秒[-序号].bak`。只用「文件名 + 秒」时，
+/// 不同工具同名的 settings.json / mcp.json / .env / cordis.patch.yml 会在同一秒里互相覆盖；
+/// 现在按完整路径区分，并用 `create_new` 落盘——撞名就加序号，绝不覆盖已有备份。
+/// 没有代码按文件名回找这些备份（只供人工兜底），命名改动不影响任何还原逻辑。
 pub(crate) fn backup(path: &Path, backup_dir: &Path) -> Result<(), String> {
-    if !crate::steady::exists(&path) {
+    if !crate::steady::exists(path) {
         return Ok(());
     }
     std::fs::create_dir_all(backup_dir).map_err(|error| format!("创建备份目录失败：{error}"))?;
-    let name = format!(
-        "{}-{}.bak",
+    let bytes = crate::steady::read(path).map_err(|error| format!("备份 {path:?} 失败：{error}"))?;
+    let stem = format!(
+        "{}-{}-{}",
         path.file_name().and_then(|n| n.to_str()).unwrap_or("config"),
-        chrono::Local::now().format("%Y%m%d%H%M%S")
+        path_tag(path),
+        chrono::Local::now().format("%Y%m%d%H%M%S%3f")
     );
-    std::fs::copy(path, backup_dir.join(name)).map_err(|error| format!("备份 {path:?} 失败：{error}"))?;
-    Ok(())
+    for attempt in 0..1000u32 {
+        let name = if attempt == 0 { format!("{stem}.bak") } else { format!("{stem}-{attempt}.bak") };
+        let file = std::fs::OpenOptions::new().write(true).create_new(true).open(backup_dir.join(&name));
+        match file {
+            Ok(mut file) => {
+                use std::io::Write;
+                if let Err(error) = file.write_all(&bytes).and_then(|_| file.sync_all()) {
+                    drop(file);
+                    let _ = std::fs::remove_file(backup_dir.join(&name)); // 不留半截备份
+                    return Err(format!("备份 {path:?} 失败：{error}"));
+                }
+                return Ok(());
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(format!("备份 {path:?} 失败：{error}")),
+        }
+    }
+    Err(format!("备份 {path:?} 失败：同名备份过多"))
+}
+
+/// 配置文件完整路径的短哈希（8 位十六进制）：区分不同目录里的同名文件。
+fn path_tag(path: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(path.to_string_lossy().as_bytes());
+    digest.iter().take(4).map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// 别的 Jolu 实例写下的标记：token 的实例后缀与当前实例不同。

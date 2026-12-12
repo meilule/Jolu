@@ -49,36 +49,76 @@ pub(crate) fn id_of(line: &str) -> Option<String> {
     (!value.is_empty()).then(|| value.to_string())
 }
 
+/// 顶层条目的缩进：第一个顶格 `-` 条目为 0，第一个缩进两格的 `  -` 条目为 2；没有条目为 0。
+///
+/// 深测 F4：以前任何缩进两格的 `  - ` 都算条目起头，条目里的紧凑序列（`tags:` 下一行写 `  - mine`）
+/// 会被错切成新条目；顶层整体缩进的文件追加新条目时又写在第 0 列，两种都会写出非法 YAML。
+/// 现在只认与第一个条目同一缩进的 `-` 行。
+pub(crate) fn item_indent(text: &str) -> usize {
+    for line in text.lines() {
+        if line == "-" || line.starts_with("- ") {
+            return 0;
+        }
+        if line == "  -" || line.starts_with("  - ") {
+            return 2;
+        }
+    }
+    0
+}
+
+fn starts_item(line: &str, indent: usize) -> bool {
+    let pad = " ".repeat(indent);
+    match line.strip_prefix(pad.as_str()) {
+        Some(rest) => rest == "-" || rest.starts_with("- "),
+        None => false,
+    }
+}
+
 /// 切成（首个条目前的行, 条目数组）。
 ///
 /// - 首个条目之前的一切（注释、`---` 文档标记、空行）进 `head`，原样保留；
-/// - 条目起头 = `- ` / `-` / `  - `（不管带不带 id）；
+/// - 条目起头 = 与第一个条目同缩进（见 [`item_indent`]）的 `- ` / `-`（不管带不带 id）；
+/// - 条目行统一去掉这层缩进（顶格形态，调用方按顶格写死的缩进处理即可），用 [`join_indented`] 拼回时加回；
 /// - 空文件或纯注释返回空 `items`，调用方据此**不动这个文件**。
 pub(crate) fn parse(text: &str) -> (Vec<String>, Vec<Item>) {
+    let indent = item_indent(text);
+    let pad = " ".repeat(indent);
     let mut head: Vec<String> = Vec::new();
     let mut items: Vec<Item> = Vec::new();
     for line in text.lines() {
-        let starts_item = line.starts_with("- ") || line == "-" || line.starts_with("  - ");
-        if starts_item {
-            items.push(Item { id: id_of(line).unwrap_or_default(), lines: vec![line.to_string()] });
+        let normalized = line.strip_prefix(pad.as_str()).unwrap_or(line);
+        if starts_item(line, indent) {
+            items.push(Item { id: id_of(normalized).unwrap_or_default(), lines: vec![normalized.to_string()] });
         } else if items.is_empty() {
             head.push(line.to_string());
         } else if let Some(last) = items.last_mut() {
-            last.lines.push(line.to_string());
+            last.lines.push(normalized.to_string());
         }
     }
     (head, items)
 }
 
-/// 拼回去。保证文件以换行结尾（与常见编辑器一致）。
+/// 拼回去（条目顶格）。保证文件以换行结尾（与常见编辑器一致）。生产代码用 [`join_indented`]。
+#[cfg(test)]
 pub(crate) fn join(head: &[String], items: &[Item]) -> String {
+    join_indented(head, items, 0)
+}
+
+/// 拼回去，条目的非空行统一加回 `indent` 格缩进（与 [`parse`] 去掉的那层对应）。
+pub(crate) fn join_indented(head: &[String], items: &[Item], indent: usize) -> String {
+    let pad = " ".repeat(indent);
     let mut out = head.join("\n");
     if !out.is_empty() {
         out.push('\n');
     }
     for item in items {
-        out.push_str(&item.lines.join("\n"));
-        out.push('\n');
+        for line in &item.lines {
+            if !line.is_empty() {
+                out.push_str(&pad);
+            }
+            out.push_str(line);
+            out.push('\n');
+        }
     }
     out
 }

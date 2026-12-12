@@ -10,6 +10,8 @@ pub(crate) mod scan;
 pub(crate) mod specs;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_p1;
 pub(crate) mod toggle;
 
 pub use edit::{
@@ -31,9 +33,9 @@ pub use specs::{
     norm_key, parse_front, spec, valid_name, Config, DisabledEntry, Front, Homes, ProjectInfo,
     Scope, Toggle, ToolSpec, SPECS,
 };
-pub(crate) use backup::locate;
-pub(crate) use specs::{config_guard, data_dir, homes, load_config, save_config, skill_name};
-pub(crate) use toggle::set_enabled_impl;
+pub(crate) use backup::{locate, locate_for};
+pub(crate) use specs::{config_guard, data_dir, homes, load_config, save_config, skill_name, with_config};
+pub(crate) use toggle::{restore_parked, set_enabled_impl};
 
 #[cfg(test)]
 pub(crate) use edit::check_project;
@@ -46,7 +48,7 @@ pub(crate) use scan::{claude_override, claude_tool_off, codex_config_path, codex
 #[cfg(test)]
 pub(crate) use specs::{broken_override, broken_override_reason, default_global, env_default, homes_from, isolated_homes, own_global, read_session_projects, rel, roots, same_path, session_projects, tool_home, validate_front, write_root, Root};
 #[cfg(test)]
-pub(crate) use toggle::{has_symlink_inside, json_skill_off, json_skill_path, move_dir, park, read_skill_json, remove_empty, set_json_skill, unpark};
+pub(crate) use toggle::{has_symlink_inside, is_cross_device, json_skill_off, json_skill_path, move_across, move_dir, park, read_skill_json, remove_empty, set_json_skill, unpark};
 
 pub(crate) const SKILL_FILE: &str = "SKILL.md";
 pub(crate) const MAX_SKILL_BYTES: u64 = 1024 * 1024;

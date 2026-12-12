@@ -890,6 +890,44 @@ use crate::quota::QuotaState;
         assert!(!procs.exited(9));
     }
 
+    /// 深测 C2：应用退出时要拿到全部执行中的进程去结束进程树；之后新登记的进程立即结束，
+    /// 已结束进程的收尾不再写结果（由退出流程统一标为「被中断」）
+    #[test]
+    fn shutdown_returns_every_running_process_and_blocks_new_ones() {
+        let mut procs = Procs::default();
+        assert!(!procs.register(1, 1111));
+        assert!(!procs.register(2, 2222));
+        assert!(!procs.is_shutting_down());
+        let mut pids = procs.begin_shutdown();
+        pids.sort();
+        assert_eq!(pids, vec![1111, 2222]);
+        assert!(procs.is_shutting_down());
+        assert!(procs.register(3, 3333), "退出过程中刚拉起的进程要立即结束");
+        assert!(procs.begin_shutdown().contains(&3333), "重复调用也能拿到");
+    }
+
+    /// 深测 C2：退出时把执行中的运行标为「被中断」，其他状态不动；重启后的恢复不再重复处理
+    #[test]
+    fn interrupt_running_marks_only_running_runs() {
+        let conn = Connection::open_in_memory().unwrap();
+        ensure_schema(&conn).unwrap();
+        let now = 1_700_000_000_000;
+        let running_task = create_task(&conn, &input("now"), now).unwrap();
+        let running = active_run(&conn, running_task).unwrap().unwrap().id;
+        conn.execute("UPDATE automation_runs SET status='running', exec_started_at=?2 WHERE id=?1", params![running, now]).unwrap();
+        let queued_task = create_task(&conn, &input("now"), now).unwrap();
+        let queued = active_run(&conn, queued_task).unwrap().unwrap().id;
+        assert_eq!(interrupt_running(&conn, now + 1).unwrap(), vec![running]);
+        let run = load_run(&conn, running).unwrap().unwrap();
+        assert_eq!((run.status.as_str(), run.block_kind.as_deref()), ("attention", Some("interrupted")));
+        assert_eq!(run.exec_started_at, None);
+        assert_eq!(load_run(&conn, queued).unwrap().unwrap().status, "queued");
+        assert!(notice_for(&run).is_some(), "被中断归入失败通知");
+        recover(&conn, now + 2).unwrap();
+        let detail = run_detail(&conn, running).unwrap();
+        assert_eq!(detail.events.iter().filter(|e| e.title == "运行被中断").count(), 1, "重启恢复不重复记一次中断");
+    }
+
     /* ── 任务 3.3：自动化选择 Skills（D-08） ── */
 
     fn option(name: &str) -> crate::skills::SkillOption {

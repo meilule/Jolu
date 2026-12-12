@@ -841,6 +841,13 @@
                 credits: None, original_credits: None, billable: None, context_ratio: None,
                 reasoning: Some(200), tool: Some(300), duration_ms: Some(1200), first_token_ms: Some(400),
             },
+            // B1：OpenCode 的 output 已含思考，聚合与逐行计价都不能再叠加 reasoning
+            crate::source_store::Record {
+                request: rec("opencode", "oc-gem-think", day0 + 12 * hour + 10, "gemini-2.5-pro", [Some(1_000), Some(700), Some(0), None, Some(1_700)], Some("s-oc")),
+                input_semantics: "excludes_cache",
+                credits: None, original_credits: None, billable: None, context_ratio: None,
+                reasoning: Some(500), tool: None, duration_ms: None, first_token_ms: None,
+            },
             crate::source_store::Record {
                 request: rec("workbuddy", "wb-sub-cr", day0 + 13 * hour, "glm-5.3", [None; 5], Some("s-wb")),
                 input_semantics: "unknown",

@@ -315,7 +315,7 @@ use rusqlite::{params, Connection};
              VALUES('c-gw','codex','auth','网关','x','****',1,'c-gw')",
             [],
         ).unwrap();
-        insert_gateway_record_with_timing(&mut conn, &record(), "c-gw", 1234, None).unwrap();
+        insert_gateway_record_with_timing(&mut conn, &record(), "c-gw", 1234, None, None).unwrap();
         assert_eq!(snapshot(&conn), (1, 120), "网关记账不新增行");
 
         // 入口 4：代理计时回填（UPDATE 语义，重复调用不产生行）

@@ -108,7 +108,7 @@ export function SkillsView({ active }: { active: boolean }) {
     }
     setBusy((b) => new Set(b).add(key))
     try {
-      await skillsApi.setEnabled(item.path, enabled)
+      await skillsApi.setEnabled(item, enabled)
       const note = item.platform === "claude"
         ? enabled ? t("已从 Jolu 停用区移回原目录") : t("已先备份，再移到 Jolu 停用区；同名副本不受影响")
         : t("按这份 SKILL.md 的路径写入 config.toml，修改前已备份")
@@ -132,7 +132,7 @@ export function SkillsView({ active }: { active: boolean }) {
     for (const item of targets) {
       if (!isTauri) continue
       try {
-        await skillsApi.setEnabled(item.path, enabled)
+        await skillsApi.setEnabled(item, enabled)
       } catch (reason) {
         failed.push(t("{name}：{reason}", { name: item.name, reason: errorText(reason) }))
       }
@@ -166,7 +166,9 @@ export function SkillsView({ active }: { active: boolean }) {
       return setMode({ kind: "editor", target: { mode: "edit", item, detail: demoSkillDetail(item) }, back: null })
     }
     try {
-      const detail = await skillsApi.detail(item.path)
+      const detail = await skillsApi.detail(item)
+      // 超过预览上限时编辑器只拿到前 512 KB，保存会截断原文件（深测 D5）
+      if (detail.truncated) return toast.warn(t("无法编辑 {name}", { name: item.name }), t("SKILL.md 超过 512 KB，Jolu 只能读取前 512 KB，为避免截断保存不能在这里编辑；请用外部编辑器修改"))
       setMode({ kind: "editor", target: { mode: "edit", item: detail.item, detail }, back: null })
     } catch (reason) {
       toast.danger(t("读取失败"), errorText(reason))

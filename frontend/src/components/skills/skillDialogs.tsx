@@ -428,7 +428,7 @@ export function RemoveDialog({ item, onClose, onDone }: { item: SkillItemDto; on
     }
     setRemoving(true)
     try {
-      const backup = await skillsApi.remove(item.path)
+      const backup = await skillsApi.remove(item)
       toast.success(t("已移除 {name}", { name: item.name }), t("备份保存在 {backup}", { backup }))
       onDone()
     } catch (reason) {

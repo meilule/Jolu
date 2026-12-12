@@ -480,12 +480,14 @@ pub fn insert_records(conn: &mut Connection, recs: &[RequestRecord]) -> rusqlite
 }
 
 /// 网关订阅没有原工具日志可扫描，直接保存无正文的请求统计并绑定所选账号。
+/// `tool`：上游单独给出的工具调用提示 Token（Gemini `toolUsePromptTokenCount`），写入 `request_metrics.tool`。
 pub(crate) fn insert_gateway_record_with_timing(
     conn: &mut Connection,
     record: &RequestRecord,
     connection_id: &str,
     duration_ms: i64,
     first_token_ms: Option<i64>,
+    tool: Option<i64>,
 ) -> rusqlite::Result<()> {
     let tx = conn.transaction()?;
     insert_records_into(&tx, std::slice::from_ref(record))?;
@@ -493,6 +495,13 @@ pub(crate) fn insert_gateway_record_with_timing(
         "UPDATE requests SET connection_id=?3, duration_ms=?4, first_token_ms=COALESCE(?5, first_token_ms), status_code=200 WHERE source=?1 AND dedup_key=?2",
         params![record.source, record.dedup_key, connection_id, duration_ms, first_token_ms],
     )?;
+    if let Some(tool) = tool.filter(|t| *t >= 0) {
+        tx.execute(
+            "INSERT INTO request_metrics(request_id, tool) SELECT id, ?3 FROM requests WHERE source=?1 AND dedup_key=?2
+             ON CONFLICT(request_id) DO UPDATE SET tool=excluded.tool",
+            params![record.source, record.dedup_key, tool],
+        )?;
+    }
     tx.commit()
 }
 

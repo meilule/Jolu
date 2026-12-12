@@ -17,7 +17,7 @@ use super::{
     schema::ensure_schema,
     store::{
         act, active_run, add_event, apply_account_check, claim_run, create_task, delete_task,
-        due_checks, finish, fire_schedules, load_run, notices_of, recover, send_notices,
+        due_checks, finish, fire_schedules, interrupt_running, load_run, notices_of, recover, send_notices,
         set_attention, startable, take_resume_confirmed, update_task, waiting_connections,
         waiting_runs, TaskInput,
     },
@@ -263,6 +263,8 @@ pub(crate) fn start_run(app: &AppHandle, run_id: i64) {
         Ok(child) => child,
         Err(error) => return attention("tool_missing", format!("启动 {} 失败：{error}", display_name(&task.platform))),
     };
+    // 深测 C2：放进「随 Jolu 一起结束」的作业，Jolu 崩溃或被强制结束时执行器连同子进程一起结束
+    crate::proc::tie_to_app(&child);
     let resumed = run.resume_pending;
     let _ = with_conn(&db, |conn| {
         conn.execute(
@@ -318,7 +320,12 @@ pub(crate) fn start_run(app: &AppHandle, run_id: i64) {
         }
         let exit_ok = child.wait().map(|s| s.success()).unwrap_or(false);
         let stderr_tail = stderr.and_then(|h| h.join().ok()).unwrap_or_default();
-        let stopped = engine().procs.lock().unwrap_or_else(|p| p.into_inner()).exited(run_id);
+        let (stopped, shutting_down) = {
+            let mut procs = engine().procs.lock().unwrap_or_else(|p| p.into_inner());
+            (procs.exited(run_id), procs.is_shutting_down())
+        };
+        // 应用正在退出：这次运行由退出流程统一标为「被中断」，这里不写结果、不发通知
+        if shutting_down { return; }
         let outcome = classify(&progress, exit_ok, &stderr_tail, stopped);
         let finished = with_conn(&db, |conn| {
             finish(conn, run_id, &outcome, &progress, now_ms()).map_err(|e| e.to_string())?;
@@ -332,6 +339,35 @@ pub(crate) fn start_run(app: &AppHandle, run_id: i64) {
         send_notices(&app, notices);
         kick();
     });
+}
+
+/// 应用退出时调用（深测 C2）：先置位退出标记（之后登记的进程立即结束、收尾不写结果），
+/// 再结束所有执行中的进程树，最后把执行中的运行标为「被中断」并发失败通知。
+/// 以前退出不结束子进程：重启后运行标成「被中断」，AI 却还在改项目
+pub(crate) fn shutdown_runs(app: &AppHandle) {
+    let pids = engine().procs.lock().unwrap_or_else(|p| p.into_inner()).begin_shutdown();
+    for pid in pids { kill_tree(pid); }
+    // 本次没初始化过（调度未启动）就不会有本次拉起的运行；上次遗留的由启动恢复处理
+    if !SCHEMA_READY.load(Ordering::Acquire) { return; }
+    let Some(db) = app.try_state::<crate::Db>().map(|db| db.0.clone()) else { return };
+    // 退出路径不无限等数据库锁：最多 2 秒，拿不到就留给下次启动的恢复（同样标「被中断」并通知）
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let conn = loop {
+        match db.try_lock() {
+            Ok(conn) => break conn,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => break poisoned.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(_) => return,
+        }
+    };
+    let notices = interrupt_running(&conn, now_ms()).and_then(|ids| notices_of(&conn, &ids));
+    drop(conn);
+    match notices {
+        Ok(notices) => send_notices(app, notices),
+        Err(error) => eprintln!("[自动化] 退出时记录中断失败：{error}"),
+    }
 }
 
 /// 停止运行：进程已登记时结束整个进程树；还没登记（刚认领、正在拉起）时留下停止标记，登记时再结束

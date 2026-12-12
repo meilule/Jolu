@@ -168,6 +168,11 @@ async fn expand_routing_group(
         eprintln!("[路由分组] 跳过成员：{reason}");
     }
     let now_for_group = chrono::Utc::now().timestamp_millis();
+    // 兜底：成员既无可用也无冷却中的候选时，仍按原样交给后面去试（失败会如实报错、触发换候选），
+    // 但用户主动暂停的来源不再发（深测 E2）。invalid / expired 等其余状态保持原行为。
+    let fallback_of = |slug: &str| -> Vec<route::PoolEntry> {
+        pool.iter().filter(|e| matches_member(e, slug) && e.status != "paused").cloned().collect()
+    };
     let list = expanded
         .into_iter()
         .flat_map(|member| {
@@ -186,10 +191,10 @@ async fn expand_routing_group(
                 } else if !cooling.is_empty() {
                     cooling.into_iter().map(|(e, _)| e.clone()).collect()
                 } else {
-                    pool.iter().filter(|e| matches_member(e, &member.slug)).cloned().collect()
+                    fallback_of(&member.slug)
                 }
             } else {
-                pool.iter().filter(|e| matches_member(e, &member.slug)).cloned().collect()
+                fallback_of(&member.slug)
             };
             entries.into_iter().map(move |entry| (entry, model_name.clone())).collect::<Vec<_>>()
         })

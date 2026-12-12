@@ -173,6 +173,13 @@ pub(crate) fn load_pool(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<Poo
         }
         entry.protocol = connections::auth_protocol(&entry.platform, declared_protocol.as_deref()).to_string();
         entry.base_url = entry.base_url.map(|b| b.trim().trim_end_matches('/').to_string());
+        // 指回网关自己的 API 连接不进池：否则拉模型会问自己、名字层层叠前缀，请求也会转回自己
+        if entry.kind == "api"
+            && crate::gateway::wiring::is_self_upstream(entry.base_url.as_deref().unwrap_or(""), entry.secret.as_deref().unwrap_or(""))
+        {
+            eprintln!("[网关] 连接 {} 指向本机 Jolu 网关自身，已跳过（自引用）", entry.connection_id);
+            continue;
+        }
         out.push(entry);
     }
     Ok(out)
@@ -1035,6 +1042,25 @@ mod tests {
         assert_eq!(slugs, vec!["kimi", "kimi-2"]);
         assert_eq!(pool[0].name, "Kimi");
         assert_eq!(pool[0].protocol, "anthropic");
+    }
+
+    /// 把接线后的 Claude Code 配置（回环地址 + jolu 令牌）填成自定义供应商：不能进池（模型目录会层层叠前缀）。
+    #[test]
+    fn load_pool_skips_connections_pointing_back_at_this_gateway() {
+        let db = crate::db::open(std::path::Path::new(":memory:")).unwrap();
+        for (id, slug, secret, base) in [
+            ("self", "claude", "jolu-claude-code.19fcc65e", "http://127.0.0.1:12731"),
+            ("ollama", "ollama", "sk-local", "http://127.0.0.1:11434/v1"),
+        ] {
+            db.execute(
+                "INSERT INTO connections(id,platform,kind,name,secret,masked,base_url,protocol,serve_enabled,created_ms,slug)
+                 VALUES(?1,'custom','api',?1,?2,'k',?3,'anthropic',1,1,?4)",
+                rusqlite::params![id, secret, base, slug],
+            )
+            .unwrap();
+        }
+        let ids: Vec<String> = load_pool(&db).unwrap().into_iter().map(|e| e.connection_id).collect();
+        assert_eq!(ids, vec!["ollama".to_string()]);
     }
 
     #[test]

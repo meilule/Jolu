@@ -37,7 +37,8 @@ pub fn restore_all(conn: &mut Connection, port: u16) -> RestoreReport {
             let record = crate::gateway::wiring_store::load(conn, agent);
             let status = crate::gateway::wiring::status_with(agent, port, record.as_ref());
             let pending = record.as_ref().is_some_and(|r| r.state == "pending");
-            if !status.wired && !pending {
+            // 端口改过、但文件里仍是我们的令牌（深测 F2）：也要还原
+            if !status.wired && !pending && !crate::gateway::wiring::token_still_ours(agent, record.as_ref()) {
                 continue;
             }
             match crate::gateway::wiring::unwire(agent, port, record.as_ref()) {

@@ -19,6 +19,8 @@ pub(crate) mod specs;
 pub mod store;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_user_edits;
 pub(crate) mod workbuddy;
 pub(crate) mod wsl;
 pub(crate) mod zcode;
@@ -113,10 +115,83 @@ pub(crate) fn is_gateway_value(value: &str) -> bool {
     value.starts_with("jolu-") || value.contains("127.0.0.1") || value.contains("localhost")
 }
 
+/// API 连接是否把本机 Jolu 网关当成了上游（自引用）：地址是回环，且密钥是 Jolu 签发的 `jolu-*` 令牌。
+///
+/// 为什么：有人把接线后的 Claude Code 配置（`127.0.0.1:<端口>` + `jolu-claude-code.<实例>`）当作自定义供应商填回来，
+/// 网关拉这条连接的模型时会问自己，拿回已带 `来源/` 前缀的整份聚合清单再存成它的模型，下一轮再套一层，
+/// 模型目录无限膨胀（实测 186 层、1676 条）；请求路由到它还会转回网关自己。
+/// 三条同时满足才算：回环地址、`jolu-` 令牌、端口就是**本实例**网关的端口。不误伤本机 Ollama / LM Studio
+/// 等回环上游、别台机器的局域网共享，也不误伤用端口转发映射到本机的别台 Jolu、或本机另一个 Jolu 实例（端口不同）。
+pub(crate) fn is_self_upstream(base: &str, secret: &str) -> bool {
+    is_self_upstream_at(base, secret, own_gateway_port())
+}
+
+/// 取原值快照时用的**严格**判定：这个值是不是 Jolu 网关写进去的（是就不收进快照）。
+///
+/// 深测 F1：以前快照用 [`is_gateway_value`]（任何 127.0.0.1 / localhost 都算网关），用户原本指向本机的
+/// claude-code-router、LiteLLM、Ollama、本地 Gemini 代理都被当成网关值丢掉，断开后无法还原。
+/// 现在只认：`jolu-` 令牌；指向本实例网关端口的回环地址；或者同一份配置里的令牌是 `jolu-`
+/// （`token_is_ours`）时的任意回环地址——换过端口后残留的旧网关地址也认得出。
+/// 断开时的还原守卫（「当前值还是我们的才还原」）仍用宽松的 [`is_gateway_value`]。
+pub(crate) fn gateway_written(value: &str, token_is_ours: bool) -> bool {
+    let value = value.trim();
+    if value.starts_with("jolu-") {
+        return true;
+    }
+    let loopback_port = reqwest::Url::parse(value).ok().and_then(|url| {
+        let loopback = match url.host() {
+            Some(url::Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
+            Some(url::Host::Ipv4(ip)) => ip.is_loopback() || ip.is_unspecified(),
+            Some(url::Host::Ipv6(ip)) => ip.is_loopback() || ip.is_unspecified(),
+            None => false,
+        };
+        loopback.then(|| url.port_or_known_default())
+    });
+    match loopback_port {
+        Some(port) => token_is_ours || port == Some(own_gateway_port()),
+        None => false,
+    }
+}
+
+/// 本实例网关端口：正在监听的优先，没在监听时取设置里的端口。
+fn own_gateway_port() -> u16 {
+    if cfg!(test) {
+        return 12731; // 测试不读本机真实设置
+    }
+    crate::proxy::running_port().unwrap_or_else(|| {
+        crate::infra::paths::config_directory().map(|dir| crate::settings::read_readonly(&dir).proxy_port).unwrap_or(12731)
+    })
+}
+
+pub(crate) fn is_self_upstream_at(base: &str, secret: &str, port: u16) -> bool {
+    if !secret.trim().starts_with("jolu-") {
+        return false;
+    }
+    let Ok(url) = reqwest::Url::parse(base.trim()) else { return false };
+    let loopback = match url.host() {
+        Some(url::Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback() || ip.is_unspecified(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback() || ip.is_unspecified(),
+        None => false,
+    };
+    loopback && url.port_or_known_default() == Some(port)
+}
+
 /// Claude Code 的模型档位（magpie `claudeTiers` 同款）。
 /// 接线时各档**默认跟随主模型**（magpie 的 `Follows: "model"` 语义）：选一次主模型，
 /// opus/sonnet/haiku/fable 与 small-fast 全部写成它；用户在 /model 里的切换不再被覆盖——
 /// 因为 `ANTHROPIC_MODEL` 会被删掉（它压过 /model 的选择，写了它切换只在本会话生效）。
+
+/// 工具配置里的令牌仍是这条接线记录写下的那个：文件还是我们接管的，只是端口对不上（端口改过）。
+///
+/// 深测 F2：端口变了以后 [`status_with`] 按新端口判为「未接线」，启动自愈会把记录当作「外部改动」清掉，
+/// 原值快照随之丢失，逃生门与卸载也不再还原。令牌仍对得上时，这条记录必须保留、仍可断开还原。
+pub(crate) fn token_still_ours(agent: &str, record: Option<&WiringRecord>) -> bool {
+    let Some(expected) = record.and_then(|r| r.token.as_deref()).filter(|t| !t.trim().is_empty()) else { return false };
+    let (Some(spec), Some(path), Some(home)) = (specs::spec(agent), config_path(agent), crate::creds::home()) else { return false };
+    let Ok(text) = crate::steady::read_to_string(&path) else { return false };
+    (spec.token)(&home, &text).is_some_and(|current| current.trim() == expected.trim())
+}
 
 pub fn status(agent: &str, port: u16) -> WiringStatus {
     status_with(agent, port, None)
@@ -254,6 +329,22 @@ pub(crate) fn restart_notice(agent: &str) -> &'static str {
         .unwrap_or("需重启后生效")
 }
 
+/// 重新接入时能否沿用接线记录里的旧快照（深测 F6）。
+///
+/// 只有配置文件**仍是我们写下的**，旧快照才代表「用户接入前的原值」：已接线、端口改过但令牌仍是
+/// 我们的（F2），或上次停在 pending 但文件其实已写好。文件被外部改走（漂移）时，用户后来换的上游
+/// 才是断开要还原的值——必须按当前文件重新取快照，否则断开会把它改回最早的旧值。
+pub(crate) fn reusable_snapshot<'a>(agent: &str, port: u16, record: Option<&'a WiringRecord>) -> Option<&'a str> {
+    let record = record?;
+    let snapshot = record.original_json.as_deref()?;
+    let still_ours = match record.state.as_str() {
+        "pending" => reconcile_pending(agent, port, record) == "wired",
+        "idle" => false,
+        _ => status_with(agent, port, Some(record)).wired || token_still_ours(agent, Some(record)),
+    };
+    still_ours.then_some(snapshot)
+}
+
 /// 重新应用时优先沿用旧快照；只有第一次接线才使用当前文件算出的值。
 pub(crate) fn effective_snapshot(prior: Option<&str>, computed: Option<serde_json::Value>) -> Option<String> {
     prior.map(str::to_string).or_else(|| computed.map(|s| s.to_string()))
@@ -351,9 +442,18 @@ pub(crate) fn plan_wire(ctx: &WireContext) -> Result<WirePlan, String> {
     Ok(WirePlan { files, snapshot: effective_snapshot(ctx.prior_snapshot, edits.snapshot), applied: edits.applied })
 }
 
-/// 接线前要让用户知道的事（只读，不改文件）。目前：Claude Code 的顶层 `model` 与
-/// `env.ANTHROPIC_MODEL` 同时设了——接线会移除后者（它压过 /model 的选择），断开时还原。
+/// Gemini 接入前的固定提醒（深测 F8）。前端经 `translateDynamic` 出英文（`locales/en/dynamic.ts`），
+/// 改这段文字必须同步改那边的键。
+pub(crate) const GEMINI_DOTENV_NOTICE: &str = "Gemini CLI 只加载最先找到的一个 .env（从当前目录向上找到项目根，再到 ~/.gemini/.env），不会合并：在自带 .env 或 .gemini/.env 的项目目录里运行时，它读不到 ~/.gemini/.env 里的网关地址与 Key，接线在这些项目里不生效。另外，接入会把登录方式（security.auth.selectedType）改为 API Key，接线期间不再使用原来的 Google 登录，在上述项目里 Gemini 可能无法登录；断开后恢复原登录方式。";
+
+/// 接线前要让用户知道的事（只读，不改文件）：
+/// - Claude Code 的顶层 `model` 与 `env.ANTHROPIC_MODEL` 同时设了——接线会移除后者（它压过 /model 的选择），断开时还原；
+/// - Gemini（深测 F8）：项目目录里的 `.env` 会让写在 `~/.gemini/.env` 的接线失效，且接入会把登录方式切到 API Key。
+///   负责人选定的方案是不改接线方式、只在接入前说明。
 pub fn preflight_notices(agent: &str) -> Vec<String> {
+    if agent == "gemini" {
+        return vec![GEMINI_DOTENV_NOTICE.to_string()];
+    }
     if agent != "claude-code" {
         return Vec::new();
     }
