@@ -93,7 +93,7 @@ pub(crate) async fn handle(
     let (clean_id, _) = crate::gateway::model_name::strip_markers_and_effort(raw_id);
     let snap = deps.runtime_state.snapshot(&deps.db);
     // 深测 E1：命名客户端 Key 的白名单 / 限额 / 并发 / Token 预扣，与 wire 入口一致
-    let client_gate = crate::gateway::wire::client_gate::admit(&snap, meta.client_key.as_deref(), &clean_id, &body).await;
+    let client_gate = crate::gateway::wire::client_gate::admit(&deps.runtime_state, &deps.db, meta.client_key.as_deref(), &clean_id, &body).await;
     let client_hold = match client_gate {
         Ok(hold) => hold,
         Err(refused) => {
@@ -123,6 +123,7 @@ pub(crate) async fn handle(
         return refused;
     }
     let upstream_model = crate::gateway::model_name::align_for_entry_cached(&snap, &entry, &upstream_model);
+    client_hold.set_route(&entry.connection_id, &entry.platform, &upstream_model);
     let outcome = |response: &Response| if response.status().is_success() { "ok" } else { "failed" };
     let response = if entry.kind == "api" {
         let mut meta = crate::gateway::wire::linked(&meta, &entry);

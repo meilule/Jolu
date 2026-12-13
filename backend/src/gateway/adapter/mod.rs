@@ -90,11 +90,11 @@ pub(crate) fn record_upstream_signal(deps: &Arc<ProxyDeps>, entry: &PoolEntry, u
                     "UPDATE connections SET status = ?2, exhausted_day = ?3 WHERE id = ?1 AND status != 'paused'",
                     rusqlite::params![connection_id, next, day],
                 )
-                .unwrap_or(0);
+                ?;
             if changed > 0 {
-                return Some(Box::new(crate::gateway::runtime_state::invalidate_global));
+                return Ok(Some(Box::new(crate::gateway::runtime_state::invalidate_global)));
             }
-            None
+            Ok(None)
         });
     }
 }
@@ -147,9 +147,9 @@ pub(crate) fn settle_gateway_timing_with_model(
             upstream.as_deref(),
             served_model.as_deref(),
         )
-        .unwrap_or(0);
+        ?;
         if applied == 0 {
-            crate::proxy::queue_pending_timing_with_models(
+            return Ok(Some(Box::new(move || crate::proxy::queue_pending_timing_with_models(
                 &dedup_key,
                 first_token_ms.unwrap_or(-1),
                 duration_ms,
@@ -157,9 +157,9 @@ pub(crate) fn settle_gateway_timing_with_model(
                 Some(&connection_id),
                 upstream.as_deref(),
                 served_model.as_deref(),
-            );
+            ))));
         }
-        None
+        Ok(None)
     });
 }
 
@@ -184,17 +184,17 @@ pub(crate) fn settle_subscription_timing(
             status_code,
             Some(&connection_id),
         )
-        .unwrap_or(0);
+        ?;
         if applied == 0 {
-            crate::proxy::queue_pending_timing(
+            return Ok(Some(Box::new(move || crate::proxy::queue_pending_timing(
                 &dedup_key,
                 first_token_ms,
                 duration_ms,
                 status_code,
                 Some(&connection_id),
-            );
+            ))));
         }
-        None
+        Ok(None)
     });
 }
 

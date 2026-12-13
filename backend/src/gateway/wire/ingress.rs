@@ -543,7 +543,7 @@ pub(super) async fn prepare(
         CallerProtocol::Chat => "chat",
         CallerProtocol::Responses => "responses",
     };
-    let snap = deps.runtime_state.snapshot(&deps.db);
+    let mut snap = deps.runtime_state.snapshot(&deps.db);
     let parsed = ParsedBody::from_bytes(body);
     let parsed = apply_middlewares_parsed(&snap, parsed)?;
     let Some(raw_model) = parsed.extract_model() else {
@@ -573,6 +573,10 @@ pub(super) async fn prepare(
         Some(name) => crate::gateway::key_slots::acquire(name, cap).await,
         None => None,
     };
+    if client_key.is_some() {
+        // 等并发槽期间前序请求可能刚完成结算并推进快照代次，这里重取最新快照再预扣，避免并发排队必中 503。
+        snap = deps.runtime_state.snapshot(&deps.db);
+    }
 
     let routed: crate::gateway::budget::Routed = Default::default();
     let allowed_accounts = client_key.as_deref().and_then(|name| snap.client_key_accounts(name));
@@ -649,4 +653,58 @@ pub(super) async fn prepare(
         slot,
         snap,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn prepare_refreshes_snapshot_after_waiting_for_concurrency_slot() {
+        let deps = crate::proxy::test_support::bare_deps();
+        {
+            let conn = deps.db.lock().unwrap();
+            crate::gateway::budget::init(&conn).unwrap();
+            crate::gateway::access::client_key_issue(
+                &conn,
+                "k-ingress-wait",
+                None,
+                None,
+                None,
+                None,
+                false,
+            )
+            .unwrap();
+            crate::gateway::access::client_key_set_concurrency(&conn, "k-ingress-wait", Some(1))
+                .unwrap();
+        }
+        deps.runtime_state.warm(&deps.db);
+
+        let held = crate::gateway::key_slots::acquire("k-ingress-wait", Some(1)).await;
+        assert!(held.is_some());
+
+        let deps_clone = deps.clone();
+        let handle = tokio::spawn(async move {
+            prepare(
+                CallerProtocol::Chat,
+                &deps_clone,
+                HeaderMap::new(),
+                Bytes::from_static(br#"{"model":"claude/m","messages":[]}"#),
+                Some("k-ingress-wait".into()),
+            )
+            .await
+        });
+
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        crate::gateway::runtime_state::invalidate_global();
+        drop(held);
+
+        let prepared = match handle.await.unwrap() {
+            Ok(prepared) => prepared,
+            Err(resp) => panic!("等待并发槽后应刷新快照放行，实际返回状态：{}", resp.status()),
+        };
+        assert!(prepared.reservation.is_some());
+        assert!(prepared.slot.is_some());
+        drop(prepared);
+    }
 }

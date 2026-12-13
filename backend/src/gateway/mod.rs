@@ -17,6 +17,7 @@ pub mod access;
 pub mod allow;
 pub mod base64_input;
 pub mod budget;
+pub(crate) mod settlement;
 pub mod key_slots;
 pub(crate) mod chat_compat;
 pub(crate) mod model_name;

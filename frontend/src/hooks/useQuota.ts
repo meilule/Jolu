@@ -1,24 +1,25 @@
-import { useSettings } from "@/hooks/useSettings"
-import { EVENTS } from "@/lib/events"
-import { refreshDelay } from "@/lib/displayPreferences"
-import { useCallback, useEffect, useRef, useState } from "react"
-import {
-  api,
-  listenEvent,
-  localCodexQuota,
-  localGrokQuota,
-  localZcodeQuota,
-  isTauri,
-  type BalanceStateDto,
-  type ApiUsageStateDto,
-  type CostEstimateDto,
-  type CustomRange,
-  type Freshness,
-  type QuotaStateDto,
-} from "@/lib/api"
-import { onUsageChanged } from "@/lib/usageChanges"
-import type { LocalQuotaMode } from "@/lib/providers/types"
 import { useLatestGate } from "@/hooks/useLatestGate"
+import { useSettings } from "@/hooks/useSettings"
+import {
+api,
+isTauri,
+listenEvent,
+localCodexQuota,
+localGrokQuota,
+localZcodeQuota,
+type ApiUsageStateDto,
+type BalanceStateDto,
+type CostEstimateDto,
+type CustomRange,
+type Freshness,
+type QuotaStateDto,
+} from "@/lib/api"
+import { refreshDelay } from "@/lib/displayPreferences"
+import { EVENTS } from "@/lib/events"
+import type { LocalQuotaMode } from "@/lib/providers/types"
+import { providersApi } from "@/lib/providersApi"
+import { onUsageChanged } from "@/lib/usageChanges"
+import { useCallback,useEffect,useRef,useState } from "react"
 
 /**
  * 定时刷新的新鲜度：后端缓存比刷新间隔略新就复用。灵动岛、总览与设置预览各自按间隔轮询
@@ -88,7 +89,7 @@ export function useQuota(connectionId: string | null, local: LocalQuotaMode | fa
           ? await localGrokQuota(force)
           : local === "zcode"
             ? await localZcodeQuota(force)
-          : await api.connectionQuota(connectionId!, force)
+          : await providersApi.connectionQuota(connectionId!, force)
       if (!isLatest()) return
       if (r.state === "ok") {
         setState(r)
@@ -193,7 +194,7 @@ export function useBalance(connectionId: string | null, enabled = true): Balance
     const isLatest = gate.begin()
     setLoading(true)
     try {
-      const r = await api.connectionBalance(connectionId, force)
+      const r = await providersApi.connectionBalance(connectionId, force)
       if (!isLatest()) return
       if (r.state === "ok") {
         setState(r)
@@ -277,7 +278,7 @@ export function useApiUsage(connectionId: string | null, enabled = true): ApiUsa
     const isLatest = gate.begin()
     setLoading(true)
     try {
-      const result = await api.connectionApiUsage(connectionId, force)
+      const result = await providersApi.connectionApiUsage(connectionId, force)
       if (!isLatest()) return
       setState(result)
       if (result.state === "ok") setFetchedAt(new Date())

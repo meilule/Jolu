@@ -1,14 +1,17 @@
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
-import { join, resolve } from "node:path"
-import { pathToFileURL } from "node:url"
+import { basename, join, resolve } from "node:path"
+import { fileURLToPath, pathToFileURL } from "node:url"
 
 const REPO_URL = "https://github.com/meilule/Jolu"
 const TAG_PATTERN = /^v(\d+)\.(\d+)\.(\d+)$/
 const CONVENTIONAL_PATTERN = /^([a-zA-Z]+)(?:\(([^)]+)\))?(!)?:\s*(.+)$/
+const RELEASE_NOTES_DIRECTIVE_PATTERN = /^(?:release-notes|用户更新说明|用户更新)\s*[:：]\s*(.*)$/i
+const NONE_DIRECTIVE_VALUE_PATTERN = /^(?:none|skip|ignore|无|略|忽略)$/i
 const TRAILER_PATTERN = /^[A-Za-z][A-Za-z0-9-]*:\s+\S/
 const BULLET_PATTERN = /^(?:[-*•]|\d+[.)])\s+(.+)$/
+const USER_FACING_TYPES = new Set(["feat", "fix", "perf"])
 
 export const INSTALLER_SPECS = [
   {
@@ -44,10 +47,10 @@ export const INSTALLER_SPECS = [
 ]
 
 const CATEGORIES = [
+  { key: "breaking", title: "### ⚠️ 重要变更 · Breaking Changes", types: new Set() },
   { key: "feat", title: "### ✨ 新功能 · Features", types: new Set(["feat"]) },
   { key: "fix", title: "### 🐛 问题修复 · Bug Fixes", types: new Set(["fix"]) },
-  { key: "perf", title: "### ⚡ 性能与优化 · Improvements", types: new Set(["perf", "refactor"]) },
-  { key: "other", title: "### 📝 文档与工程 · Docs & Chores", types: new Set(["docs", "style", "test", "build", "ci", "chore", "revert"]) },
+  { key: "perf", title: "### ⚡ 性能与优化 · Improvements", types: new Set(["perf"]) },
 ]
 
 function parseTagParts(tag) {
@@ -90,16 +93,28 @@ export function isNoiseCommit(subject) {
   return /^merge\b/i.test(subject) || /^merge[:\s]/i.test(subject)
 }
 
-/** 从提交正文中提取用户可读的要点列表（自动跳过 Git trailer 与纯 [skip ci] 行） */
-export function parseBodyDetails(body) {
-  if (!body || !body.trim()) return []
-  const items = []
+/** 解析提交正文：拆分普通开发要点与可选的用户更新说明指令（Release-Notes / 用户更新） */
+function parseBodyStructure(body) {
+  if (!body || !body.trim()) {
+    return { details: [], releaseNotesMode: "default", releaseNotes: [] }
+  }
+  const details = []
+  const releaseNotes = []
+  let mode = "default"
   let current = null
+  let currentTarget = "details"
+  let inDirectiveBlock = false
 
   const flush = () => {
     if (!current) return
     const cleaned = cleanSubject(current)
-    if (cleaned) items.push(cleaned)
+    if (cleaned) {
+      if (currentTarget === "releaseNotes") {
+        releaseNotes.push(cleaned)
+      } else {
+        details.push(cleaned)
+      }
+    }
     current = null
   }
 
@@ -107,17 +122,58 @@ export function parseBodyDetails(body) {
     const trimmed = rawLine.trim()
     if (!trimmed) {
       flush()
+      inDirectiveBlock = false
+      currentTarget = "details"
       continue
     }
+
+    const directive = RELEASE_NOTES_DIRECTIVE_PATTERN.exec(trimmed)
+    if (directive) {
+      flush()
+      const inlineValue = directive[1].trim()
+      if (NONE_DIRECTIVE_VALUE_PATTERN.test(inlineValue)) {
+        mode = "none"
+        inDirectiveBlock = false
+        currentTarget = "details"
+        continue
+      }
+      inDirectiveBlock = true
+      currentTarget = "releaseNotes"
+      if (inlineValue) {
+        const bullet = BULLET_PATTERN.exec(inlineValue)
+        current = bullet ? bullet[1].trim() : inlineValue
+      }
+      continue
+    }
+
     if (/^BREAKING CHANGE:\s*/i.test(trimmed)) {
       flush()
+      inDirectiveBlock = false
+      currentTarget = "details"
       current = `⚠️ 破坏性变更：${trimmed.replace(/^BREAKING CHANGE:\s*/i, "").trim()}`
       continue
     }
+
     if (TRAILER_PATTERN.test(trimmed)) {
       flush()
+      inDirectiveBlock = false
+      currentTarget = "details"
       continue
     }
+
+    if (inDirectiveBlock) {
+      const bullet = BULLET_PATTERN.exec(trimmed)
+      if (bullet) {
+        flush()
+        current = bullet[1].trim()
+      } else if (current) {
+        current = `${current} ${trimmed}`
+      } else {
+        current = trimmed
+      }
+      continue
+    }
+
     const bullet = BULLET_PATTERN.exec(trimmed)
     if (bullet) {
       flush()
@@ -131,16 +187,36 @@ export function parseBodyDetails(body) {
     }
   }
   flush()
-  return items
+
+  if (mode !== "none" && releaseNotes.length > 0) {
+    mode = "custom"
+  }
+  return {
+    details,
+    releaseNotesMode: mode,
+    releaseNotes: mode === "custom" ? releaseNotes : [],
+  }
 }
 
-/** 解析单条提交记录（type / scope / breaking / description / details） */
+/** 从提交正文中提取普通开发要点列表（自动跳过 Git trailer、[skip ci] 与用户更新说明指令） */
+export function parseBodyDetails(body) {
+  return parseBodyStructure(body).details
+}
+
+/** 从提交正文中提取面向用户的更新指令（default / none / custom） */
+export function parseReleaseNoteDirective(body) {
+  const { releaseNotesMode, releaseNotes } = parseBodyStructure(body)
+  return { mode: releaseNotesMode, items: releaseNotes }
+}
+
+/** 解析单条提交记录（type / scope / breaking / description / details / releaseNotes） */
 export function parseCommitRecord({ hash, subject, body = "" }) {
   const cleaned = cleanSubject(subject)
   if (!cleaned || isNoiseCommit(cleaned)) return null
 
   const shortHash = hash.slice(0, 7)
-  const details = parseBodyDetails(body)
+  const { details, releaseNotesMode, releaseNotes } = parseBodyStructure(body)
+  const hasBreakingFooter = details.some((item) => item.startsWith("⚠️ 破坏性变更："))
   const match = CONVENTIONAL_PATTERN.exec(cleaned)
   if (!match) {
     return {
@@ -148,9 +224,11 @@ export function parseCommitRecord({ hash, subject, body = "" }) {
       shortHash,
       type: "other",
       scope: null,
-      breaking: false,
+      breaking: hasBreakingFooter,
       description: cleaned,
       details,
+      releaseNotesMode,
+      releaseNotes,
     }
   }
   const [, rawType, scope = null, bang = "", description] = match
@@ -159,10 +237,40 @@ export function parseCommitRecord({ hash, subject, body = "" }) {
     shortHash,
     type: rawType.toLowerCase(),
     scope: scope?.trim() || null,
-    breaking: bang === "!",
+    breaking: bang === "!" || hasBreakingFooter,
     description: description.trim(),
     details,
+    releaseNotesMode,
+    releaseNotes,
   }
+}
+
+/** 筛选应写入面向用户更新说明的提交，并确定目标分组 */
+export function selectUserFacingCommits(commits) {
+  const selected = []
+  for (const commit of commits) {
+    const mode = commit.releaseNotesMode ?? "default"
+    if (mode === "none") continue
+
+    const hasCustom = mode === "custom" && Array.isArray(commit.releaseNotes) && commit.releaseNotes.length > 0
+    if (!hasCustom && !USER_FACING_TYPES.has(commit.type) && !commit.breaking) {
+      continue
+    }
+
+    let categoryKey = "perf"
+    if (USER_FACING_TYPES.has(commit.type)) {
+      categoryKey = commit.type
+    } else if (commit.breaking) {
+      categoryKey = "breaking"
+    }
+
+    selected.push({
+      ...commit,
+      categoryKey,
+      useCustomReleaseNotes: hasCustom,
+    })
+  }
+  return selected
 }
 
 /** 解析以 ASCII 记录/字段分隔符导出的 git log 输出（兼容 2 字段与 3 字段含正文格式） */
@@ -185,29 +293,91 @@ export function formatBytes(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
+function truncateText(text, limit) {
+  return text.length > limit ? `${text.slice(0, limit - 3)}…` : text
+}
+
+function stripDuplicateReleaseHeading(markdown, tag) {
+  const lines = markdown.replace(/\r\n/g, "\n").trim().split("\n")
+  if (lines.length > 0) {
+    const first = lines[0].trim()
+    if (/^#{1,2}\s+/.test(first) && (first.includes(tag) || /^#{1,2}\s+Jolu\b/i.test(first))) {
+      lines.shift()
+      while (lines.length > 0 && !lines[0].trim()) {
+        lines.shift()
+      }
+    }
+  }
+  return lines.join("\n").trim()
+}
+
+function buildUpdaterNotesFromManual(manualNotes, tag) {
+  const body = stripDuplicateReleaseHeading(manualNotes, tag)
+  const bullets = []
+  const plainLines = []
+  let inCodeFence = false
+
+  for (const rawLine of body.split("\n")) {
+    const trimmed = rawLine.trim()
+    if (/^```/.test(trimmed)) {
+      inCodeFence = !inCodeFence
+      continue
+    }
+    if (inCodeFence || !trimmed || /^#{1,6}\s+/.test(trimmed) || /^[-*_]{3,}$/.test(trimmed)) {
+      continue
+    }
+    const bullet = BULLET_PATTERN.exec(trimmed)
+    if (bullet) {
+      bullets.push(bullet[1].trim())
+    } else if (!trimmed.startsWith("|") && !trimmed.startsWith(">")) {
+      plainLines.push(trimmed)
+    }
+  }
+
+  const picked = (bullets.length > 0 ? bullets : plainLines).slice(0, 6)
+  if (picked.length === 0) return null
+  if (bullets.length === 0 && picked.length === 1) {
+    return truncateText(picked[0], 420)
+  }
+  return truncateText(picked.map((line) => `• ${line}`).join("\n"), 420)
+}
+
 /** 为 latest.json 生成精炼纯文本更新摘要（供应用内 UpdateDialog 展示） */
-export function buildUpdaterNotes(commits, tag) {
-  const highlights = commits
-    .filter((item) => item.type === "feat" || item.type === "fix" || item.type === "perf")
-    .slice(0, 3)
-  const picked = highlights.length > 0 ? highlights : commits.slice(0, 2)
-  if (picked.length === 0) return `Jolu ${tag} 例行更新与稳定性优化`
+export function buildUpdaterNotes(commits, tag, { manualNotes = null } = {}) {
+  if (manualNotes && manualNotes.trim()) {
+    const manualSummary = buildUpdaterNotesFromManual(manualNotes, tag)
+    if (manualSummary) return manualSummary
+  }
+
+  const picked = selectUserFacingCommits(commits).slice(0, 3)
+  if (picked.length === 0) return `Jolu ${tag} 例行维护与稳定性优化`
+
+  const hasCustom = picked.some((item) => item.useCustomReleaseNotes)
+  if (hasCustom) {
+    const points = picked.flatMap((item) =>
+      item.useCustomReleaseNotes ? item.releaseNotes : [item.description],
+    )
+    if (points.length === 1) {
+      return truncateText(points[0], 420)
+    }
+    const lines = points.slice(0, 6).map((point) => `• ${point}`)
+    return truncateText(lines.join("\n"), 420)
+  }
 
   // 单条或少量大提交带有正文要点时，直接展开要点，避免应用内弹窗只有一句话
   const detailBullets = picked.flatMap((item) => item.details ?? [])
   if (picked.length <= 2 && detailBullets.length > 0) {
     const headline = picked.map((item) => item.description).join("；")
     const lines = [headline, ...detailBullets.slice(0, 6).map((d) => `• ${d}`)]
-    const text = lines.join("\n")
-    return text.length > 420 ? `${text.slice(0, 417)}…` : text
+    return truncateText(lines.join("\n"), 420)
   }
 
   const joined = picked.map((item) => item.description).join("；")
-  return joined.length > 240 ? `${joined.slice(0, 237)}…` : joined
+  return truncateText(joined, 240)
 }
 
 /** 构造 GitHub Release 完整中英双语 Markdown 说明 */
-export function buildReleaseNotes({ version, tag, prevTag = null, date, commits = [], assets = [] }) {
+export function buildReleaseNotes({ version, tag, prevTag = null, date, commits = [], assets = [], manualNotes = null }) {
   const prefix = `Jolu-v${version}-`
   const assetMap = new Map(assets.map((asset) => [asset.name, asset]))
   const lines = []
@@ -215,41 +385,55 @@ export function buildReleaseNotes({ version, tag, prevTag = null, date, commits 
   lines.push(`## Jolu ${tag}${date ? `（${date}）` : ""}`)
   lines.push("")
 
-  const grouped = new Map(CATEGORIES.map((category) => [category.key, []]))
-  for (const commit of commits) {
-    const target = CATEGORIES.find((category) => category.types.has(commit.type)) ?? CATEGORIES[CATEGORIES.length - 1]
-    grouped.get(target.key).push(commit)
-  }
+  const cleanedManual = manualNotes && manualNotes.trim()
+    ? stripDuplicateReleaseHeading(manualNotes, tag)
+    : ""
 
-  let hasChanges = false
-  for (const category of CATEGORIES) {
-    const list = grouped.get(category.key) ?? []
-    if (list.length === 0) continue
-    hasChanges = true
-    lines.push(category.title)
+  if (cleanedManual) {
+    lines.push(cleanedManual)
     lines.push("")
-    for (const item of list) {
-      const scopeBadge = item.scope ? `**${item.scope}**：` : ""
-      const breakingBadge = item.breaking ? "⚠️ **破坏性变更** · " : ""
-      const commitLink = item.hash ? `（[${item.shortHash}](${REPO_URL}/commit/${item.hash})）` : ""
-      const details = item.details ?? []
-      if (details.length > 0) {
-        lines.push(`- ${breakingBadge}${scopeBadge}**${item.description}**${commitLink}`)
-        for (const detail of details) {
-          lines.push(`  - ${detail}`)
-        }
-      } else {
-        lines.push(`- ${breakingBadge}${scopeBadge}${item.description}${commitLink}`)
-      }
+  } else {
+    const grouped = new Map(CATEGORIES.map((category) => [category.key, []]))
+    for (const commit of selectUserFacingCommits(commits)) {
+      grouped.get(commit.categoryKey).push(commit)
     }
-    lines.push("")
-  }
 
-  if (!hasChanges) {
-    lines.push("### 📝 更新说明 · Changes")
-    lines.push("")
-    lines.push("- 同步最新构建与多平台发行产物。")
-    lines.push("")
+    let hasChanges = false
+    for (const category of CATEGORIES) {
+      const list = grouped.get(category.key) ?? []
+      if (list.length === 0) continue
+      hasChanges = true
+      lines.push(category.title)
+      lines.push("")
+      for (const item of list) {
+        const breakingBadge = item.breaking ? "⚠️ **破坏性变更** · " : ""
+        const commitLink = item.hash ? `（[${item.shortHash}](${REPO_URL}/commit/${item.hash})）` : ""
+        if (item.useCustomReleaseNotes) {
+          for (const entry of item.releaseNotes) {
+            lines.push(`- ${breakingBadge}${entry}${commitLink}`)
+          }
+          continue
+        }
+        const scopeBadge = item.scope ? `**${item.scope}**：` : ""
+        const details = item.details ?? []
+        if (details.length > 0) {
+          lines.push(`- ${breakingBadge}${scopeBadge}**${item.description}**${commitLink}`)
+          for (const detail of details) {
+            lines.push(`  - ${detail}`)
+          }
+        } else {
+          lines.push(`- ${breakingBadge}${scopeBadge}${item.description}${commitLink}`)
+        }
+      }
+      lines.push("")
+    }
+
+    if (!hasChanges) {
+      lines.push("### 🔧 维护与优化 · Maintenance")
+      lines.push("")
+      lines.push("- 例行维护与内部稳定性优化，完整工程变更请查看下方对比记录。")
+      lines.push("")
+    }
   }
 
   lines.push("### 📥 下载与安装 · Downloads")
@@ -328,6 +512,27 @@ function readOpt(args, flag) {
   return index === -1 ? null : args[index + 1] ?? null
 }
 
+function resolveManualNotes(tag, explicitPath) {
+  if (explicitPath) {
+    const target = resolve(explicitPath)
+    if (!existsSync(target)) {
+      throw new Error(`找不到指定的版本说明文件：${target}`)
+    }
+    return readFileSync(target, "utf8")
+  }
+  const tagFile = `${basename(tag)}.md`
+  const candidates = [
+    resolve("docs", "release-notes", tagFile),
+    fileURLToPath(new URL(`../../docs/release-notes/${tagFile}`, import.meta.url)),
+  ]
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) {
+      return readFileSync(candidate, "utf8")
+    }
+  }
+  return null
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const args = process.argv.slice(2)
   const version = readOpt(args, "--version")
@@ -335,17 +540,19 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const assetsDir = readOpt(args, "--assets-dir")
   const outNotes = readOpt(args, "--out-notes")
   const outSummary = readOpt(args, "--out-summary")
+  const manualNotesPath = readOpt(args, "--manual-notes")
   const date = readOpt(args, "--date") ?? new Date().toISOString().slice(0, 10)
 
   if (!version || !tag) {
-    throw new Error("用法：node scripts/release/release-notes.mjs --version <X.Y.Z> [--tag vX.Y.Z] [--assets-dir dir] [--out-notes release-notes.md] [--out-summary updater-notes.txt]")
+    throw new Error("用法：node scripts/release/release-notes.mjs --version <X.Y.Z> [--tag vX.Y.Z] [--assets-dir dir] [--out-notes release-notes.md] [--out-summary updater-notes.txt] [--manual-notes path]")
   }
 
   const prevTag = readOpt(args, "--prev-tag") ?? findPreviousTag(readGitTags(), tag)
   const commits = readGitCommits(prevTag)
   const assets = collectAssetsFromDir(assetsDir)
-  const markdown = buildReleaseNotes({ version, tag, prevTag, date, commits, assets })
-  const summary = buildUpdaterNotes(commits, tag)
+  const manualNotes = resolveManualNotes(tag, manualNotesPath)
+  const markdown = buildReleaseNotes({ version, tag, prevTag, date, commits, assets, manualNotes })
+  const summary = buildUpdaterNotes(commits, tag, { manualNotes })
 
   if (outNotes) {
     writeFileSync(outNotes, markdown, "utf8")

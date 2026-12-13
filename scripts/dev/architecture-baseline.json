@@ -1,0 +1,935 @@
+{
+  "frontend": [
+    {
+      "file": "components/automation/automationParts.tsx",
+      "rule": "no-direct-icon-import",
+      "symbol": "lucide-react:Ellipsis,Info,ListOrdered,LucideIcon,Pause,Pencil,Play,RotateCcw,Square,Trash2,X,lucide,react"
+    },
+    {
+      "file": "components/automation/SkillPicker.tsx",
+      "rule": "no-direct-icon-import",
+      "symbol": "lucide-react:Check,ChevronDown,ChevronUp,Info,Search,X,lucide,react"
+    },
+    {
+      "file": "components/automation/TaskDialog.tsx",
+      "rule": "max-file-lines",
+      "symbol": "file",
+      "ceiling": 624
+    },
+    {
+      "file": "components/brand/PlatformLogo.tsx",
+      "rule": "no-direct-icon-import",
+      "symbol": "lucide-react:Code,Hexagon,lucide,react"
+    },
+    {
+      "file": "components/gateway/AccessPanel.tsx",
+      "rule": "max-file-lines",
+      "symbol": "file",
+      "ceiling": 742
+    },
+    {
+      "file": "components/gateway/GroupEditorPanel.tsx",
+      "rule": "max-file-lines",
+      "symbol": "file",
+      "ceiling": 670
+    },
+    {
+      "file": "components/gateway/OverviewPanel.tsx",
+      "rule": "max-file-lines",
+      "symbol": "file",
+      "ceiling": 1207
+    },
+    {
+      "file": "components/gateway/PoolPanel.tsx",
+      "rule": "max-file-lines",
+      "symbol": "file",
+      "ceiling": 912
+    },
+    {
+      "file": "components/gateway/SessionObservation.tsx",
+      "rule": "max-file-lines",
+      "symbol": "file",
+      "ceiling": 761
+    },
+    {
+      "file": "components/gateway/SessionObservation.tsx",
+      "rule": "no-direct-icon-import",
+      "symbol": "lucide-react:ArrowDownWideNarrow,ArrowLeft,ChartColumnStacked,ChevronDown,ChevronRight,History,LayoutGrid,Radio,RefreshCw,Search,lucide,react"
+    },
+    {
+      "file": "components/island/Bot.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "Bot:#3DD68C",
+      "ceiling": 2
+    },
+    {
+      "file": "components/island/Bot.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "Bot:#FFFFFF",
+      "ceiling": 1
+    },
+    {
+      "file": "components/island/Bot.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "EYES:#3DD68C",
+      "ceiling": 2
+    },
+    {
+      "file": "components/island/Bot.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "EYES:#5AC8FA",
+      "ceiling": 1
+    },
+    {
+      "file": "components/island/Bot.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "EYES:#7DD8FF",
+      "ceiling": 1
+    },
+    {
+      "file": "components/island/Bot.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "EYES:#8E8E93",
+      "ceiling": 1
+    },
+    {
+      "file": "components/island/Bot.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "EYES:#F5B83D",
+      "ceiling": 2
+    },
+    {
+      "file": "components/island/Bot.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "EYES:#FF6B6F",
+      "ceiling": 2
+    },
+    {
+      "file": "components/island/Bot.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "ringEls:#FFFFFF",
+      "ceiling": 1
+    },
+    {
+      "file": "components/island/Bot.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "W:#FFFFFF",
+      "ceiling": 1
+    },
+    {
+      "file": "components/island/BotPropsOverlay.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "CONFETTI_SPECS:#3DD68C",
+      "ceiling": 2
+    },
+    {
+      "file": "components/island/BotPropsOverlay.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "CONFETTI_SPECS:#5AC8FA",
+      "ceiling": 2
+    },
+    {
+      "file": "components/island/BotPropsOverlay.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "CONFETTI_SPECS:#A882FF",
+      "ceiling": 1
+    },
+    {
+      "file": "components/island/BotPropsOverlay.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "CONFETTI_SPECS:#F5B83D",
+      "ceiling": 2
+    },
+    {
+      "file": "components/island/BotPropsOverlay.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "CONFETTI_SPECS:#FF6B6F",
+      "ceiling": 1
+    },
+    {
+      "file": "components/island/BotPropsOverlay.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "PropGlyph:#0B0E0D",
+      "ceiling": 1
+    },
+    {
+      "file": "components/island/BotPropsOverlay.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "PropGlyph:#1A1508",
+      "ceiling": 1
+    },
+    {
+      "file": "components/island/BotPropsOverlay.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "PropGlyph:#1F2522",
+      "ceiling": 1
+    },
+    {
+      "file": "components/island/BotPropsOverlay.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "PropGlyph:#3DD68C",
+      "ceiling": 2
+    },
+    {
+      "file": "components/island/BotPropsOverlay.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "PropGlyph:#5AC8FA",
+      "ceiling": 1
+    },
+    {
+      "file": "components/island/BotPropsOverlay.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "PropGlyph:#9CA6A1",
+      "ceiling": 1
+    },
+    {
+      "file": "components/island/BotPropsOverlay.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "PropGlyph:#D49A6A",
+      "ceiling": 2
+    },
+    {
+      "file": "components/island/BotPropsOverlay.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "PropGlyph:#E5EBE8",
+      "ceiling": 1
+    },
+    {
+      "file": "components/island/BotPropsOverlay.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "PropGlyph:#F5B83D",
+      "ceiling": 5
+    },
+    {
+      "file": "components/island/BotPropsOverlay.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "PropGlyph:#FF6B6F",
+      "ceiling": 1
+    },
+    {
+      "file": "components/island/BotPropsOverlay.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "PropGlyph:#FF8588",
+      "ceiling": 1
+    },
+    {
+      "file": "components/island/BotPropsOverlay.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "PropGlyph:#FFF2C2",
+      "ceiling": 1
+    },
+    {
+      "file": "components/island/CapsuleIsland.tsx",
+      "rule": "max-file-lines",
+      "symbol": "file",
+      "ceiling": 1273
+    },
+    {
+      "file": "components/island/OrbRadialWheel.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "ACTIVE_CIRCLE_FILL:#129E63",
+      "ceiling": 1
+    },
+    {
+      "file": "components/island/OrbRadialWheel.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "ACTIVE_CIRCLE_FILL:#2295C9",
+      "ceiling": 1
+    },
+    {
+      "file": "components/island/OrbRadialWheel.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "ACTIVE_CIRCLE_FILL:#8862D6",
+      "ceiling": 1
+    },
+    {
+      "file": "components/island/OrbRadialWheel.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "ACTIVE_CIRCLE_FILL:#D98B24",
+      "ceiling": 1
+    },
+    {
+      "file": "components/island/OrbRadialWheel.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "litFill:#129E63",
+      "ceiling": 1
+    },
+    {
+      "file": "components/island/OrbRadialWheel.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "OrbRadialWheel:#222624",
+      "ceiling": 1
+    },
+    {
+      "file": "components/island/OrbRadialWheel.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "OrbRadialWheel:#383D3A",
+      "ceiling": 1
+    },
+    {
+      "file": "components/island/OrbRadialWheel.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "OrbRadialWheel:#464D49",
+      "ceiling": 1
+    },
+    {
+      "file": "components/island/OrbUtilities.tsx",
+      "rule": "max-file-lines",
+      "symbol": "file",
+      "ceiling": 605
+    },
+    {
+      "file": "components/island/OrbUtilities.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "colors:#3DD68C",
+      "ceiling": 1
+    },
+    {
+      "file": "components/island/OrbUtilities.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "colors:#5AC8FA",
+      "ceiling": 1
+    },
+    {
+      "file": "components/island/OrbUtilities.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "colors:#C4A8FF",
+      "ceiling": 1
+    },
+    {
+      "file": "components/island/OrbUtilities.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "colors:#F5B83D",
+      "ceiling": 1
+    },
+    {
+      "file": "components/island/OrbUtilities.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "colors:#FF7AA2",
+      "ceiling": 1
+    },
+    {
+      "file": "components/island/OrbUtilities.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "colors:#FFFFFF",
+      "ceiling": 1
+    },
+    {
+      "file": "components/island/OrbUtilities.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "OrbAccessoryOverlay:#182024",
+      "ceiling": 3
+    },
+    {
+      "file": "components/island/OrbUtilities.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "OrbAccessoryOverlay:#1C2220",
+      "ceiling": 2
+    },
+    {
+      "file": "components/island/OrbUtilities.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "OrbAccessoryOverlay:#2A363D",
+      "ceiling": 2
+    },
+    {
+      "file": "components/island/OrbUtilities.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "OrbAccessoryOverlay:#3DD68C",
+      "ceiling": 2
+    },
+    {
+      "file": "components/island/OrbUtilities.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "OrbAccessoryOverlay:#5AC8FA",
+      "ceiling": 5
+    },
+    {
+      "file": "components/island/OrbUtilities.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "OrbAccessoryOverlay:#7DD8FF",
+      "ceiling": 5
+    },
+    {
+      "file": "components/island/OrbUtilities.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "OrbAccessoryOverlay:#F6C453",
+      "ceiling": 1
+    },
+    {
+      "file": "components/island/OrbUtilities.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "OrbAccessoryOverlay:#FF9AA2",
+      "ceiling": 2
+    },
+    {
+      "file": "components/island/OrbUtilities.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "OrbAccessoryOverlay:#FFF3C4",
+      "ceiling": 1
+    },
+    {
+      "file": "components/island/OrbUtilities.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "OrbAccessoryOverlay:#FFF8DC",
+      "ceiling": 1
+    },
+    {
+      "file": "components/island/OrbUtilities.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "OrbBreathOverlay:#101412",
+      "ceiling": 1
+    },
+    {
+      "file": "components/island/OrbUtilities.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "OrbFoodSpinnerOverlay:#04180D",
+      "ceiling": 1
+    },
+    {
+      "file": "components/island/OrbUtilities.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "OrbFoodSpinnerOverlay:#101412",
+      "ceiling": 2
+    },
+    {
+      "file": "components/island/OrbUtilities.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "OrbFoodSpinnerOverlay:#101613",
+      "ceiling": 1
+    },
+    {
+      "file": "components/island/OrbUtilities.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "OrbFoodSpinnerOverlay:#121614",
+      "ceiling": 1
+    },
+    {
+      "file": "components/island/OrbUtilities.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "OrbMirrorOverlay:#0D1110",
+      "ceiling": 1
+    },
+    {
+      "file": "components/island/OrbUtilities.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "OrbMirrorOverlay:#101412",
+      "ceiling": 1
+    },
+    {
+      "file": "components/island/OrbUtilities.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "OrbQuickNoteOverlay:#121614",
+      "ceiling": 1
+    },
+    {
+      "file": "components/island/OrbUtilities.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "OrbRingTimerPicker:#121614",
+      "ceiling": 1
+    },
+    {
+      "file": "components/island/UsageIsland.tsx",
+      "rule": "max-file-lines",
+      "symbol": "file",
+      "ceiling": 702
+    },
+    {
+      "file": "components/mcp/McpDetailDrawer.tsx",
+      "rule": "max-file-lines",
+      "symbol": "file",
+      "ceiling": 1125
+    },
+    {
+      "file": "components/mcp/McpToolsView.tsx",
+      "rule": "max-file-lines",
+      "symbol": "file",
+      "ceiling": 619
+    },
+    {
+      "file": "components/settings/AboutSection.tsx",
+      "rule": "no-direct-icon-import",
+      "symbol": "lucide-react:ChevronRight,CircleHelp,ExternalLink,RefreshCw,lucide,react"
+    },
+    {
+      "file": "components/settings/AppearanceSection.tsx",
+      "rule": "no-direct-icon-import",
+      "symbol": "lucide-react:CircleCheck,LucideIcon,MessageSquare,Monitor,Moon,Palette,Sparkles,Sun,TextCursorInput,lucide,react"
+    },
+    {
+      "file": "components/settings/AppearanceSection.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "THEMES:#181A19",
+      "ceiling": 1
+    },
+    {
+      "file": "components/settings/AppearanceSection.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "THEMES:#2A2D2B",
+      "ceiling": 4
+    },
+    {
+      "file": "components/settings/AppearanceSection.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "THEMES:#F3F4F5",
+      "ceiling": 2
+    },
+    {
+      "file": "components/settings/AppearanceSection.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "THEMES:#FFFFFF",
+      "ceiling": 2
+    },
+    {
+      "file": "components/settings/CapabilitySection.tsx",
+      "rule": "no-direct-icon-import",
+      "symbol": "lucide-react:ShieldCheck,lucide,react"
+    },
+    {
+      "file": "components/settings/DataSection.tsx",
+      "rule": "no-direct-icon-import",
+      "symbol": "lucide-react:Archive,ChevronRight,Database,Download,Info,Upload,lucide,react"
+    },
+    {
+      "file": "components/settings/GeneralSection.tsx",
+      "rule": "no-direct-icon-import",
+      "symbol": "lucide-react:Power,RefreshCw,lucide,react"
+    },
+    {
+      "file": "components/settings/LibrarySharedSection.tsx",
+      "rule": "no-direct-icon-import",
+      "symbol": "lucide-react:Bot,ScrollText,lucide,react"
+    },
+    {
+      "file": "components/settings/NetworkSection.tsx",
+      "rule": "no-direct-icon-import",
+      "symbol": "lucide-react:Activity,CircleAlert,CircleCheck,Globe,Info,Link,Monitor,Network,lucide,react"
+    },
+    {
+      "file": "components/settings/NotificationSection.tsx",
+      "rule": "no-direct-icon-import",
+      "symbol": "lucide-react:BellRing,CircleDollarSign,Moon,lucide,react"
+    },
+    {
+      "file": "components/settings/OpsSection.tsx",
+      "rule": "no-direct-icon-import",
+      "symbol": "lucide-react:Coffee,Moon,Send,Terminal,lucide,react"
+    },
+    {
+      "file": "components/settings/PrivacyPreviewBox.tsx",
+      "rule": "no-direct-icon-import",
+      "symbol": "lucide-react:FlaskConical,lucide,react"
+    },
+    {
+      "file": "components/settings/PrivacyRulesEditor.tsx",
+      "rule": "no-direct-icon-import",
+      "symbol": "lucide-react:Pencil,Plus,Trash2,lucide,react"
+    },
+    {
+      "file": "components/settings/PrivacySection.tsx",
+      "rule": "no-direct-icon-import",
+      "symbol": "lucide-react:History,ShieldCheck,SlidersHorizontal,lucide,react"
+    },
+    {
+      "file": "components/settings/SearchSection.tsx",
+      "rule": "no-direct-icon-import",
+      "symbol": "lucide-react:Globe,Plug,Plus,Search,Trash2,lucide,react"
+    },
+    {
+      "file": "components/settings/settingsUi.tsx",
+      "rule": "no-direct-icon-import",
+      "symbol": "lucide-react:LucideIcon,lucide,react"
+    },
+    {
+      "file": "components/settings/TuneSection.tsx",
+      "rule": "no-direct-icon-import",
+      "symbol": "lucide-react:Gauge,lucide,react"
+    },
+    {
+      "file": "components/settings/WslWiringSection.tsx",
+      "rule": "no-direct-icon-import",
+      "symbol": "lucide-react:Server,lucide,react"
+    },
+    {
+      "file": "components/skills/skillDialogs.tsx",
+      "rule": "max-file-lines",
+      "symbol": "file",
+      "ceiling": 616
+    },
+    {
+      "file": "components/skills/SkillsTable.tsx",
+      "rule": "no-direct-icon-import",
+      "symbol": "lucide-react:ChevronRight,Copy,Ellipsis,FolderOpen,Pencil,Square,SquareCheck,SquareMinus,Trash2,lucide,react"
+    },
+    {
+      "file": "components/ui/JoluSwitch.tsx",
+      "rule": "no-direct-motion-import",
+      "symbol": "framer-motion:animate,framer,motion,motion,useMotionValue"
+    },
+    {
+      "file": "components/ui/Pagination.tsx",
+      "rule": "no-direct-icon-import",
+      "symbol": "lucide-react:ChevronLeft,ChevronRight,lucide,react"
+    },
+    {
+      "file": "components/ui/Pagination.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "Pagination:#071B10",
+      "ceiling": 1
+    },
+    {
+      "file": "components/ui/primitives.tsx",
+      "rule": "no-direct-icon-import",
+      "symbol": "lucide-react:Check,lucide,react"
+    },
+    {
+      "file": "components/ui/SelectField.tsx",
+      "rule": "no-direct-icon-import",
+      "symbol": "lucide-react:Check,ChevronDown,Search,lucide,react"
+    },
+    {
+      "file": "components/usage/PricingDialog.tsx",
+      "rule": "max-file-lines",
+      "symbol": "file",
+      "ceiling": 1172
+    },
+    {
+      "file": "components/usage/usageControls.tsx",
+      "rule": "no-direct-icon-import",
+      "symbol": "lucide-react:ChartNoAxesCombined,Check,ChevronDown,LoaderCircle,RefreshCw,RotateCcw,Square,SquareCheck,lucide,react"
+    },
+    {
+      "file": "hooks/useIslandWindowModel.ts",
+      "rule": "max-file-lines",
+      "symbol": "file",
+      "ceiling": 818
+    },
+    {
+      "file": "lib/agentPage.ts",
+      "rule": "no-hex-color-literal",
+      "symbol": "agentBadge:#615CED",
+      "ceiling": 1
+    },
+    {
+      "file": "lib/api.ts",
+      "rule": "max-file-lines",
+      "symbol": "file",
+      "ceiling": 1213
+    },
+    {
+      "file": "lib/gatewayApi.ts",
+      "rule": "max-file-lines",
+      "symbol": "file",
+      "ceiling": 648
+    },
+    {
+      "file": "lib/islandDemoModel.ts",
+      "rule": "max-file-lines",
+      "symbol": "file",
+      "ceiling": 648
+    },
+    {
+      "file": "lib/providers/registry.ts",
+      "rule": "max-file-lines",
+      "symbol": "file",
+      "ceiling": 659
+    },
+    {
+      "file": "views/AgentsView.tsx",
+      "rule": "max-file-lines",
+      "symbol": "file",
+      "ceiling": 661
+    },
+    {
+      "file": "views/capsule/BotOrbWindow.tsx",
+      "rule": "max-file-lines",
+      "symbol": "file",
+      "ceiling": 1048
+    },
+    {
+      "file": "views/capsule/BotOrbWindow.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "BotOrbWindow:#0B0E0D",
+      "ceiling": 1
+    },
+    {
+      "file": "views/capsule/BotOrbWindow.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "BotOrbWindow:#111513",
+      "ceiling": 1
+    },
+    {
+      "file": "views/capsule/BotOrbWindow.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "BotOrbWindow:#121614",
+      "ceiling": 1
+    },
+    {
+      "file": "views/capsule/BotOrbWindow.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "BotOrbWindow:#161B19",
+      "ceiling": 1
+    },
+    {
+      "file": "views/capsule/BotOrbWindow.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "orbStage:#0F1E17",
+      "ceiling": 1
+    },
+    {
+      "file": "views/capsule/BotOrbWindow.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "orbStage:#121614",
+      "ceiling": 2
+    },
+    {
+      "file": "views/capsule/BotOrbWindow.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "orbStage:#22190D",
+      "ceiling": 1
+    },
+    {
+      "file": "views/capsule/CapsuleWindow.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "CapsuleWindow:#111518",
+      "ceiling": 1
+    },
+    {
+      "file": "views/capsule/CapsuleWindow.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "CapsuleWindow:#121820",
+      "ceiling": 1
+    },
+    {
+      "file": "views/capsule/CapsuleWindow.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "CapsuleWindow:#1a2420",
+      "ceiling": 1
+    },
+    {
+      "file": "views/capsule/CapsuleWindow.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "CapsuleWindow:#dce7e2",
+      "ceiling": 1
+    },
+    {
+      "file": "views/capsule/CapsuleWindow.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "CapsuleWindow:#e7edf0",
+      "ceiling": 1
+    },
+    {
+      "file": "views/capsule/CapsuleWindow.tsx",
+      "rule": "no-hex-color-literal",
+      "symbol": "CapsuleWindow:#eef2f3",
+      "ceiling": 1
+    },
+    {
+      "file": "views/CheckinView.tsx",
+      "rule": "max-file-lines",
+      "symbol": "file",
+      "ceiling": 1269
+    },
+    {
+      "file": "views/ContextMenuWindow.tsx",
+      "rule": "max-file-lines",
+      "symbol": "file",
+      "ceiling": 604
+    },
+    {
+      "file": "views/GatewayView.tsx",
+      "rule": "max-file-lines",
+      "symbol": "file",
+      "ceiling": 663
+    },
+    {
+      "file": "views/UsageView.tsx",
+      "rule": "no-direct-icon-import",
+      "symbol": "lucide-react:CalendarDays,lucide,react"
+    }
+  ],
+  "frontendCycles": [],
+  "backendCycles": [
+    "agents -> auth",
+    "agents -> collectors",
+    "agents -> gateway",
+    "agents -> infra",
+    "agents -> quota",
+    "agents -> sessions",
+    "app -> agents",
+    "app -> auth",
+    "app -> automation",
+    "app -> checkin",
+    "app -> collectors",
+    "app -> db",
+    "app -> gateway",
+    "app -> handoff",
+    "app -> infra",
+    "app -> ops",
+    "app -> pricing",
+    "app -> proxy",
+    "app -> quota",
+    "app -> settings",
+    "app -> usage",
+    "auth -> agents",
+    "auth -> app",
+    "auth -> collectors",
+    "auth -> db",
+    "auth -> gateway",
+    "auth -> infra",
+    "auth -> quota",
+    "auth -> sessions",
+    "auth -> usage",
+    "automation -> app",
+    "automation -> auth",
+    "automation -> infra",
+    "automation -> quota",
+    "automation -> sessions",
+    "automation -> skills",
+    "checkin -> app",
+    "checkin -> auth",
+    "checkin -> gateway",
+    "checkin -> infra",
+    "checkin -> quota",
+    "collectors -> auth",
+    "collectors -> db",
+    "collectors -> gateway",
+    "collectors -> infra",
+    "collectors -> quota",
+    "collectors -> sessions",
+    "collectors -> usage",
+    "db -> collectors",
+    "db -> gateway",
+    "db -> pricing",
+    "db -> sessions",
+    "db -> usage",
+    "gateway -> agents",
+    "gateway -> app",
+    "gateway -> auth",
+    "gateway -> collectors",
+    "gateway -> db",
+    "gateway -> handoff",
+    "gateway -> infra",
+    "gateway -> library",
+    "gateway -> pricing",
+    "gateway -> proxy",
+    "gateway -> quota",
+    "gateway -> sessions",
+    "gateway -> settings",
+    "gateway -> usage",
+    "handoff -> app",
+    "handoff -> auth",
+    "handoff -> automation",
+    "handoff -> infra",
+    "handoff -> sessions",
+    "infra -> app",
+    "infra -> auth",
+    "infra -> settings",
+    "library -> auth",
+    "library -> db",
+    "library -> gateway",
+    "library -> infra",
+    "library -> settings",
+    "ops -> app",
+    "ops -> auth",
+    "ops -> automation",
+    "ops -> db",
+    "ops -> infra",
+    "ops -> sessions",
+    "ops -> usage",
+    "pricing -> db",
+    "pricing -> gateway",
+    "pricing -> infra",
+    "pricing -> settings",
+    "pricing -> usage",
+    "proxy -> app",
+    "proxy -> auth",
+    "proxy -> db",
+    "proxy -> gateway",
+    "proxy -> infra",
+    "proxy -> settings",
+    "proxy -> usage",
+    "quota -> agents",
+    "quota -> auth",
+    "quota -> infra",
+    "quota -> sessions",
+    "sessions -> auth",
+    "sessions -> collectors",
+    "sessions -> infra",
+    "sessions -> pricing",
+    "sessions -> usage",
+    "settings -> infra",
+    "skills -> app",
+    "skills -> auth",
+    "skills -> infra",
+    "skills -> sessions",
+    "usage -> auth",
+    "usage -> db",
+    "usage -> infra",
+    "usage -> pricing",
+    "usage -> quota",
+    "usage -> sessions"
+  ],
+  "ignoredRustTests": [
+    "agents/discovery.rs::discover_real_machine_readonly_smoke",
+    "agents/discovery.rs::go_magic_real_binaries_readonly_smoke",
+    "agents/discovery.rs::vendor_codex_real_machine_readonly_smoke",
+    "agents/zcode_version.rs::local_installed_version_readonly_smoke",
+    "auth/browser/callback_page.rs::export_preview_pages",
+    "auth/browser/mod.rs::official_authorization_begin_probe",
+    "auth/browser/mod.rs::saved_workbuddy_qoder_checkin_status_read_only_probe",
+    "auth/browser/mod.rs::saved_workbuddy_qoder_identities_read_only_probe",
+    "auth/browser/trae.rs::cn_personal_session_read_only_smoke",
+    "auth/browser/trae.rs::saved_cn_multiple_accounts_read_only_smoke",
+    "auth/browser/trae.rs::saved_sessions_read_only_smoke",
+    "auth/catalog_backfill.rs::report_copy_backfill",
+    "auth/qoder_desktop.rs::checkin_campaign_read_only_probe",
+    "auth/qoder_desktop.rs::local_cn_read_only_smoke",
+    "checkin/vendors/qoder.rs::native_status_read_only_smoke",
+    "checkin/vendors/trae.rs::native_claim_once",
+    "checkin/vendors/trae.rs::native_status_read_only_smoke",
+    "checkin/vendors/workbuddy.rs::native_claim_once",
+    "checkin/vendors/workbuddy.rs::native_status_read_only_smoke",
+    "collectors/antigravity/tests.rs::real_machine_readonly_reconciliation",
+    "collectors/claude_codex/tests.rs::diagnose_app_scan_state_errors",
+    "collectors/claude_codex/tests.rs::real_local_logs_read_only_smoke",
+    "collectors/native/tests.rs::read_only_native_smoke",
+    "collectors/native/tests.rs::real_qoder_ledger_scans_into_a_temp_db",
+    "collectors/native/tests.rs::real_zcode_cancelled_backfill",
+    "collectors/opencode.rs::local_opencode_read_only",
+    "collectors/qoder.rs::real_qoder_ledger_is_readable",
+    "gateway/adapter/antigravity.rs::live_acp_roundtrip",
+    "gateway/adapter/qoder.rs::local_models_without_gateway_readonly_smoke",
+    "gateway/adapter/workbuddy.rs::local_channel_prompt_probe",
+    "gateway/adapter/zcode.rs::local_both_channels_probe",
+    "gateway/adapter/zcode_start.rs::local_start_plan_gift_readonly_smoke",
+    "gateway/wiring/wsl.rs::real_wsl_round_trip_under_tmp",
+    "perf_bench.rs::perf_baseline",
+    "perf_bench.rs::perf_cold_backfill",
+    "quota/coding_plan.rs::local_zhipu_read_only_smoke",
+    "quota/coding_plan.rs::local_zhipu_response_classification",
+    "quota/gateway_balance.rs::local_claude_coding_plan_read_only_smoke",
+    "quota/gateway_balance.rs::local_claude_gateway_balance_read_only_smoke",
+    "quota/gateway_balance.rs::real_socket_gateway_still_works_end_to_end",
+    "quota/tests.rs::local_auth_read_only_smoke",
+    "quota/tests.rs::local_claude_gateway_read_only_smoke",
+    "quota/vendors/antigravity.rs::local_read_only_smoke",
+    "quota/vendors/gemini.rs::installed_client_smoke",
+    "quota/vendors/gemini.rs::local_read_only_smoke",
+    "quota/vendors/qoder.rs::local_read_only_smoke",
+    "quota/vendors/qoder.rs::protocol_fixture_round_trip_uses_sdk_mode_without_prompts",
+    "quota/vendors/trae.rs::cn_credit_fields_read_only_smoke",
+    "quota/vendors/trae.rs::local_variants_read_only_smoke",
+    "quota/vendors/workbuddy.rs::local_read_only_smoke",
+    "quota/vendors/zcode.rs::local_account_readonly_smoke",
+    "quota/vendors/zcode.rs::local_key_quota_is_read_only_and_explained",
+    "quota/vendors/zcode.rs::local_quota_readonly_smoke",
+    "quota/vendors/zcode.rs::local_v2_credentials_decrypt_readonly_smoke",
+    "quota/vendors/zcode.rs::local_zcode_balance_readonly_smoke",
+    "sessions/tests.rs::antigravity_local_transcript_readonly_smoke",
+    "sessions/tests.rs::zcode_local_database_readonly_smoke",
+    "skills/tests.rs::git_clone_public_repo",
+    "usage/attribution.rs::report_local_providers",
+    "usage/session_presence.rs::local_presence_read_only_smoke"
+  ]
+}

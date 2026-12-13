@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url"
 const here = dirname(fileURLToPath(import.meta.url))
 const repo = resolve(here, "../../../..")
 const logoSource = readFileSync(resolve(here, "PlatformLogo.tsx"), "utf8")
-const catalogSource = readFileSync(resolve(repo, "frontend/src/lib/providerCatalog.ts"), "utf8")
+const catalogSource = readFileSync(resolve(repo, "frontend/src/lib/providerDirectory.ts"), "utf8")
 const badgeSource = readFileSync(resolve(repo, "frontend/src/components/agents/AgentBadge.tsx"), "utf8")
 const discoverySource = readFileSync(resolve(repo, "backend/src/agents/discovery.rs"), "utf8")
 

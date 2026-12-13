@@ -34,6 +34,10 @@ use crate::library::mcp::McpServerRecord;
 
 static GLOBAL_INVALIDATION_GEN: AtomicU64 = AtomicU64::new(1);
 
+pub(crate) fn current_generation() -> u64 {
+    GLOBAL_INVALIDATION_GEN.load(Ordering::Acquire)
+}
+
 /// 配置写操作后显式推进全局版本，配合 `PRAGMA data_version` 触发快照刷新。
 pub(crate) fn invalidate_global() {
     GLOBAL_INVALIDATION_GEN.fetch_add(1, Ordering::Release);
@@ -341,7 +345,7 @@ impl GatewaySnapshot {
         out
     }
 
-    pub(crate) fn spent_in(&self, name: &str, window: Window) -> (i64, f64) {
+    pub(crate) fn committed_spent_in(&self, name: &str, window: Window) -> (i64, f64) {
         let Some(k) = self.client_keys.get(name) else {
             return (0, 0.0);
         };
@@ -350,13 +354,10 @@ impl GatewaySnapshot {
             Window::Week => k.spend_week,
             Window::Month => k.spend_month,
         };
-        let (pending_tokens, pending_micros) =
-            crate::gateway::budget::pending_spend(name, window, chrono::Local::now());
-        (
-            base_tokens + pending_tokens,
-            (base_micros + pending_micros) as f64 / 1_000_000.0,
-        )
+        (base_tokens, base_micros as f64 / 1_000_000.0)
     }
+
+
 }
 
 pub(crate) struct GatewayRuntimeState {

@@ -1,5 +1,5 @@
 # 发行流程（规则见 docs/release-versioning.md）：
-# main 每次推送发一个新版本；手动推送的 v* 标签必须与 tauri.conf.json 版本一致；提交信息带 [skip ci] 跳过。
+# 手动操作或 v* 标签触发，质量门禁通过后开始发行。标签必须与 tauri.conf.json 版本一致。
 # 先建草稿发行版，四个平台构建并上传后生成 latest.json，校验通过才转为公开并标记为最新，
 # 任一平台失败则保持草稿，不影响 releases/latest/download/latest.json。
 # 失败或取消留下的草稿不占号：下一次构建删掉同号草稿，沿用该版本号，保证版本号连续。
@@ -7,7 +7,6 @@ name: release
 
 on:
   push:
-    branches: [main]
     tags: ['v*']
   workflow_dispatch:
     inputs:
@@ -24,7 +23,11 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  quality:
+    uses: ./.github/workflows/quality.yml
+
   prepare:
+    needs: quality
     runs-on: ubuntu-22.04
     outputs:
       version: ${{ steps.version.outputs.version }}

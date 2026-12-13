@@ -1,0 +1,88 @@
+name: Quality
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  ARCHITECTURE_BASE_SHA: ${{ github.event.pull_request.base.sha || (startsWith(github.ref, 'refs/heads/') && github.event.before != '0000000000000000000000000000000000000000' && github.event.before) || '' }}
+
+jobs:
+  frontend:
+    name: Frontend
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.6.0
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            frontend/pnpm-lock.yaml
+      - name: Install locked dependencies
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm --dir frontend install --frozen-lockfile
+      - name: Architecture, i18n, contracts and types
+        run: pnpm check
+      - name: Unit tests
+        run: pnpm test:unit
+      - name: Install browser
+        run: pnpm exec playwright install chromium
+      - name: Query and provider browser regressions
+        run: pnpm test:ui
+
+  rust:
+    name: Rust
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.6.0
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            frontend/pnpm-lock.yaml
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './backend -> target'
+      - name: Install locked architecture tooling
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm --dir frontend install --frozen-lockfile
+      - name: Architecture, ignored-test baseline, compile and library tests
+        run: pnpm check:rust
+
+  gate:
+    name: Quality / gate
+    if: always()
+    needs: [frontend, rust]
+    runs-on: windows-latest
+    steps:
+      - name: Require every check
+        env:
+          FRONTEND_RESULT: ${{ needs.frontend.result }}
+          RUST_RESULT: ${{ needs.rust.result }}
+        shell: pwsh
+        run: |
+          if ($env:FRONTEND_RESULT -ne 'success' -or $env:RUST_RESULT -ne 'success') {
+            throw "Quality checks failed. Frontend=$env:FRONTEND_RESULT Rust=$env:RUST_RESULT"
+          }

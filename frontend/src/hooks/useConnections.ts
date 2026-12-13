@@ -1,10 +1,11 @@
-import { queryCache } from "@/lib/queryCache"
+import { useI18n,type t as translateFn } from "@/i18n"
+import { isTauri,listenEvent,type Candidate,type ConnectionDto } from "@/lib/api"
 import { EVENTS } from "@/lib/events"
 import { createLatestGate } from "@/lib/latestGate"
-import { useMemo, useSyncExternalStore } from "react"
-import { api, isTauri, listenEvent, type Candidate, type ConnectionDto } from "@/lib/api"
-import { useI18n, type t as translateFn } from "@/i18n"
-import type { Connection, ConnectionKind, PlatformId } from "@/types"
+import { providersApi } from "@/lib/providersApi"
+import { queryCache } from "@/lib/queryCache"
+import type { Connection,ConnectionKind,PlatformId } from "@/types"
+import { useMemo,useSyncExternalStore } from "react"
 
 /**
  * 连接管理（§6.3）
@@ -112,7 +113,7 @@ async function reload(): Promise<void> {
     updateSnapshot((prev) => (prev.loading ? prev : { ...prev, loading: true }))
   }
   try {
-    const list = await api.listConnections()
+    const list = await providersApi.listConnections()
     if (!isLatest()) return
     queryCache.set("connection-dtos", list)
     initialized = true
@@ -140,7 +141,7 @@ async function refreshCandidates(): Promise<void> {
   updateSnapshot((prev) => ({ ...prev, candidateLoading: true }))
   candidatesInFlight = (async () => {
     try {
-      const candidates = await api.discoverConnections()
+      const candidates = await providersApi.discoverConnections()
       updateSnapshot((prev) => ({ ...prev, candidates }))
     } finally {
       candidatesInFlight = null
@@ -205,7 +206,7 @@ function subscribe(listener: () => void): () => void {
 async function fetchCreds(id: string): Promise<FetchOutcome> {
   updateSnapshot((prev) => ({ ...prev, fetchState: { ...prev.fetchState, [id]: "loading" } }))
   try {
-    const r = await api.fetchCredentials(id)
+    const r = await providersApi.fetchCredentials(id)
     updateSnapshot((prev) => ({ ...prev, scanned: r.scanned }))
     if (r.ok) {
       await reload()
@@ -238,34 +239,34 @@ async function add(input: {
   serve?: boolean
   models?: string[] | null
 }) {
-  await api.addConnection(input)
+  await providersApi.addConnection(input)
   await reload()
 }
 
 /** 移除只断开连接，历史统计保留 */
 async function remove(id: string) {
-  await api.removeConnection(id)
+  await providersApi.removeConnection(id)
   await reload()
 }
 
 async function replaceApiKey(id: string, secret: string) {
-  await api.replaceApiKey(id, secret)
+  await providersApi.replaceApiKey(id, secret)
   await reload()
 }
 
 /** 改名只动显示名称；后端会同步刷新灵动岛的名称快照 */
 async function rename(id: string, name: string) {
-  await api.renameConnection(id, name)
+  await providersApi.renameConnection(id, name)
   await reload()
 }
 
 async function setPaused(id: string, paused: boolean) {
-  await api.setConnectionPaused(id, paused)
+  await providersApi.setConnectionPaused(id, paused)
   await reload()
 }
 
 async function readLocal(platform: string, kind: "auth" | "api", name?: string, edition?: string, serve?: boolean) {
-  const summary = await api.readLocalConnections(platform, kind, name, edition, serve)
+  const summary = await providersApi.readLocalConnections(platform, kind, name, edition, serve)
   await reload()
   return summary
 }

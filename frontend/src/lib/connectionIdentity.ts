@@ -1,11 +1,11 @@
 import {
-  PROVIDERS,
-  providerEntry,
-  providerName,
-  type ProviderConnection,
-  type ProviderEntry,
-  type ProviderId,
-} from "./providerCatalog.ts"
+PROVIDERS,
+providerEntry,
+providerName,
+type ProviderConnection,
+type ProviderEntry,
+type ProviderId,
+} from "./providerDirectory.ts"
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"])
 

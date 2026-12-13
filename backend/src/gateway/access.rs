@@ -661,12 +661,10 @@ impl RequestLimitRefusal {
 
     /// 只有限额拒绝才给 Retry-After：确定性的拒绝带它会让客户端反复重试。
     pub(crate) fn retry_after(&self) -> Option<i64> {
-        (self.status == 429).then_some(self.retry_after_seconds.max(1))
+        (self.status == 429 || self.retry_after_seconds > 0).then_some(self.retry_after_seconds.max(1))
     }
 }
 
-#[cfg(test)]
-#[cfg(test)]
 #[cfg(test)]
 /// 命名 Key 的当日请求限额，在请求进入任何上游适配器之前检查（对齐 magpie
 /// keyLimited：超限 429，读取类请求与工具回调不计费）。
@@ -812,8 +810,6 @@ pub(crate) fn authorize_detail(
     })
 }
 
-#[cfg(test)]
-#[cfg(test)]
 #[cfg(test)]
 fn authorize_with(
     conn: &Connection,

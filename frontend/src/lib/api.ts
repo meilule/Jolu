@@ -1,3 +1,8 @@
+import { providersApi } from "./providersApi.ts"
+import { invoke, isTauri } from "./transport.ts"
+export * from "./providerContracts.ts"
+export { localCodexQuota, localGrokQuota, localZcodeQuota } from "./providersApi.ts"
+export { invoke,isTauri } from "./transport.ts"
 /**
  * 后端调用封装。
  *
@@ -7,29 +12,6 @@
 
 import type { EventName, EventPayloads } from "@/lib/events"
 
-export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window
-
-/**
- * 额度类查询的新鲜度：`true` 为用户显式刷新（跳过成功缓存）；`{ maxAgeMs }` 为定时刷新——
- * 后端缓存不超过这么久就复用，多个窗口同一周期只打一次上游，又不会把刷新间隔拖长。
- */
-export type Freshness = boolean | { maxAgeMs: number }
-
-export function freshnessArgs(value: Freshness): { force: boolean; maxAgeMs?: number } {
-  return typeof value === "boolean" ? { force: value } : { force: false, maxAgeMs: Math.max(0, Math.round(value.maxAgeMs)) }
-}
-
-export const localCodexQuota = (force: Freshness = false) => invoke<QuotaStateDto>("local_codex_quota", freshnessArgs(force))
-
-export const localGrokQuota = (force: Freshness = false) => invoke<QuotaStateDto>("local_grok_quota", freshnessArgs(force))
-export const localZcodeQuota = (force: Freshness = false) => invoke<QuotaStateDto>("local_zcode_quota", freshnessArgs(force))
-
-/** 各模块的 API 文件（如 lib/automationApi.ts）复用同一个桥接 */
-export async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
-  if (!isTauri) throw new Error("not-tauri")
-  const { invoke } = await import("@tauri-apps/api/core")
-  return invoke<T>(cmd, args)
-}
 
 export interface SourceMetrics {
   credits: number | null
@@ -42,6 +24,7 @@ export interface SourceMetrics {
   tool: number | null
 }
 
+
 /**
  * 归因置信度。四档分开表达：
  * - `exact`：本应用请求路径（网关 / 本地代理）写入的连接，确证；
@@ -50,6 +33,7 @@ export interface SourceMetrics {
  * - `platform`：归不出唯一一条（多命中、无匹配、缺数据），只说得出平台。
  */
 export type AttributionConfidence = "exact" | "active_config" | "mapped" | "platform"
+
 
 /** 本机磁盘配置当前生效的账号状态（3A；不含任何明文凭据） */
 export interface LocalActiveAccountDto {
@@ -65,6 +49,7 @@ export interface LocalActiveAccountDto {
   updated_ms: number
 }
 
+
 /** 灵动岛未收录凭证「一键收录」入库结果 */
 export interface EnrolledLocalAccountDto {
   connection_id: string
@@ -75,6 +60,7 @@ export interface EnrolledLocalAccountDto {
   warning: string | null
 }
 
+
 /** 受控轻量级 Agent Hooks 状态回执（4B；不含提示词正文或密钥） */
 export interface AgentHookAlertDto {
   platform: string
@@ -83,6 +69,7 @@ export interface AgentHookAlertDto {
   summary: string
   updated_ms: number
 }
+
 
 /** 跨平台实时活跃概览项（1A） */
 export interface PlatformLiveBriefDto {
@@ -96,6 +83,7 @@ export interface PlatformLiveBriefDto {
   sessions: ActiveSession[]
 }
 
+
 /** 请求归到的已存连接。`platform` 档不带连接——后端不给假 id，界面显示平台名。 */
 export interface AttributionDto {
   connection_id: string | null
@@ -103,6 +91,7 @@ export interface AttributionDto {
   name: string | null
   confidence: AttributionConfidence
 }
+
 
 export interface ActiveSession {
   session_id: string
@@ -116,12 +105,14 @@ export interface ActiveSession {
   attribution?: AttributionDto
 }
 
+
 /** 今日按连接分解（与后端 `usage_stats::SourceBreakdown` 一致） */
 export interface SourceBreakdownDto {
   rows: { connection_id: string; name: string | null; requests: number; tokens: number | null }[]
   total_requests: number
   unattributed_requests: number
 }
+
 
 export interface LiveUsageDto {
   platform: string
@@ -148,102 +139,13 @@ export interface LiveUsageDto {
   attribution?: AttributionDto
 }
 
-/** 接入方式只有官方订阅（Auth）与 API Key 两种 */
-export interface ConnectionInfo {
-  kind: "auth" | "api" | null
-  label: string | null
-}
-
-/** 连接（§6.3）。**后端刻意不返回凭证原值**，只有 masked */
-export interface ConnectionDto {
-  edition?: string | null
-  account_email?: string | null
-
-  service?: "opencode-go" | "openai" | "openai-compatible" | null
-  id: string
-  platform: string
-  kind: "auth" | "api"
-  name: string
-  label: string
-  masked: string
-  status: "connected" | "expired" | "invalid" | "offline" | "paused"
-  last_sync_text: string | null
-  /** sub2api 等自建网关地址；地址不是凭证，可回显 */
-  base_url: string | null
-  /** 手动添加时保存的默认参数；本机读取与历史连接为 null */
-  model: string | null
-  effort: string | null
-  context_1m: boolean | null
-  /** 自定义供应商的接口协议；其他平台为 null */
-  protocol: "openai" | "anthropic" | null
-  /** 账号汇聚网关：是否进入模型池对外服务（后端默认 false） */
-  serve_enabled?: boolean
-  /** 模型入口的持久化菜单 id 前缀（`<slug>/<model>`）；改名不变 */
-  slug?: string | null
-  /** 同厂商自动归并的厂商池标识 */
-  pool_slug?: string | null
-  /** 厂商池内先后顺位（越小越优先） */
-  pool_rank?: number
-  /** 单账号自动签到开关 */
-  auto_checkin?: boolean
-  /** 本机/局域网 API 连接免脱敏开关（默认 false；公网与订阅永远不生效） */
-  unredacted?: boolean
-  /** ZCode 订阅通道手动锁定（待确认，无画板）：start-plan / coding-plan；null = 自动双通道 */
-  start_channel?: "start-plan" | "coding-plan" | null
-  billing_mode?: "auto" | "api" | "subscription" | "free"
-  price_multiplier?: number
-  budget_daily_usd?: number | null
-  budget_monthly_usd?: number | null
-  budget_action?: "alert" | "block"
-  has_quota_extras?: boolean
-  quota_extras_hint?: string | null
-}
-
-export type QuotaExtrasInput =
-  | { kind: "clear" }
-  | { kind: "volcengine"; access_key_id: string; secret_access_key: string }
-  | { kind: "tencent"; secret_id: string; secret_key: string }
-  | { kind: "stepfun"; paste: string }
-
-export interface QuotaExtrasResultDto {
-  has_quota_extras: boolean
-  quota_extras_hint?: string | null
-}
-
-export interface FetchResult {
-  ok: boolean
-  masked: string | null
-  message: string
-  /** 扫描过的路径与环境变量，界面需说明读取范围 */
-  scanned: string[]
-  /** 本次是否真的写入了变更；按钮据此区分「已更新」与「已是最新」 */
-  changed: boolean
-}
-
-/** 本机自动发现的连接候选，用于「+ 添加连接」预填 */
-/** 「检测本机登录」结果：账号与套餐未返回时为 null，界面显示「未获取」 */
-export interface LoginDetectionDto {
-  found: boolean
-  masked: string | null
-  account: string | null
-  plan: string | null
-  sources: string[]
-  message: string | null
-}
-
-export interface Candidate {
-  base_url?: string | null
-  platform: string
-  kind: "auth" | "api"
-  suggested_name: string
-  masked: string
-}
 
 /** 自定义时间范围（§2.3）。end 为 null 表示跟随当前时刻 */
 export interface CustomRange {
   start: number
   end: number | null
 }
+
 
 export interface ScanResult {
   files_scanned: number
@@ -253,63 +155,6 @@ export interface ScanResult {
   errors: string[]
 }
 
-/** 本机导入扫描草稿（P4.3 + Magpie 一/二期）：键不出后端，keyMasked 只是掩码 */
-export interface ImportDraftDto {
-  /** 稳定引用，apply 原样回传给后端 */
-  reference: string
-  /** 来源应用：magpie / cc-switch / claude-code / codex */
-  source: string
-  /** 来源里的位置（settings.json env / config.toml / Magpie 目录 / …） */
-  from: string
-  name: string
-  baseUrl: string
-  protocol: "openai" | "anthropic"
-  keyMasked: string
-  /** 后端按 secret + baseUrl 或账号身份比对是否已在 Jolu 存在，前端默认不勾选防重复 */
-  alreadyExists?: boolean
-  /** API Key（"api"）或订阅/会话接管（"auth"）；订阅接管默认不勾选且提示双开风险 */
-  kind?: "api" | "auth"
-  platform?: string
-  edition?: string | null
-  account?: string | null
-  handoverWarning?: string | null
-}
-
-export interface ImportApplyFailureDto {
-  reference: string
-  name: string
-  reason: string
-}
-
-export interface ImportApplyResultDto {
-  created: string[]
-  failed: ImportApplyFailureDto[]
-}
-
-/** 单来源读取失败不拖垮其它：错误条目只有 source 与 error，不可勾选 */
-export interface ImportSourceErrorDto {
-  source: string
-  error: string
-}
-
-/** 暂不支持直接迁移的条目（如订阅号、插件号、无 Key 云端鉴权） */
-export interface ImportSkippedDto {
-  source: string
-  name: string
-  reason: string
-}
-
-export interface ImportScanDto {
-  drafts: (ImportDraftDto | ImportSourceErrorDto)[]
-  skipped?: ImportSkippedDto[]
-}
-
-export interface MagpieCustomScanDto {
-  drafts: ImportDraftDto[]
-  skipped: ImportSkippedDto[]
-  needsPassphrase: boolean
-  fromLabel: string
-}
 
 export interface CollectionStatusDto {
   ok: boolean
@@ -321,10 +166,12 @@ export interface CollectionStatusDto {
   consecutive_failures: number
 }
 
+
 export interface DataInfo {
   path: string
   size_bytes: number
 }
+
 
 export type MainIntentDto =
   | { kind: "providers"; connection_id: string }
@@ -336,6 +183,7 @@ export type MainIntentDto =
   | { kind: "sessions"; platform: string; session_id: string }
   | { kind: "usage"; platform: string | null; connection_id: string | null }
 
+
 /** 在系统默认浏览器打开链接。桌面端走 opener 插件，浏览器预览用新标签 */
 export async function openUrl(url: string): Promise<void> {
   if (!isTauri) {
@@ -346,94 +194,6 @@ export async function openUrl(url: string): Promise<void> {
   await open(url)
 }
 
-/** 一个额度窗口。usedPercent 为 null 时**不画进度条**（§7.4） */
-export interface QuotaWindowDto {
-  key: string
-  window_name: string
-  used_percent: number | null
-  amount_text: string | null
-  remaining_text?: string | null
-  resets_at: string | null
-}
-
-/**
- * 额度查询状态（§2.5）。五种失败态各带原因，界面显示「—」+ 原因，
- * 绝不渲染为 0% 或满格。
- */
-export type QuotaStateDto =
-  | {
-      state: "ok"; windows: QuotaWindowDto[]; plan: string | null; account?: AccountQuotaMetadata | null
-      /**
-       * 运行时置信度（4.3）：缺省 / official = 官方接口；derived = 网关转发时读到的限流头观测
-       * （窗口名已写「上次请求观测 HH:MM」），此时 `observed_at_ms` 与 `reason`（为什么没有官方值）一并给出
-       */
-      confidence?: "official" | "derived"
-      observed_at_ms?: number
-      reason?: string
-    }
-  | { state: "unsupported"; reason: string }
-  | { state: "forbidden"; reason: string }
-  | { state: "unauthorized"; reason: string }
-  | { state: "rate_limited"; reason: string }
-  | { state: "failed"; reason: string }
-
-/** 后端的限流头观测状态（`QuotaState::Observed`）；进前端时由 `normalizeQuota` 换成 ok + derived */
-export interface ObservedQuotaDto {
-  state: "observed"
-  windows: QuotaWindowDto[]
-  observed_at_ms: number
-  reason: string
-}
-
-/** 观测值按 ok 渲染但带上 `confidence: "derived"`，现有额度界面无需改动就能显示（窗口名已标明是观测） */
-export function normalizeQuota(state: QuotaStateDto | ObservedQuotaDto): QuotaStateDto {
-  if (state.state !== "observed") return state
-  return { state: "ok", windows: state.windows, plan: null, confidence: "derived", observed_at_ms: state.observed_at_ms, reason: state.reason }
-}
-
-export interface AccountQuotaMetadata {
-  /** 官方明确提供的逐范围绝对数；缺失项不可从旧汇总文本反推。 */
-  amount_ranges?: { key: string; name: string; total: number | null; remaining: number | null; unit: string; used?: number | null; calculated_remaining?: number | null; unlimited?: boolean
-    /** 本项截止时间；cycle = 本计费周期结束，validity = 该权益包自身有效期结束。缺失表示来源没给 */
-    ends_at?: string | null; ends_kind?: "cycle" | "validity" | null }[] | null
-  subscription_status: "active" | "expired" | "inactive" | "unknown"
-  expires_at: string | null
-  subscription_source: "live" | "local_snapshot" | "unavailable"
-  observed_at: string | null
-  reset_credits: { available_count: number | null; applicable_available_count: number | null } | null
-  /** 来源返回或本机客户端记录的账号邮箱 / 用户名；连接本身没有邮箱时用于展示 */
-  email?: string | null
-  /** 来源账单里最近几条入账 / 消耗记录；amount 为正是入账、为负是消耗，at 为来源原样的时间 */
-  recent_activity?: { label: string; amount: number; unit: string; at: string }[] | null
-}
-
-/** 余额查询状态。真实余额为零显示 0.00，查不到才显示「—」 */
-export type BalanceStateDto =
-  | { state: "ok"; balance: number; currency: string; used: number | null }
-  | { state: "unsupported"; reason: string }
-  | { state: "forbidden"; reason: string }
-  | { state: "unauthorized"; reason: string }
-  | { state: "rate_limited"; reason: string }
-  | { state: "failed"; reason: string }
-
-/** 直连 API Key 的官方组织用量。普通 Key 无管理权限时返回 forbidden。 */
-export type ApiUsageStateDto =
-  | {
-      state: "ok"
-      input_tokens: number
-      output_tokens: number
-      cache_read_tokens: number
-      cache_write_tokens: number
-      total_tokens: number
-      cost_usd: number | null
-      cost_reason: string | null
-      source: string
-    }
-  | { state: "unsupported"; reason: string }
-  | { state: "forbidden"; reason: string }
-  | { state: "unauthorized"; reason: string }
-  | { state: "rate_limited"; reason: string }
-  | { state: "failed"; reason: string }
 
 /** 估算费用（§2.4）。estimated 恒为 true —— 本地记录不含账单 */
 export interface CostEstimateDto {
@@ -444,8 +204,10 @@ export interface CostEstimateDto {
   complete: boolean
 }
 
+
 /** 停靠边缘（§2.1.3） */
 export type DockEdgeDto = "top" | "bottom" | "left" | "right"
+
 
 /** 灵动岛分身（画布 22）：本体仍用 AppSettings 的 island_* 与 dock 字段 */
 export interface IslandCloneDto {
@@ -460,6 +222,7 @@ export interface IslandCloneDto {
   position: [number, number] | null
 }
 
+
 /** 胶囊舞台窗口上报给后端的可见圆角矩形轮廓（窗口内逻辑像素，island-rendering-tech.md §3） */
 export interface IslandHitRectDto {
   x: number
@@ -470,11 +233,13 @@ export interface IslandHitRectDto {
   radii: [number, number, number, number]
 }
 
+
 export interface BotOrbStateDto {
   active: boolean
   owner_island: string | null
   approaching?: boolean
 }
+
 
 export interface BotOrbStageInfoDto {
   work_area: { x: number; y: number; width: number; height: number }
@@ -484,16 +249,19 @@ export interface BotOrbStageInfoDto {
   fullscreen_busy: boolean
 }
 
+
 /** 停靠事件带岛 id（本体为 null），各岛只处理自己的 */
 export interface DockChangedEvent {
   island: string | null
   dock: { edge: DockEdgeDto | null; offset: number; monitor: string | null }
 }
 
+
 export interface DockHintEvent {
   island: string | null
   hint: { edge: DockEdgeDto; offset: number; centered: boolean } | null
 }
+
 
 /** 右键菜单的来源：托盘或某个灵动岛（clone 为分身 id，本体为 null；active 表示当前已由 open 激活） */
 export interface MenuSourceEvent {
@@ -502,8 +270,10 @@ export interface MenuSourceEvent {
   active?: boolean
 }
 
+
 /** 浮动灵动岛样式：经典卡片（模块 A2）/ 胶囊（模块 A3） */
 export type IslandStyle = "classic" | "capsule"
+
 
 /** 持久化设置（§2.6 / §7.3）。托盘与设置界面共享同一份值 */
 /** 灵动岛联动与趣味开关（后端 `settings::IslandLinkage`，R2-I-04） */
@@ -554,6 +324,7 @@ export interface IslandLinkageDto {
   bot_orb_auto_hide?: boolean
 }
 
+
 export const DEFAULT_ISLAND_LINKAGE: Required<IslandLinkageDto> = {
   strict_writing: false,
   signals: true,
@@ -579,9 +350,11 @@ export const DEFAULT_ISLAND_LINKAGE: Required<IslandLinkageDto> = {
   bot_orb_auto_hide: true,
 }
 
+
 export function resolveIslandLinkage(raw?: IslandLinkageDto | null): Required<IslandLinkageDto> {
   return { ...DEFAULT_ISLAND_LINKAGE, ...(raw ?? {}) }
 }
+
 
 export interface AppSettings {
   /** 后端每次保存成功加一；`get_settings` 与 `settings-changed` 都带。乱序到达时丢弃更小的 */
@@ -704,6 +477,7 @@ export interface AppSettings {
   auto_checkin_enabled?: boolean
 }
 
+
 export interface ProxyStatusDto {
   running: boolean
   port: number
@@ -715,12 +489,14 @@ export interface ProxyStatusDto {
   codex_taken_over: boolean
 }
 
+
 export interface CleanupPreviewDto {
   cutoff_ms: number
   requests: number
   usage_events: number
   sessions: number
 }
+
 
 export interface ImportSummaryDto {
   /** 新导入的请求条数；重复项不再合并更新 */
@@ -729,6 +505,7 @@ export interface ImportSummaryDto {
   /** 跳过的条数：重复项 + 无效项 */
   skipped: number
 }
+
 
 /** 导入前预览（画板 100 · 05）；token 10 分钟内有效，确认导入时传回 */
 export interface ImportPreviewDto {
@@ -741,6 +518,7 @@ export interface ImportPreviewDto {
   invalid_reasons: string[]
 }
 
+
 export interface UpdateCheckDto {
   available: boolean
   current_version: string
@@ -750,11 +528,13 @@ export interface UpdateCheckDto {
   pub_date: string | null
 }
 
+
 /** download_app_update 期间由后端 emit 的下载进度（事件名 update-download-progress） */
 export interface UpdateProgressDto {
   downloaded: number
   total: number | null
 }
+
 
 /**
  * 事件订阅：名字只能是 `lib/events.ts` 里登记的，载荷类型按名字推断。返回取消订阅函数。
@@ -769,6 +549,7 @@ export async function listenEvent<K extends EventName>(
   return listen<EventPayloads[K]>(name, (e) => handler(e.payload))
 }
 
+
 /**
  * 订阅后端推送的实时用量。Rust 侧监听 jsonl 写入，写入即推送，
  * 因此这里不做任何定时轮询。返回取消订阅函数。
@@ -780,6 +561,7 @@ export async function listenLiveUsage(
 }
 
 export const api = {
+  ...providersApi,
   sourceMetrics: (platform: string, period: string, custom: CustomRange | null, model: string | null, queryEndMs: number) => invoke<SourceMetrics>("source_metrics", { platform, period, custom, model, queryEndMs }),
   mainPanelReady: () => invoke<void>("main_panel_ready"),
   takeMainIntent: () => invoke<MainIntentDto | null>("take_main_intent"),
@@ -848,7 +630,6 @@ export const api = {
   setRetentionDays: (days: number | null) => invoke<AppSettings>("set_retention_days", { days }),
   cleanupPreview: (days: number) => invoke<CleanupPreviewDto>("cleanup_preview", { days }),
   cleanupHistory: (days: number) => invoke<CleanupPreviewDto>("cleanup_history", { days }),
-  readLocalConnections: (platform: string, kind: "auth" | "api", name?: string | null, edition?: string, serve?: boolean) => invoke<{ added: number; existing: number; warnings?: string[] }>("read_local_connections", { platform, kind, name: name ?? null, edition: edition ?? null, serve: serve ?? null }),
   /** 选择备份文件并预览；用户取消选择时为 null */
   previewImportFile: () => invoke<ImportPreviewDto | null>("preview_import_file"),
   confirmImport: (token: string) => invoke<ImportSummaryDto>("confirm_import", { token }),
@@ -885,10 +666,6 @@ export const api = {
   /** 安装已下载的安装包；Windows 上安装器接管并自动重启 */
   installDownloadedUpdate: () => invoke<void>("install_downloaded_update_and_restart"),
   setSilentStartup: (on: boolean) => invoke<AppSettings>("set_silent_startup", { on }),
-  connectionQuota: (id: string, force: Freshness = false) =>
-    invoke<QuotaStateDto | ObservedQuotaDto>("connection_quota", { id, ...freshnessArgs(force) }).then(normalizeQuota),
-  connectionApiUsage: (id: string, force: Freshness = false) => invoke<ApiUsageStateDto>("connection_api_usage", { id, ...freshnessArgs(force) }),
-  connectionBalance: (id: string, force: Freshness = false) => invoke<BalanceStateDto>("connection_balance", { id, ...freshnessArgs(force) }),
   costEstimate: (
     platform: string,
     period: string,
@@ -901,10 +678,6 @@ export const api = {
   getSettings: () => invoke<AppSettings>("get_settings"),
   setIslandPlatform: (platform: string) =>
     invoke<AppSettings>("set_island_platform", { platform }),
-  /** island 为目标灵动岛的分身 id；null 为本体 */
-  /** 锁定 ZCode 连接的订阅通道（账号卡「订阅通道」切换）：auto = 自动双通道失败转移 */
-  setZcodeChannel: (id: string, channel: "auto" | "start-plan" | "coding-plan") =>
-    invoke<void>("zcode_set_channel", { connectionId: id, channel }),
   setIslandConnection: (id: string | null, island: string | null = null) =>
     invoke<AppSettings>("set_island_connection", { id, island }),
   setIslandSource: (id: string | null) =>
@@ -914,78 +687,6 @@ export const api = {
   /** 开关切换即执行 CLI 配置接管（或还原直连）并启动（或停止）监听；失败原因直接抛出 */
   setProxy: (port: number, enabled: boolean, fallbackDirect: boolean) =>
     invoke<AppSettings>("set_proxy", { port, enabled, fallbackDirect }),
-  listConnections: () => invoke<ConnectionDto[]>("list_connections"),
-  addConnection: (input: {
-    service?: string | null
-    platform: string
-    kind: "auth" | "api"
-    name: string
-    secret?: string | null
-    base_url?: string | null
-    model?: string | null
-    effort?: string | null
-    context_1m?: boolean | null
-    /** 自定义供应商必填：openai / anthropic */
-    protocol?: "openai" | "anthropic" | null
-    /** 多版本平台的版本标识（如 cn / global / bigmodel / zai） */
-    edition?: string | null
-    /** 保存后直接加入模型池并入同厂商自动轮替 */
-    serve?: boolean
-    /** 新建时已拉取的模型清单，直接随保存落库 */
-    models?: string[] | null
-  }) => invoke<string>("add_connection", { input }),
-  /** 「获取模型」：用用户填写的地址与 Key 拉取网关模型列表（画布 18）。Tauri 参数走 camelCase；protocol 只对自定义供应商有意义 */
-  fetchRemoteModels: (platform: string, base_url: string, secret: string, protocol: "openai" | "anthropic" | null = null) =>
-    invoke<string[]>("fetch_remote_models", { platform, baseUrl: base_url, secret, protocol }),
-  /** 「验证模型」：自定义供应商手填模型 ID 时发送一次最小请求，可能产生少量 API 用量，须用户确认后调用 */
-  verifyCustomModel: (base_url: string, secret: string, protocol: "openai" | "anthropic", model: string) =>
-    invoke<void>("verify_custom_model", { baseUrl: base_url, secret, protocol, model }),
-  setConnectionPaused: (id: string, paused: boolean) => invoke<void>("set_connection_paused", { id, paused }),
-  /** 启用连接：把凭证与地址写入对应 CLI 的配置文件（cc-switch 式切换），返回说明文案 */
-  enableConnection: (id: string) => invoke<string>("enable_connection", { id }),
-  /** 统一编辑连接：完整快照式更新；secret 空串表示不换 Key，地址或 Key 变化时后端先验证 */
-  updateConnection: (input: {
-    id: string
-    name: string
-    base_url?: string | null
-    secret?: string | null
-    model?: string | null
-    effort?: string | null
-    context_1m?: boolean | null
-  }) => invoke<void>("update_connection", {
-    id: input.id,
-    name: input.name,
-    baseUrl: input.base_url ?? null,
-    secret: input.secret ?? null,
-    model: input.model ?? null,
-    effort: input.effort ?? null,
-    context1m: input.context_1m ?? null,
-  }),
-  removeConnection: (id: string) => invoke<void>("remove_connection", { id }),
-  /** 本机导入（P4.3 + Magpie）：扫描 Magpie / CC Switch / Claude Code / Codex 的现有上游为草稿 */
-  providersImportScan: () => invoke<ImportScanDto>("providers_import_scan"),
-  /** 选择 Magpie 便携目录或 .magpie-backup / providers.json 文件 */
-  providersImportPickMagpie: (mode: "folder" | "backup") =>
-    invoke<string | null>("providers_import_pick_magpie", { mode }),
-  /** 扫描用户手动选择的 Magpie 目录或解密 .magpie-backup 文件 */
-  providersImportScanMagpie: (path: string, passphrase?: string | null) =>
-    invoke<MagpieCustomScanDto>("providers_import_scan_magpie", { path, passphrase: passphrase ?? null }),
-  /** 按引用落库为自定义或订阅连接；键与令牌均由后端重读或暂存接管，返回成功列表与失败明细 */
-  providersImportApply: (references: string[], serve = true) => invoke<ImportApplyResultDto>("providers_import_apply", { references, serve }),
-  fetchCredentials: (id: string) => invoke<FetchResult>("fetch_credentials", { id }),
-  replaceApiKey: (id: string, secret: string) => invoke<void>("replace_api_key", { id, secret }),
-  renameConnection: (id: string, name: string) => invoke<void>("rename_connection", { id, name }),
-  discoverConnections: () => invoke<Candidate[]>("discover_connections"),
-  /** 只读检测本机官方客户端登录，不入库；保存走 readLocalConnections */
-  detectLocalLogin: (platform: string, edition?: string) => invoke<LoginDetectionDto>("detect_local_login", { platform, edition:edition ?? null }),
-  startBrowserAuthorization: (platform: string, edition: string) => invoke<string>("start_browser_authorization", { platform, edition }),
-  browserAuthorizationStatus: (id: string) => invoke<{state: "waiting" | "ready" | "failed" | "saved"; detection: LoginDetectionDto | null; message: string | null; login_url: string | null}>("browser_authorization_status", { id }),
-  cancelBrowserAuthorization: (id: string) => invoke<void>("cancel_browser_authorization", { id }),
-  saveBrowserConnection: (id: string, name: string, serve = true) => invoke<string>("save_browser_connection", { id, name, serve }),
-  /** 本机 CLI 当前在用的连接 id（每个平台至多一条） */
-  currentConnections: () => invoke<string[]>("current_connections"),
-  connectionKind: (platform: string) =>
-    invoke<ConnectionInfo>("connection_kind", { platform }),
   liveUsage: (platform: string, since: number | null) =>
     invoke<LiveUsageDto>("live_usage", { platform, since }),
   /** 用量统计（模块 C）：概览与用量分析 */
@@ -1019,19 +720,7 @@ export const api = {
   pricingRefreshModelsDev: () => invoke<[number, number]>("pricing_refresh_models_dev"),
   pricingBudgetStatus: () => invoke<BudgetStatusDto>("pricing_budget_status"),
   pricingSaveBudgets: (input: SaveBudgetsInputDto) => invoke<BudgetStatusDto>("pricing_save_budgets", { input }),
-  connectionUpdateBilling: (id: string, billingMode: "auto" | "api" | "subscription" | "free", priceMultiplier: number) =>
-    invoke<void>("connection_update_billing", { id, billingMode, priceMultiplier }),
-  connectionUnredactedSet: (id: string, unredacted: boolean) =>
-    invoke<void>("connection_unredacted_set", { id, unredacted }),
-  setConnectionQuotaExtras: (id: string, input: QuotaExtrasInput) =>
-    invoke<QuotaExtrasResultDto>("connection_set_quota_extras", { id, input }),
-  stepfunPlanBookmarklet: () => invoke<string>("stepfun_plan_bookmarklet"),
-  connectionSyncUpstreamPricing: (id: string, group?: string | null, discountMultiplier?: number | null) =>
-    invoke<UpstreamPricingSyncResultDto>("connection_sync_upstream_pricing", {
-      id,
-      group: group ?? null,
-      discountMultiplier: discountMultiplier ?? null,
-    }),
+  stepfunPlanBookmarklet: providersApi.stepfunPlanBookmarklet,
   /** 按当前筛选导出 CSV；取消保存返回 null */
   exportCallsCsv: (filter: StatsFilterDto) => invoke<{ path: string; count: number } | null>("export_calls_csv", { filter }),
   /** 会话线程（模块 D） */
@@ -1040,19 +729,10 @@ export const api = {
     invoke<MessagePageDto>("session_messages", { platform, sessionId, before }),
   sessionContinueCheck: (platform: string, sessionId: string) =>
     invoke<ContinueCheckDto>("session_continue_check", { platform, sessionId }),
-  sessionContinue: (platform: string, sessionId: string) => invoke<void>("session_continue", { platform, sessionId }),
+  sessionContinue: (platform: string, sessionId: string) => invoke<void>("session_continue", { platform, sessionId })
 }
 
-export interface UpstreamPricingSyncResultDto {
-  source: string
-  group_used: string | null
-  group_ratio: number | null
-  available_groups: { name: string; ratio: number }[]
-  synced: number
-  skipped_per_call: number
-  discount_applied: number
-  note: string
-}
+
 
 export interface SessionFilterDto {
   platform: string | null
@@ -1064,7 +744,9 @@ export interface SessionFilterDto {
   search: string | null
 }
 
+
 export type SessionStatus = "running" | "done" | "failed" | "recent" | "usage_only"
+
 
 export interface SessionItemDto {
   platform: string
@@ -1083,16 +765,19 @@ export interface SessionItemDto {
   has_source: boolean
 }
 
+
 export interface SessionListDto {
   sessions: SessionItemDto[]
   files: number
 }
+
 
 export interface ToolCallDto {
   name: string
   summary: string
   output: string | null
 }
+
 
 export interface MessageDto {
   role: "user" | "assistant"
@@ -1105,6 +790,7 @@ export interface MessageDto {
   model?: string | null
   provider?: string | null
 }
+
 
 export interface MessagePageDto {
   available: boolean
@@ -1119,12 +805,14 @@ export interface MessagePageDto {
   note?: string | null
 }
 
+
 export interface ContinueCheckDto {
   supported: boolean
   tool_found: boolean
   cwd: string | null
   cwd_accessible: boolean
 }
+
 
 /** 用量统计筛选。区间为 [start, end) 的 UTC 毫秒；connections 为空表示全部账号 */
 export interface StatsFilterDto {
@@ -1139,6 +827,7 @@ export interface StatsFilterDto {
   /** 计费口径：all / api / subscription */
   billing_scope?: "all" | "api" | "subscription" | null
 }
+
 
 /** Token 分项；null 表示区间内有请求缺该字段，界面显示「—」 */
 export interface TokenSplitDto {
@@ -1157,6 +846,7 @@ export interface TokenSplitDto {
   cache_write_known?: number | null
   cache_write_unknown?: number
 }
+
 
 export interface CostSummaryDto {
   amount: number
@@ -1179,6 +869,7 @@ export interface CostSummaryDto {
   requests: number
 }
 
+
 export interface StatsTrendBucketDto extends TokenSplitDto {
   start: number
   end: number
@@ -1188,6 +879,7 @@ export interface StatsTrendBucketDto extends TokenSplitDto {
   cache_hit_rate?: number | null
   cost: number
 }
+
 
 export interface StatsModelRowDto {
   platform: string
@@ -1214,6 +906,7 @@ export interface StatsModelRowDto {
   multiplier_hint?: number | null
 }
 
+
 export interface StatsConnectionCostRowDto {
   connection_id: string | null
   name: string
@@ -1231,6 +924,7 @@ export interface StatsConnectionCostRowDto {
   budget_monthly_usd?: number | null
 }
 
+
 export interface StatsProviderRowDto {
   platform: string
   requests: number
@@ -1244,6 +938,7 @@ export interface StatsProviderRowDto {
   cost: CostSummaryDto
 }
 
+
 export interface StatsSessionRowDto {
   platform: string
   session_id: string
@@ -1254,6 +949,7 @@ export interface StatsSessionRowDto {
   /** 项目目录；来源文件缺失或没写 cwd 时为 null，界面只显示供应商 */
   cwd: string | null
 }
+
 
 export interface StatsOverviewDto {
   tokens: TokenSplitDto
@@ -1277,6 +973,7 @@ export interface StatsOverviewDto {
   sessions: StatsSessionRowDto[]
 }
 
+
 export interface StatsActivityDto {
   first_date: string
   last_date: string
@@ -1285,6 +982,7 @@ export interface StatsActivityDto {
   week_active_days: number
   month_active_days: number
 }
+
 
 /** 某次请求命中的单价快照（每百万 token，USD），仅用于界面展示费用拆解 */
 export interface PriceSnapshotDto {
@@ -1308,6 +1006,7 @@ export interface PriceSnapshotDto {
   /** 工具调用提示 Token 是否按输入价计入了金额（Gemini 价目）；旧后端不返回 */
   tool_billed?: boolean
 }
+
 
 export interface StatsCallRowDto {
   /** 无价目时为 null */
@@ -1345,6 +1044,7 @@ export interface StatsCallRowDto {
   attribution?: AttributionDto
 }
 
+
 export interface PricingOverrideDto {
   scope: string
   model_id: string
@@ -1363,12 +1063,14 @@ export interface PricingOverrideDto {
   updated_ms?: number
 }
 
+
 export interface PricingAliasDto {
   scope: string
   alias_model: string
   target_model: string
   updated_ms?: number
 }
+
 
 export interface PricingEntryDto {
   model_id: string
@@ -1391,6 +1093,7 @@ export interface PricingEntryDto {
   recent_requests: number
 }
 
+
 export interface ModelsDevPriceDto {
   model_id: string
   display_name: string
@@ -1407,6 +1110,7 @@ export interface ModelsDevPriceDto {
   long_ctx_cache_write: number | null
 }
 
+
 export interface PricingCatalogViewDto {
   entries: PricingEntryDto[]
   connection_overrides: PricingOverrideDto[]
@@ -1418,6 +1122,7 @@ export interface PricingCatalogViewDto {
   fx_mode?: "auto" | "fixed" | string
   fx_fixed_usd_cny?: number | null
 }
+
 
 export interface ConnectionBudgetRowDto {
   connection_id: string
@@ -1436,6 +1141,7 @@ export interface ConnectionBudgetRowDto {
   exceeded: boolean
 }
 
+
 export interface BudgetStatusDto {
   global_enabled: boolean
   global_daily_limit: number | null
@@ -1451,6 +1157,7 @@ export interface BudgetStatusDto {
   connections: ConnectionBudgetRowDto[]
 }
 
+
 export interface SaveBudgetsInputDto {
   global_enabled: boolean
   global_daily_limit: number | null
@@ -1464,6 +1171,7 @@ export interface SaveBudgetsInputDto {
   }[]
 }
 
+
 export interface StatsCallPageDto {
   rows: StatsCallRowDto[]
   total_count: number
@@ -1474,6 +1182,7 @@ export interface StatsCallPageDto {
   models: string[]
 }
 
+
 /** 紧凑格式：K / M / B，保留 Token 单位或所属统计标题（§3） */
 export function compactTokens(n: number): string {
   if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(2)}B`
@@ -1481,6 +1190,7 @@ export function compactTokens(n: number): string {
   if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`
   return String(n)
 }
+
 
 /**
  * 一份统计的来源元数据（后端 `data_contract::Provenance`，P1-4）。

@@ -1,11 +1,12 @@
-import { useEffect, useRef, useState } from "react"
-import { api, compactTokens, isTauri, listenLiveUsage, type AttributionDto, type LiveUsageDto } from "@/lib/api"
-import { useI18n } from "@/i18n"
-import { LiveTokenCounter } from "@/lib/liveTokenCounter"
-import { LiveCounts } from "@/lib/liveCounts"
 import type { DeltaPhase } from "@/components/island/TokenDelta"
-import type { SessionActivity } from "@/types"
+import { useI18n } from "@/i18n"
+import { api,compactTokens,isTauri,listenLiveUsage,type AttributionDto,type LiveUsageDto } from "@/lib/api"
 import { islandAttribution } from "@/lib/islandPresentation"
+import { LiveCounts } from "@/lib/liveCounts"
+import { LiveTokenCounter } from "@/lib/liveTokenCounter"
+import { providersApi } from "@/lib/providersApi"
+import type { SessionActivity } from "@/types"
+import { useEffect,useRef,useState } from "react"
 
 export interface LiveUsage {
   /**
@@ -55,7 +56,7 @@ export function useConnectionKind(platform: string) {
   useEffect(() => {
     if (!isTauri) return
     let stopped = false
-    void api.connectionKind(platform).then((r) => !stopped && setInfo(r)).catch(() => {})
+    void providersApi.connectionKind(platform).then((r) => !stopped && setInfo(r)).catch(() => {})
     return () => { stopped = true }
   }, [platform])
   return info

@@ -94,7 +94,7 @@ scripts/
 - **多版本供应商（`edition`）须前后端全链路对齐**：禁止只靠前端隐藏控件掩盖版本差异；新增或调整双版本平台时，须同步核对真实官方端点、API Key `edition` 透传与后端落库推断（`connections.edition` / `infer_api_edition`）、`connectionProviderId` 归属、`pool_slug_for` 与双端回归单测，详见 [前端架构](docs/specs/2026-11-23-frontend-architecture.md) §4.2。
 - 后端 Rust：`snake_case.rs`；脚本：`kebab-case`。
 - **后端分层与可维护性硬门禁**（由 `scripts/dev/check-backend-architecture.mjs` 检查）：生产代码禁止 `use crate::*;`；`#[tauri::command]` 仅允许出现在 `backend/src/commands/`；`backend/src/service/` 保持零 Tauri 依赖；单向分层 `entry → commands → {app, service} → domain → db_core → foundation` 保持零跨层循环依赖（底层基础文件禁止反向引用业务模块）；单文件生产代码 ≤ 1,000 行、单函数生产代码 ≤ 180 行；`backend/src/` 顶层只保留白名单入口文件与领域目录，禁止重新堆放散装文件。
-- 发布脚本在 `scripts/release/`，发行工作流是 `.github/workflows/release.yml`：**每次推送 main 都会发一个新的公开版本**，不需要发版的提交在信息中加 `[skip ci]`。规则见 `docs/release-versioning.md`。
+- 发布脚本在 `scripts/release/`，发行工作流是 `.github/workflows/release.yml`。手动操作或 `v*` 标签触发发行，先通过可复用质量工作流，再计算版本、创建草稿和构建。PR 与 `main` 推送执行质量检查，普通提交使用正常提交信息。规则见 `docs/release-versioning.md`。
 - 检查更新默认启用；构建时同时设置 `JOLU_UPDATES_ENABLED=0` / `VITE_JOLU_UPDATES_ENABLED=0` 可停用。Release 必须附正式私钥签名的安装包与 `latest.json`，否则检查会失败。测试公钥和本地端点仅放 output 的覆盖配置，不修改生产配置。
 - 安装器使用自定义模板 `backend/windows/installer.nsi`（基于 tauri-cli 2.11.4，改动处标 `Jolu:`）：安装向导有选择目录页（默认 `%LOCALAPPDATA%\Jolu`，已安装则默认上次位置，离开时试写、不可写的目录会拦下）；应用内更新以被动模式运行、跳过目录页，按注册表记录装回原目录。卸载确认页的「同时删除 Jolu 的全部本地数据」勾选后二次确认，删除 `%APPDATA%` 与 `%LOCALAPPDATA%` 下的 `dev.ningz.jolu`；还原工具配置失败时会再问一次、默认保留数据。升级 `@tauri-apps/cli` 时须与上游模板对照。卸载钩子会删除名为 `Jolu` 的开机自启项，本机测试安装包时先备份、测后恢复。
 
@@ -104,7 +104,11 @@ scripts/
 pnpm install && pnpm --dir frontend install
 pnpm dev                                    # 只启动前端预览，http://localhost:5173（被占用时顺延）
 pnpm tauri dev                              # 启动桌面应用（自动拉起前端；5173 被占用时由 scripts/dev/tauri.mjs 顺延端口并同步 devUrl）
-pnpm run check                              # 一键运行前端架构、后端架构、i18n 与 typecheck 门禁
+pnpm check                                  # 快速运行架构、基线、i18n、供应商契约与类型检查
+pnpm test:unit                              # 递归发现前端与脚本 Node 单元测试
+pnpm test:ui                                # 真实 React 查询状态与供应商浏览器回归
+pnpm check:rust                             # 架构、忽略测试基线、cargo check 与库测试
+pnpm check:all                              # 完整运行上述门禁与回归
 pnpm --dir frontend typecheck
 node scripts/dev/check-frontend-architecture.mjs  # 前端新目录架构门禁检查
 node scripts/dev/check-backend-architecture.mjs   # 后端分层、行数上限与零环门禁检查
@@ -114,7 +118,9 @@ node --test scripts/release/*.test.mjs scripts/dev/*.test.mjs         # 发布�
 cargo test --manifest-path backend/Cargo.toml
 ```
 
-桌面验收流程见 `scripts/acceptance/README.md`，只能在隔离目录中运行。
+增量架构基线位于 `scripts/dev/architecture-baseline.json`。生产 `components`、`views`、`hooks`、`lib` 纳入图标、动效、颜色与 600 行检查，原严格目录继续完整执行规则。新增违规、超限增长、循环边增加和新增忽略测试都会失败。修复存量问题后运行 `node scripts/dev/check-incremental-architecture.mjs --write-baseline` 收紧基线，该命令拒绝扩大豁免，CI 同时核对基准提交。
+
+浏览器回归使用锁定的 Playwright，首次运行前执行 `pnpm exec playwright install chromium`。`pnpm test:ui` 自动创建并清理开发服务器和浏览器，数据由隔离的合成夹具提供。桌面验收流程见 `scripts/acceptance/README.md`，只能在隔离目录中运行。
 
 ## 4. 开发约束
 
@@ -139,6 +145,6 @@ cargo test --manifest-path backend/Cargo.toml
 - 阶段边界由助手根据改动关联性、完整性和验证结果判断；鼠鼠连续提出的同一轮界面微调通常属于同一阶段，不要每完成一项就提交。
 - 不为凑提交混入无关改动，也不把未完成或未验证的工作打包提交。已有其他修改只纳入明确属于本阶段的部分。
 - 鼠鼠已授权按阶段提交、推送时，在授权范围内自行把握时机，不反复请求确认；没有授权时仍遵守上面的 Git 授权规则。鼠鼠明确要求立即提交时按该要求执行。
-- **默认不构建安装包，只有鼠鼠明确要求时才构建**：未明确要求构建时，提交信息必须加 `[skip ci]`，避免推送 main 触发发行；明确要求构建时才正常提交，由发行工作流构建并发布新版本。单次构建授权仅对当次有效，不延续到后续提交，也不必每次询问。
+- **默认不构建安装包，只有鼠鼠明确要求时才构建**。普通提交使用正常提交信息并运行质量检查。明确要求发行时，通过手动操作或版本标签触发发行工作流。单次构建授权仅对当次有效，不延续到后续提交，也不必每次询问。
 - 提交时使用 `git-commit-push-zh` 技能，核对本阶段范围、身份与远端状态，以中文说明改动目的和验证结果。
 - 小修改完成后简短汇报即可；尚未达到阶段边界时保留工作区修改，不为汇报而专门提交。本规范的零碎更新同样遵守此规则。

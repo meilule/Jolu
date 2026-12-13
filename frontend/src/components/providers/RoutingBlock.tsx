@@ -1,16 +1,17 @@
-import { useCallback, useEffect, useMemo, useState } from "react"
-import { useI18n } from "@/i18n"
-import { cn } from "@/lib/utils"
-import { api, isTauri, listenEvent } from "@/lib/api"
-import { EVENTS } from "@/lib/events"
-import { useLatestGate } from "@/hooks/useLatestGate"
-import { canLiveFetchModels, gatewayApi, type CatalogModelDto, type GroupMemberDto, type SourceUsageDto, type VendorPoolDto } from "@/lib/gatewayApi"
-import { connectionProviderEntry } from "@/lib/providerCatalog"
-import { useToast } from "@/components/ui/Toast"
 import { isLocalOrLanUrl } from "@/components/settings/privacyMasking"
+import { useToast } from "@/components/ui/Toast"
+import { useLatestGate } from "@/hooks/useLatestGate"
+import { useI18n } from "@/i18n"
 import { Icon } from "@/icons"
-import { Button, Switch } from "@/ui"
+import { isTauri,listenEvent } from "@/lib/api"
+import { EVENTS } from "@/lib/events"
+import { canLiveFetchModels,gatewayApi,type CatalogModelDto,type GroupMemberDto,type SourceUsageDto,type VendorPoolDto } from "@/lib/gatewayApi"
+import { connectionProviderEntry } from "@/lib/providerCatalog"
+import { providersApi } from "@/lib/providersApi"
+import { cn } from "@/lib/utils"
 import type { Connection } from "@/types"
+import { Button,Switch } from "@/ui"
+import { useCallback,useEffect,useMemo,useState } from "react"
 
 function canLiveFetchAccount(account: Connection): boolean {
   return canLiveFetchModels(account.platformId, account.kind)
@@ -149,7 +150,7 @@ export function ZcodeChannelRow({
     if (!isTauri || busy || channel === current) return
     setBusy(true)
     try {
-      await api.setZcodeChannel(account.id, channel)
+      await providersApi.setZcodeChannel(account.id, channel)
       toast.success(channel === "auto" ? t("订阅通道已切回自动") : channel === "start-plan" ? t("已锁定 Start Plan 通道") : t("已锁定 Coding Plan 通道"))
       onChanged()
     } catch (error) {
@@ -288,7 +289,7 @@ export function RoutingEditSection({
     if (!isTauri || unredactedBusy) return
     setUnredactedBusy(true)
     try {
-      await api.connectionUnredactedSet(account.id, next)
+      await providersApi.connectionUnredactedSet(account.id, next)
       toast.success(
         next ? t("已对该本地供应商关闭脱敏") : t("已恢复对该供应商脱敏"),
         next ? t("发往该本机/局域网地址的请求将保留原文") : t("发往该地址的请求将按隐私设置脱敏"),

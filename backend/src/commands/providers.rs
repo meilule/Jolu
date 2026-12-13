@@ -1007,3 +1007,7 @@ mod native_import_tests {
         assert!(!serving(&conn, "monitor:native:qoder:cn"));
     }
 }
+
+#[cfg(test)]
+#[path = "provider_contract_tests.rs"]
+mod contract_tests;

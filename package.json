@@ -7,7 +7,7 @@
     "dev": "pnpm --dir frontend dev",
     "build": "pnpm --dir frontend build",
     "check:i18n": "node scripts/dev/check-i18n.mjs",
-    "check": "node scripts/dev/check-frontend-architecture.mjs && node scripts/dev/check-backend-architecture.mjs && node scripts/dev/check-i18n.mjs && pnpm --dir frontend typecheck",
+    "check": "node scripts/dev/check-frontend-architecture.mjs && node scripts/dev/check-backend-architecture.mjs && node scripts/dev/check-incremental-architecture.mjs && node scripts/dev/check-i18n.mjs && node scripts/dev/check-provider-contracts.mjs && pnpm --dir frontend typecheck",
     "tauri": "node scripts/dev/tauri.mjs",
     "installer-art": "node scripts/installer-art/build.mjs",
     "social-preview": "node scripts/social-preview/build.mjs",
@@ -15,10 +15,15 @@
     "promo:sync": "node scripts/promo-video/remotion/scripts/sync-assets.mjs",
     "promo:studio": "pnpm --dir scripts/promo-video/remotion studio",
     "promo:render": "pnpm --dir scripts/promo-video/remotion render",
-    "snapshot": "pnpm --dir frontend snapshot"
+    "snapshot": "pnpm --dir frontend snapshot",
+    "test:unit": "node scripts/dev/test-unit.mjs",
+    "test:ui": "node scripts/dev/test-ui.mjs",
+    "check:rust": "node scripts/dev/check-backend-architecture.mjs && node scripts/dev/check-incremental-architecture.mjs && cargo check --manifest-path backend/Cargo.toml && cargo test --manifest-path backend/Cargo.toml --lib",
+    "check:all": "pnpm check && pnpm test:unit && pnpm test:ui && pnpm check:rust"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.2.7",
+    "playwright": "1.65.1",
     "shadcn": "^4.23.0"
   }
 }

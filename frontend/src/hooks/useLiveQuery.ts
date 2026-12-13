@@ -1,28 +1,26 @@
-import { queryCache } from "@/lib/queryCache"
-import { useCallback, useEffect, useRef, useState } from "react"
 import { isTauri } from "@/lib/api"
+import { queryCache } from "@/lib/queryCache"
+import { useCallback,useEffect,useRef,useState } from "react"
 
 export interface LiveQuery<T> {
   data: T | null
-  /** 首次加载没有数据时显示骨架；再次加载保留上次数据 */
   loading: boolean
   error: string | null
   refreshing: boolean
+  isPlaceholderData: boolean
   revalidate: () => void
   refresh: () => void
 }
 
-/**
- * 主窗口各页共用的查询：`key` 变化即重新查询，过期响应直接丢弃。
- * `refresh` 在请求进行中只记一次补刷新，等当前请求返回后再查，
- * 避免后台数据持续变化时新请求不断顶掉旧请求、页面一直停在加载中。
- * 浏览器预览直接用示例数据；桌面端出错不回落示例。
- */
-export function useLiveQuery<T>(key: string, load: () => Promise<T>, demo: () => T, enabled = true, staleTimeMs = 0): LiveQuery<T> {
-  const [result, setResult] = useState<{ key: string; data: T | null }>(() => ({ key, data: queryCache.get<T>(key) }))
-  const data = result.key === key ? result.data : queryCache.get<T>(key)
-  const [loading, setLoading] = useState(isTauri)
-  const [error, setError] = useState<string | null>(null)
+/** 同一 key 刷新保留数据。分页可通过完整筛选条件组成的 placeholderKey 共享占位。 */
+export function useLiveQuery<T>(key: string, load: () => Promise<T>, demo: () => T, enabled = true, staleTimeMs = 0, placeholderKey?: string): LiveQuery<T> {
+  const [result, setResult] = useState(() => ({ key, placeholderKey, data: queryCache.get<T>(key) }))
+  const cached = queryCache.get<T>(key)
+  const ownData = result.key === key ? result.data : cached
+  const isPlaceholderData = ownData === null && placeholderKey !== undefined
+    && result.placeholderKey === placeholderKey && result.data !== null && result.key !== key
+  const data = isPlaceholderData ? result.data : ownData
+  const [request, setRequest] = useState<{ key: string; loading: boolean; error: string | null }>({ key, loading: isTauri, error: null })
   const [refreshing, setRefreshing] = useState(false)
   const [tick, setTick] = useState(0)
   const loadRef = useRef(load)
@@ -35,70 +33,69 @@ export function useLiveQuery<T>(key: string, load: () => Promise<T>, demo: () =>
   const queued = useRef(false)
 
   useEffect(() => {
+    const current = ++revision.current
     const manualRevalidate = lastTick.current !== tick
     lastTick.current = tick
-    if (!enabled) return
-    const entry = queryCache.getEntry<T>(key)
-    // key 变化（如翻页）：新 key 通常不在缓存里。这里保留上一次的数据作为占位，
-    // 避免列表整块消失再出现（用户观感是「整页刷新」）。数据到达后再替换。
-    setResult((previous) => {
-      if (previous.key === key && previous.data !== null) return previous
-      return entry !== null ? { key, data: entry.value } : { key, data: previous.data }
-    })
-    setError(null)
-    const current = ++revision.current
-    if (!isTauri) {
-      const value = demoRef.current()
-      queryCache.set(key, value)
-      setResult({ key, data: value })
-      setLoading(false)
-      setRefreshing(false)
-      return
-    }
-    if (!manualRevalidate && staleTimeMs > 0 && entry !== null && Date.now() - entry.at < staleTimeMs) {
-      setLoading(false)
-      setRefreshing(false)
-      return
-    }
-    inFlight.current = true
+    inFlight.current = false
     queued.current = false
-    setLoading(true)
-    loadRef.current()
-      .then((value) => {
-        if (current !== revision.current) return
-        queryCache.set(key, value)
-        setResult({ key, data: value })
-        setError(null)
-      })
-      .catch((reason: unknown) => {
-        if (current !== revision.current) return
-        setError(reason instanceof Error ? reason.message : String(reason))
-      })
-      .finally(() => {
-        if (current !== revision.current) return
-        inFlight.current = false
-        setLoading(false)
-        if (queued.current) {
-          queued.current = false
-          setTick((value) => value + 1)
-        } else setRefreshing(false)
-      })
-    return () => {
+    if (!manualRevalidate) setRefreshing(false)
+    const cleanup = () => {
       revision.current++
       inFlight.current = false
       queued.current = false
     }
-  }, [key, tick, enabled, staleTimeMs])
+    if (!enabled) {
+      setRequest({ key, loading: false, error: null })
+      return cleanup
+    }
+    const entry = queryCache.getEntry<T>(key)
+    if (entry !== null) setResult({ key, placeholderKey, data: entry.value })
+    setRequest({ key, loading: true, error: null })
+    if (!isTauri) {
+      const value = demoRef.current()
+      queryCache.set(key, value)
+      setResult({ key, placeholderKey, data: value })
+      setRequest({ key, loading: false, error: null })
+      return cleanup
+    }
+    if (!manualRevalidate && staleTimeMs > 0 && entry !== null && Date.now() - entry.at < staleTimeMs) {
+      setRequest({ key, loading: false, error: null })
+      return cleanup
+    }
+    inFlight.current = true
+    const loader = loadRef.current
+    Promise.resolve().then(loader).then((value) => {
+      if (current !== revision.current) return
+      queryCache.set(key, value)
+      setResult({ key, placeholderKey, data: value })
+      setRequest({ key, loading: true, error: null })
+    }).catch((reason: unknown) => {
+      if (current !== revision.current) return
+      setRequest({ key, loading: true, error: reason instanceof Error ? reason.message : String(reason) })
+    }).finally(() => {
+      if (current !== revision.current) return
+      inFlight.current = false
+      setRequest((previous) => ({ ...previous, loading: false }))
+      if (queued.current) {
+        queued.current = false
+        setTick((value) => value + 1)
+      } else setRefreshing(false)
+    })
+    return cleanup
+  }, [key, tick, enabled, staleTimeMs, placeholderKey])
 
   const revalidate = useCallback(() => {
     if (inFlight.current) queued.current = true
     else setTick((value) => value + 1)
   }, [])
-
   const refresh = useCallback(() => {
     setRefreshing(true)
     revalidate()
   }, [revalidate])
-
-  return { data, loading, refreshing, revalidate, error: result.key === key ? error : null, refresh }
+  return {
+    data, loading: enabled && isTauri && (request.key !== key || request.loading),
+    refreshing: enabled && request.key === key && refreshing,
+    error: enabled && request.key === key ? request.error : null,
+    isPlaceholderData, revalidate, refresh,
+  }
 }

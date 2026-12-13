@@ -679,6 +679,32 @@ mod tests {
     use crate::gateway::magpie_subscriptions::ExistingIdentities;
     use std::collections::HashSet;
 
+    fn read_test_request(stream: &mut std::net::TcpStream) -> String {
+        use std::io::{BufRead, BufReader};
+
+        stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+        let mut reader = BufReader::new(stream);
+        let mut headers = String::new();
+        let mut content_length = 0;
+        loop {
+            let mut line = String::new();
+            assert!(reader.read_line(&mut line).unwrap() > 0, "request ended before headers");
+            headers.push_str(&line);
+            if line == "\r\n" {
+                break;
+            }
+            if let Some((name, value)) = line.split_once(':') {
+                if name.eq_ignore_ascii_case("content-length") {
+                    content_length = value.trim().parse::<usize>().unwrap();
+                }
+            }
+        }
+        let mut body = vec![0; content_length];
+        reader.read_exact(&mut body).unwrap();
+        headers.push_str(std::str::from_utf8(&body).unwrap());
+        headers
+    }
+
     #[test]
     fn dedups_against_existing_zcode_and_browser_connections() {
         let deps = crate::proxy::test_support::bare_deps();
@@ -785,9 +811,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let handle = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            let mut buf = [0u8; 4096];
-            let n = std::io::Read::read(&mut stream, &mut buf).unwrap_or(0);
-            let req = String::from_utf8_lossy(&buf[..n]);
+            let req = read_test_request(&mut stream);
             assert!(req.contains("refresh_token"));
             let body = json!({
                 "access_token": "at-new-codex",
@@ -829,9 +853,7 @@ mod tests {
         let handle = std::thread::spawn(move || {
             for _ in 0..3 {
                 let (mut stream, _) = listener.accept().unwrap();
-                let mut buf = [0u8; 4096];
-                let n = std::io::Read::read(&mut stream, &mut buf).unwrap_or(0);
-                let req = String::from_utf8_lossy(&buf[..n]);
+                let req = read_test_request(&mut stream);
                 let (status, body) = if req.starts_with("POST /api/v1/deviceToken/refresh") {
                     (
                         "200 OK",

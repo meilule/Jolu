@@ -1,3 +1,4 @@
+import { providersApi } from "./providersApi"
 import { invoke, type ProvenanceDto } from "./api"
 
 /** 网关接线状态（与后端 `WiringStatus` 一致）。 */
@@ -493,8 +494,7 @@ export const gatewayApi = {
    * 只接受已在模型池中的连接。
    */
   setDefaultSource: (connectionId: string | null) => invoke<string | null>("gateway_set_default_source", { connectionId }),
-  /** 实时拉取某来源的模型清单并落库；订阅类来源缓存为空时界面靠它脱离「0 模型」。 */
-  refreshModels: (connectionId: string) => invoke<string[]>("gateway_refresh_models", { connectionId }),
+  /** 实时拉取模型清单并落库，保留网关 API 兼容入口。 */ refreshModels: providersApi.refreshModels,
   /* ── 局域网共享与命名客户端 Key（P8.3 后端已就绪） ── */
 
   /** 局域网共享开关；绑定地址在网关下次启动监听时生效。 */

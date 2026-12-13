@@ -423,3 +423,7 @@ pub(super) fn finalize_fused(
     let budget = prepared.reservation.map(|r| (r, prepared.budget_db));
     wrap_fused(response, watch, api_usage, caller_timing, prepared.capture, budget, prepared.slot)
 }
+
+#[cfg(test)]
+#[path = "egress_tests.rs"]
+mod tests;

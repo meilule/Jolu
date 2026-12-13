@@ -189,69 +189,62 @@ fn day_of(now: chrono::DateTime<chrono::Local>) -> String {
     now.format("%Y-%m-%d").to_string()
 }
 
-/// 在途预扣：(Key, 日期) → 预扣合计。
-static INFLIGHT: std::sync::LazyLock<Mutex<HashMap<(String, String), i64>>> = std::sync::LazyLock::new(Default::default);
+/// 预扣与待提交金额共用一把锁，保证交接时总占用不变。
+#[derive(Default)]
+struct Accounting {
+    inflight: HashMap<(String, String), i64>,
+    pending: HashMap<(String, String), (i64, i64)>,
+}
+static ACCOUNTING: std::sync::LazyLock<Mutex<Accounting>> = std::sync::LazyLock::new(Default::default);
 
-/// 尚未提交进 SQLite 批处理事务的已结算增量：(Key, 日期) → (tokens, cost_micros)。
-static PENDING_SETTLE: std::sync::LazyLock<Mutex<HashMap<(String, String), (i64, i64)>>> =
-    std::sync::LazyLock::new(Default::default);
-
-pub(crate) fn record_pending_spend(name: &str, day: &str, tokens: i64, cost_micros: i64) {
-    if let Ok(mut map) = PENDING_SETTLE.lock() {
-        let entry = map.entry((name.to_string(), day.to_string())).or_default();
-        entry.0 += tokens;
-        entry.1 += cost_micros;
-    }
+pub(crate) fn transfer_to_pending(reservation: &Reservation, tokens: i64) {
+    let mut state = ACCOUNTING.lock().unwrap_or_else(|e| e.into_inner());
+    release_inflight(&mut state.inflight, reservation);
+    state.pending.entry((reservation.name.clone(), reservation.day.clone())).or_default().0 += tokens;
 }
 
-pub(crate) fn finish_pending_spend(name: &str, day: &str, tokens: i64, cost_micros: i64) {
-    if let Ok(mut map) = PENDING_SETTLE.lock() {
-        let key = (name.to_string(), day.to_string());
-        if let Some(entry) = map.get_mut(&key) {
-            entry.0 -= tokens;
-            entry.1 -= cost_micros;
-            if entry.0 <= 0 && entry.1 <= 0 {
-                map.remove(&key);
-            }
-        }
+fn release_inflight(map: &mut HashMap<(String, String), i64>, reservation: &Reservation) {
+    let key = (reservation.name.clone(), reservation.day.clone());
+    if let Some(pending) = map.get_mut(&key) {
+        *pending = (*pending - reservation.estimate).max(0);
+        if *pending == 0 { map.remove(&key); }
     }
 }
 
 /// 把这次预扣从在途里扣掉。只生效一次：结算与 [`Drop`] 都会调它，重复调用不会多扣别的请求的在途。
 pub(crate) fn release_reservation_inflight(reservation: &Reservation) {
-    if reservation.released.swap(true, std::sync::atomic::Ordering::SeqCst) {
-        return;
-    }
-    if let Ok(mut map) = INFLIGHT.lock() {
-        let key = (reservation.name.clone(), reservation.day.clone());
-        if let Some(pending) = map.get_mut(&key) {
-            *pending = (*pending - reservation.estimate).max(0);
-            if *pending == 0 {
-                map.remove(&key);
-            }
-        }
+    let mut state = ACCOUNTING.lock().unwrap_or_else(|e| e.into_inner());
+    release_inflight(&mut state.inflight, reservation);
+}
+
+pub(crate) fn adjust_pending_cost(reservation: &Reservation, micros: i64) {
+    let mut state = ACCOUNTING.lock().unwrap_or_else(|e| e.into_inner());
+    state.pending.entry((reservation.name.clone(), reservation.day.clone())).or_default().1 += micros;
+}
+
+pub(crate) fn finish_pending_spend(name: &str, day: &str, tokens: i64, micros: i64) {
+    let mut state = ACCOUNTING.lock().unwrap_or_else(|e| e.into_inner());
+    super::runtime_state::invalidate_global();
+    let key = (name.to_string(), day.to_string());
+    if let Some(value) = state.pending.get_mut(&key) {
+        value.0 -= tokens;
+        value.1 -= micros;
+        if *value == (0, 0) { state.pending.remove(&key); }
     }
 }
 
-pub(crate) fn pending_spend(
-    name: &str,
-    window: Window,
-    now: chrono::DateTime<chrono::Local>,
-) -> (i64, i64) {
+fn pending_in(state: &Accounting, name: &str, window: Window, now: chrono::DateTime<chrono::Local>) -> (i64, i64) {
     let (from, _) = window.bounds(now);
     let to = day_of(now);
-    let Ok(map) = PENDING_SETTLE.lock() else {
-        return (0, 0);
-    };
-    let mut tokens = 0i64;
-    let mut micros = 0i64;
-    for ((k_name, day), (t, m)) in map.iter() {
-        if k_name == name && day.as_str() >= from.as_str() && day.as_str() <= to.as_str() {
-            tokens += *t;
-            micros += *m;
-        }
-    }
-    (tokens, micros)
+    state.pending.iter()
+        .filter(|((key, day), _)| key == name && day >= &from && day <= &to)
+        .fold((0, 0), |(t, m), (_, value)| (t + value.0, m + value.1))
+}
+
+#[cfg(test)]
+pub(crate) fn pending_spend(name: &str, window: Window, now: chrono::DateTime<chrono::Local>) -> (i64, i64) {
+    let state = ACCOUNTING.lock().unwrap_or_else(|e| e.into_inner());
+    pending_in(&state, name, window, now)
 }
 
 /// 一次预扣；回冲时按它把在途额度换成实际用量。
@@ -262,26 +255,26 @@ pub(crate) struct Reservation {
     pub estimate: i64,
     /// 计价用：实际路由到的平台与模型（没路由成功则为空，不计费用）
     pub routed: Routed,
-    /// 在途额度已释放（结算或被丢弃时置位）
-    released: std::sync::atomic::AtomicBool,
+    pub(crate) ticket: std::sync::Arc<super::settlement::Ticket>,
 }
 
-impl Reservation {
-    fn new(name: &str, day: String, estimate: i64, routed: Routed) -> Self {
-        Self { name: name.to_string(), day, estimate, routed, released: std::sync::atomic::AtomicBool::new(false) }
+impl Clone for Reservation {
+    fn clone(&self) -> Self {
+        self.ticket.reservations.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Self { name: self.name.clone(), day: self.day.clone(), estimate: self.estimate, routed: self.routed.clone(), ticket: self.ticket.clone() }
     }
 }
 
 impl Drop for Reservation {
-    /// 请求被取消（客户端在等响应头时断开，handler future 被丢弃）而没走到结算：只释放在途额度、不记花费（深测 E5）。
-    /// 正常结算已在 [`settle_from_meter`] 里释放过，这里不会重复。
+    /// 请求被取消（客户端在等响应头时断开，handler future 被丢弃）而没走到结算：
+    /// 仅最后一个副本释放且未提交结算时释放在途额度、不记花费（深测 E5）。
     fn drop(&mut self) {
-        release_reservation_inflight(self);
+        if self.ticket.reservations.fetch_sub(1, std::sync::atomic::Ordering::AcqRel) == 1 && !self.ticket.submitted.load(std::sync::atomic::Ordering::Acquire) {
+            release_reservation_inflight(self);
+        }
     }
 }
 
-#[cfg(test)]
-#[cfg(test)]
 #[cfg(test)]
 pub(crate) fn spent(conn: &Connection, name: &str, day: &str) -> Result<i64, String> {
     init(conn).map_err(|_| "无法读取 Token 预算".to_string())?;
@@ -292,10 +285,8 @@ pub(crate) fn spent(conn: &Connection, name: &str, day: &str) -> Result<i64, Str
 }
 
 #[cfg(test)]
-#[cfg(test)]
-#[cfg(test)]
 fn inflight(name: &str, day: &str) -> i64 {
-    INFLIGHT.lock().map(|map| map.get(&(name.to_string(), day.to_string())).copied().unwrap_or(0)).unwrap_or(0)
+    ACCOUNTING.lock().map(|state| state.inflight.get(&(name.to_string(), day.to_string())).copied().unwrap_or(0)).unwrap_or(0)
 }
 
 /// 预扣：命名 Key 一律记账（便于按 Key 出账）；任一窗口的 Token 上限会被「已花 + 在途 + 本次估算」
@@ -314,9 +305,10 @@ pub(crate) fn reserve(
     };
     let day = day_of(now);
     let estimate = estimate(body);
-    let mut map = INFLIGHT.lock().map_err(|_| crate::gateway::access::RequestLimitRefusal::unavailable("Token 预算暂不可用"))?;
+    let ticket = super::settlement::acquire()?;
+    let mut state = ACCOUNTING.lock().map_err(|_| crate::gateway::access::RequestLimitRefusal::unavailable("Token 预算暂不可用"))?;
     // 在途只会是今天的请求，各窗口共用同一份在途
-    let pending = map.get(&(name.to_string(), day.clone())).copied().unwrap_or(0);
+    let pending = state.inflight.get(&(name.to_string(), day.clone())).copied().unwrap_or(0);
     for window in [Window::Day, Window::Week, Window::Month] {
         let token_limit = budget.tokens(window);
         let cost_limit = budget.cost(window);
@@ -345,8 +337,8 @@ pub(crate) fn reserve(
             }
         }
     }
-    *map.entry((name.to_string(), day.clone())).or_insert(0) += estimate;
-    Ok(Some(Reservation::new(name, day, estimate, routed)))
+    *state.inflight.entry((name.to_string(), day.clone())).or_insert(0) += estimate;
+    Ok(Some(Reservation { name: name.to_string(), day, estimate, routed, ticket }))
 }
 
 /// 基于无锁快照预扣命名 Key 预算（不触碰数据库锁）。
@@ -362,15 +354,24 @@ pub(crate) fn reserve_from_snapshot(
     };
     let budget = &cached.budget;
     let day = day_of(now);
-    let mut map = INFLIGHT.lock().map_err(|_| crate::gateway::access::RequestLimitRefusal::unavailable("Token 预算暂不可用"))?;
-    let pending = map.get(&(name.to_string(), day.clone())).copied().unwrap_or(0);
+    let ticket = super::settlement::acquire()?;
+    let mut state = ACCOUNTING.lock().map_err(|_| crate::gateway::access::RequestLimitRefusal::unavailable("Token 预算暂不可用"))?;
+    if snap.initialized && snap.global_gen != super::runtime_state::current_generation() {
+        return Err(crate::gateway::access::RequestLimitRefusal {
+            message: "额度状态正在更新，请稍后重试".into(), status: 503, retry_after_seconds: 1,
+        });
+    }
+    let pending = state.inflight.get(&(name.to_string(), day.clone())).copied().unwrap_or(0);
     for window in [Window::Day, Window::Week, Window::Month] {
         let token_limit = budget.tokens(window);
         let cost_limit = budget.cost(window);
         if token_limit.is_none() && cost_limit.is_none() {
             continue;
         }
-        let (used, cost) = snap.spent_in(name, window);
+        let (base, cost) = snap.committed_spent_in(name, window);
+        let (tokens, micros) = pending_in(&state, name, window, now);
+        let used = base + tokens;
+        let cost = cost + micros as f64 / 1_000_000.0;
         let (_, reset) = window.bounds(now);
         let refuse = |message: String| {
             crate::gateway::access::RequestLimitRefusal::limited(
@@ -392,12 +393,10 @@ pub(crate) fn reserve_from_snapshot(
             }
         }
     }
-    *map.entry((name.to_string(), day.clone())).or_insert(0) += estimate;
-    Ok(Some(Reservation::new(name, day, estimate, routed)))
+    *state.inflight.entry((name.to_string(), day.clone())).or_insert(0) += estimate;
+    Ok(Some(Reservation { name: name.to_string(), day, estimate, routed, ticket }))
 }
 
-#[cfg(test)]
-#[cfg(test)]
 #[cfg(test)]
 /// 回冲：把这次的预扣从在途里扣掉，记入实际用量（读不到用量按预扣额记）与费用（能计价才记）。
 pub(crate) fn settle(conn: &Connection, reservation: &Reservation, actual: Option<i64>) {
@@ -407,6 +406,7 @@ pub(crate) fn settle(conn: &Connection, reservation: &Reservation, actual: Optio
 /// 同 [`settle`]，另记这次的费用（美元）。
 #[cfg(test)]
 pub(crate) fn settle_with_cost(conn: &Connection, reservation: &Reservation, actual: Option<i64>, cost: Option<f64>) {
+    if reservation.ticket.submitted.swap(true, std::sync::atomic::Ordering::AcqRel) { return; }
     release_reservation_inflight(reservation);
     let charged = actual.unwrap_or(reservation.estimate).max(0);
     if init(conn).is_err() {
@@ -682,60 +682,8 @@ pub(crate) fn settle_from_meter(
     meter: &mut UsageMeter,
     success: bool,
 ) {
-    let actual = meter.finish().or(if success { None } else { Some(0) });
-    let (input, output) = meter.parts();
-    let semantics = meter.input_semantics_str();
-    let cache_read = meter.cache_read();
-    let cache_write = meter.cache_write();
-    let cache_write_1h = meter.cache_write_1h().unwrap_or(0);
-    let tool = meter.tool().unwrap_or(0);
-    let has_usage = meter.has_usage();
-    let routed = reservation.routed.lock().ok().and_then(|cell| cell.clone());
-    release_reservation_inflight(&reservation);
-    let charged = actual.unwrap_or(reservation.estimate).max(0);
-    record_pending_spend(&reservation.name, &reservation.day, charged, 0);
-    crate::gateway::route_log::submit_db_op(&db, move |conn| {
-        let cost = match (routed, has_usage) {
-            (Some(target), true) => {
-                let mut resolver = crate::pricing::PriceResolver::load(conn);
-                resolver
-                    .price_request(&crate::pricing::PriceRequest {
-                        platform: &target.platform,
-                        model: Some(&target.model),
-                        upstream_model: None,
-                        served_model: None,
-                        connection_id: Some(target.connection_id.as_str()),
-                        input_semantics: semantics,
-                        input: Some(input.unwrap_or(0)),
-                        output: Some(output.unwrap_or(0)),
-                        cache_read,
-                        cache_write,
-                        cache_write_1h,
-                        reasoning: 0,
-                        tool,
-                        at: chrono::Utc::now(),
-                    })
-                    .cost
-            }
-            _ => None,
-        };
-        let micros = cost
-            .map(|c| (c.max(0.0) * 1_000_000.0).round() as i64)
-            .unwrap_or(0);
-        if init(conn).is_ok() {
-            let _ = conn.execute(
-                "INSERT INTO gateway_key_tokens(name, day, spent, cost_micros) VALUES(?1, ?2, ?3, ?4)
-                 ON CONFLICT(name, day) DO UPDATE SET spent = spent + excluded.spent, cost_micros = cost_micros + excluded.cost_micros",
-                rusqlite::params![reservation.name, reservation.day, charged, micros],
-            );
-        }
-        let res_name = reservation.name.clone();
-        let res_day = reservation.day.clone();
-        Some(Box::new(move || {
-            finish_pending_spend(&res_name, &res_day, charged, 0);
-            crate::gateway::runtime_state::invalidate_global();
-        }))
-    });
+    super::settlement::submit(reservation, db, meter, success);
+
 }
 
 #[cfg(test)]
@@ -1053,3 +1001,7 @@ mod tests {
         assert!((cost2 - 0.6).abs() < 1e-4, "免费连接不应累加费用：{cost2} (day={day})");
     }
 }
+
+#[cfg(test)]
+#[path = "budget_reliability_tests.rs"]
+mod reliability_tests;

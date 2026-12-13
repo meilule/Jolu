@@ -1,13 +1,14 @@
-import { useState } from "react"
-import { useI18n } from "@/i18n"
-import { api, isTauri, type QuotaExtrasInput } from "@/lib/api"
-import { quotaExtrasKindForUrl, type QuotaExtrasKind } from "@/lib/providerCatalog"
 import { useToast } from "@/components/ui/Toast"
+import { useI18n } from "@/i18n"
 import { Icon } from "@/icons"
-import { Collapse } from "@/motion"
-import { Button, Input } from "@/ui"
+import { api,isTauri,type QuotaExtrasInput } from "@/lib/api"
+import { quotaExtrasKindForUrl,type QuotaExtrasKind } from "@/lib/providerCatalog"
+import { providersApi } from "@/lib/providersApi"
 import { cn } from "@/lib/utils"
+import { Collapse } from "@/motion"
 import type { Connection } from "@/types"
+import { Button,Input } from "@/ui"
+import { useState } from "react"
 
 export interface QuotaExtrasDraft {
   idField: string
@@ -209,7 +210,7 @@ export function QuotaExtrasSection({
     setError(null)
     try {
       if (kind === "volcengine") {
-        await api.setConnectionQuotaExtras(account.id, {
+        await providersApi.setConnectionQuotaExtras(account.id, {
           kind: "volcengine",
           access_key_id: idField.trim(),
           secret_access_key: secretField.trim(),
@@ -217,7 +218,7 @@ export function QuotaExtrasSection({
         setIdField("")
         setSecretField("")
       } else if (kind === "tencent") {
-        await api.setConnectionQuotaExtras(account.id, {
+        await providersApi.setConnectionQuotaExtras(account.id, {
           kind: "tencent",
           secret_id: idField.trim(),
           secret_key: secretField.trim(),
@@ -225,7 +226,7 @@ export function QuotaExtrasSection({
         setIdField("")
         setSecretField("")
       } else {
-        await api.setConnectionQuotaExtras(account.id, {
+        await providersApi.setConnectionQuotaExtras(account.id, {
           kind: "stepfun",
           paste: stepPaste.trim(),
         })
@@ -245,7 +246,7 @@ export function QuotaExtrasSection({
     setClearing(true)
     setError(null)
     try {
-      await api.setConnectionQuotaExtras(account.id, { kind: "clear" })
+      await providersApi.setConnectionQuotaExtras(account.id, { kind: "clear" })
       toast.success(t("已清除套餐额度凭据"))
       onChanged()
     } catch (reason) {

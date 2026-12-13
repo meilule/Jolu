@@ -1,0 +1,72 @@
+{
+  "quota": {
+    "state": "ok",
+    "windows": [
+      {
+        "key": "day",
+        "window_name": "Daily",
+        "used_percent": null,
+        "amount_text": null,
+        "resets_at": null
+      }
+    ],
+    "plan": null
+  },
+  "observed": {
+    "state": "observed",
+    "windows": [],
+    "observed_at_ms": 123,
+    "reason": "fixture"
+  },
+  "balance": {
+    "state": "ok",
+    "balance": 0.0,
+    "currency": "USD",
+    "used": null
+  },
+  "status": {
+    "state": "waiting",
+    "detection": null,
+    "message": null,
+    "login_url": null
+  },
+  "connection": {
+    "edition": null,
+    "account_email": null,
+    "service": null,
+    "id": "fixture",
+    "platform": "claude",
+    "kind": "api",
+    "name": "Fixture",
+    "label": "",
+    "masked": "****",
+    "status": "connected",
+    "last_sync_text": null,
+    "base_url": null,
+    "model": null,
+    "effort": null,
+    "context_1m": null,
+    "protocol": null,
+    "serve_enabled": false,
+    "slug": null,
+    "pool_slug": null,
+    "pool_rank": 0,
+    "auto_checkin": true,
+    "unredacted": false,
+    "billing_mode": "auto",
+    "price_multiplier": 1.0,
+    "budget_action": "alert",
+    "has_quota_extras": false
+  },
+  "newConnection": {
+    "platform": "claude",
+    "kind": "api",
+    "name": "Fixture",
+    "secret": null,
+    "base_url": null,
+    "model": null,
+    "context_1m": null,
+    "serve": false,
+    "models": null
+  }
+}

@@ -401,3 +401,6 @@ pub fn validate_remote(
         _ => Err("当前平台或接入方式尚未支持".into()),
     }
 }
+
+#[cfg(test)]
+mod contract_tests;

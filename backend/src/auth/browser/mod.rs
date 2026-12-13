@@ -874,3 +874,6 @@ mod tests {
         assert!(pending.poll().unwrap_or_else(|reason|panic!("{platform} initial poll: {reason}")).is_none());
     }
 }
+
+#[cfg(test)]
+mod contract_tests;

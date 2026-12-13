@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { intlLocale as currentIntlLocale, translateDynamic, useI18n } from "@/i18n"
 import { EVENTS } from "@/lib/events"
-import { api, invoke, isTauri, listenEvent } from "@/lib/api"
+import { invoke, isTauri, listenEvent } from "@/lib/api"
 import { checkinApi, type CheckinRecordDto, type CheckinUpdate } from "@/lib/checkinApi"
 import { demoCheckinApi } from "@/mock/checkin"
 import {
@@ -26,7 +26,7 @@ import { PlatformLogo } from "@/components/brand/PlatformLogo"
 import { useAccountSelection, type AccountSelection } from "@/hooks/useAccountSelection"
 import { AccountBatchToolbar, BatchAccountDeleteDialog, type BatchAccountTarget } from "@/components/providers/AccountBatchControls"
 import { removeAccounts, type BatchAccountDeleteResult } from "@/lib/accountActions"
-
+import { providersApi } from "@/lib/providersApi"
 type Activity = { kind: "refresh" | "claim"; done: number; total: number; name: string } | null
 type CouponFilter = "all" | "ready" | "claimed" | "auto"
 type LogFilter = "all" | "today" | "errors" | "history"
@@ -168,7 +168,7 @@ export function CheckinView({ active = true, visible = true }: { active?: boolea
               try { update = await checkinSource.status(account.id) }
               catch { update = failedUpdate(account, t("签到状态读取失败，请重新查询")) }
               if (notify && alive.current && activeRef.current && update.account_key !== null) {
-                try { await api.connectionQuota(account.id, true) } catch { /* 额度区独立展示查询失败 */ }
+                try { await providersApi.connectionQuota(account.id, true) } catch { /* 额度区独立展示查询失败 */ }
               }
               if (!alive.current) return
               rows = applyCheckinUpdate(rows, update)
@@ -367,7 +367,7 @@ export function CheckinView({ active = true, visible = true }: { active?: boolea
     setRemoving(true)
     setRemoveError(null)
     try {
-      await api.removeConnection(account.id)
+      await providersApi.removeConnection(account.id)
       if (!alive.current) return
       setAccounts((rows) => rows.filter((row) => row.id !== account.id))
       removingAccountRef.current = null
@@ -399,7 +399,7 @@ export function CheckinView({ active = true, visible = true }: { active?: boolea
     operating.current = true
     setBatchDeleting(true)
     try {
-      const result = await withSuspendInhibit(() => removeAccounts(accepted, api.removeConnection))
+      const result = await withSuspendInhibit(() => removeAccounts(accepted, providersApi.removeConnection))
       if (alive.current) {
         const deleted = new Set(result.deletedIds)
         setAccounts((rows) => rows.filter((row) => !deleted.has(row.id)))

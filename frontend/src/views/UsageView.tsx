@@ -1,29 +1,29 @@
 import { ContentTransition } from "@/components/ui/LoadingSurface"
-import { useEffect, useState } from "react"
-import { CalendarDays } from "lucide-react"
-import { i18nKey, useI18n } from "@/i18n"
-import { api, isTauri, type StatsCallPageDto, type StatsFilterDto, type StatsModelRowDto, type StatsTrendBucketDto } from "@/lib/api"
-import { collectionWarning, dateKey, localZone, rangeLabel, rangeToMillis, todayRange, utcOffsetLabel, zoneName, type DateRange } from "@/lib/usageStats"
-import { useCostFx } from "@/lib/costCurrency"
-import { UNATTRIBUTED_ACCOUNT, accountsFor, keepApplicable } from "@/lib/usageFilters"
-import { useConnections } from "@/hooks/useConnections"
-import { useSettings } from "@/hooks/useSettings"
-import { useStatsQuery } from "@/hooks/useStatsQuery"
-import { useCollectionStatus } from "@/hooks/useCollectionStatus"
-import { useMainContextReport } from "@/hooks/useMainContextReport"
-import { demoActivity, demoBudgetStatus, demoCalls, demoOverview } from "@/mock/usageStats"
 import { useToast } from "@/components/ui/Toast"
 import { AnalysisPanel } from "@/components/usage/AnalysisPanel"
 import { CallsPanel } from "@/components/usage/CallsPanel"
 import { DateRangeDialog } from "@/components/usage/DateRangeDialog"
 import { OverviewPanel } from "@/components/usage/OverviewPanel"
-import { PricingDialog, type PricingDialogTab } from "@/components/usage/PricingDialog"
+import { PricingDialog,type PricingDialogTab } from "@/components/usage/PricingDialog"
 import {
-  ALL, AccountFilter, EmptyCard, ErrorNotice, FilterTrigger, LoadingCard, MenuFilter, RefreshButton, ResetButton, providerOptions,
+ALL,AccountFilter,EmptyCard,ErrorNotice,FilterTrigger,LoadingCard,MenuFilter,RefreshButton,ResetButton,providerOptions,
 } from "@/components/usage/usageControls"
-import { Banner, Button, Input, PageActions, PageTabs, Tabs } from "@/ui"
+import { useCollectionStatus } from "@/hooks/useCollectionStatus"
+import { useConnections } from "@/hooks/useConnections"
+import { useMainContextReport } from "@/hooks/useMainContextReport"
+import { useSettings } from "@/hooks/useSettings"
+import { useStatsQuery } from "@/hooks/useStatsQuery"
+import { i18nKey,useI18n } from "@/i18n"
 import type { IconName } from "@/icons"
+import { api,isTauri,type StatsCallPageDto,type StatsFilterDto,type StatsModelRowDto,type StatsTrendBucketDto } from "@/lib/api"
+import { useCostFx } from "@/lib/costCurrency"
+import { UNATTRIBUTED_ACCOUNT,accountsFor,keepApplicable } from "@/lib/usageFilters"
+import { collectionWarning,dateKey,localZone,rangeLabel,rangeToMillis,todayRange,utcOffsetLabel,zoneName,type DateRange } from "@/lib/usageStats"
+import { demoActivity,demoBudgetStatus,demoCalls,demoOverview } from "@/mock/usageStats"
 import type { PlatformId } from "@/types"
+import { Banner,Button,Input,PageActions,PageTabs,Tabs } from "@/ui"
+import { CalendarDays } from "lucide-react"
+import { useEffect,useState } from "react"
 
 export type UsageTab = "overview" | "analysis" | "calls"
 
@@ -137,6 +137,7 @@ export function UsageView({ active, request, onOpenSession }: {
     () => demoCalls(Date.now(), page),
     platform,
     active && tab === "calls",
+    "stats-calls:" + JSON.stringify([range, platform, accounts, model, status, search, billingScope]),
   )
 
   const changePlatform = (next: PlatformId | null) => {

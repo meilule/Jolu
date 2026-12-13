@@ -1,13 +1,14 @@
-import { useCallback, useEffect, useState } from "react"
-import { i18nKey, t, useI18n } from "@/i18n"
-import { api, isTauri, type PricingOverrideDto, type UpstreamPricingSyncResultDto } from "@/lib/api"
 import { SelectField } from "@/components/ui/SelectField"
 import { useToast } from "@/components/ui/Toast"
+import { i18nKey,t,useI18n } from "@/i18n"
 import { Icon } from "@/icons"
-import { Collapse } from "@/motion"
-import { Button, Input } from "@/ui"
+import { api,isTauri,type PricingOverrideDto,type UpstreamPricingSyncResultDto } from "@/lib/api"
+import { providersApi } from "@/lib/providersApi"
 import { cn } from "@/lib/utils"
+import { Collapse } from "@/motion"
 import type { Connection } from "@/types"
+import { Button,Input } from "@/ui"
+import { useCallback,useEffect,useState } from "react"
 
 export type BillingMode = "auto" | "api" | "subscription" | "free"
 
@@ -100,7 +101,7 @@ export function BillingEditSection({
     setSyncError(null)
     try {
       const discount = billingMode === "free" ? 1 : parsed.value
-      const result = await api.connectionSyncUpstreamPricing(account.id, group ?? null, discount)
+      const result = await providersApi.connectionSyncUpstreamPricing(account.id, group ?? null, discount)
       setSyncResult(result)
       toast.success(t("上游价目同步完成"), result.note)
       await loadOverrides()

@@ -180,7 +180,7 @@ fn prune_route_tables(conn: &Connection) {
 type Db = std::sync::Arc<std::sync::Mutex<Connection>>;
 type Job = Box<dyn FnOnce() + Send>;
 pub(crate) type AfterCommit = Box<dyn FnOnce() + Send>;
-pub(crate) type DbOpFn = Box<dyn FnOnce(&Connection) -> Option<AfterCommit> + Send>;
+pub(crate) type DbOpFn = Box<dyn FnOnce(&Connection) -> rusqlite::Result<Option<AfterCommit>> + Send>;
 
 const WRITER_QUEUE_CAP: usize = 4096;
 const BATCH_MAX_JOBS: usize = 32;
@@ -284,9 +284,11 @@ fn execute_batch(batch: Vec<BatchItem>) {
             }
             continue;
         };
+        let inserts = matches!(head, BatchItem::RouteInsert { .. });
         let mut group = vec![head];
         while let Some(next) = items.peek() {
-            if target_db(next).is_some_and(|other| std::sync::Arc::ptr_eq(&db, other)) {
+            if inserts && matches!(next, BatchItem::RouteInsert { .. })
+                && target_db(next).is_some_and(|other| std::sync::Arc::ptr_eq(&db, other)) {
                 group.push(items.next().expect("peeked"));
             } else {
                 break;
@@ -296,89 +298,45 @@ fn execute_batch(batch: Vec<BatchItem>) {
     }
 }
 
-fn execute_db_group(db: &Db, group: Vec<BatchItem>) {
-    let conn = match db.lock() {
-        Ok(conn) => conn,
-        Err(error) => {
-            eprintln!("[路由流水] 数据库锁不可用，批量写入跳过：{error}");
-            for item in group {
-                if let BatchItem::RouteInsert { seq, tracked_client_key: Some(_), .. } = item {
-                    clear_pending_ok(&[seq]);
-                }
-            }
-            return;
-        }
-    };
-
+fn execute_db_group(db: &Db, group: Vec<BatchItem>) -> bool {
+    let pending_seqs: Vec<u64> = group.iter().filter_map(|item| match item {
+        BatchItem::RouteInsert { seq, tracked_client_key: Some(_), .. } => Some(*seq),
+        _ => None,
+    }).collect();
     let mut after_commit: Vec<AfterCommit> = Vec::new();
-    let mut pending_seqs: Vec<u64> = Vec::new();
-    let mut route_writes = 0u32;
-
-    let run_items = |conn_ref: &Connection,
-                     group: Vec<BatchItem>,
-                     route_writes: &mut u32,
-                     pending_seqs: &mut Vec<u64>,
-                     after_commit: &mut Vec<AfterCommit>| {
+    let result = (|| -> rusqlite::Result<()> {
+        let conn = db.lock().map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let tx = conn.unchecked_transaction()?;
+        let mut route_writes = 0;
         for item in group {
             match item {
-                BatchItem::RouteInsert {
-                    ts,
-                    entry,
-                    slot,
-                    seq,
-                    tracked_client_key,
-                    ..
-                } => {
-                    if tracked_client_key.is_some() {
-                        pending_seqs.push(seq);
-                    }
-                    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        insert_row_with_prune(
-                            conn_ref,
-                            ts,
-                            entry.borrowed(),
-                            entry.masked_count,
-                            entry.warned_count,
-                            entry.mask_record_id,
-                            false,
-                        )
-                    }));
-                    if let Ok(Some(id)) = res {
-                        slot.set(id);
-                        *route_writes += 1;
-                    }
+                BatchItem::RouteInsert { ts, entry, slot, .. } => {
+                    let id = insert_row_with_prune(&tx, ts, entry.borrowed(), entry.masked_count,
+                        entry.warned_count, entry.mask_record_id, false).ok_or(rusqlite::Error::InvalidQuery)?;
+                    after_commit.push(Box::new(move || slot.set(id)));
+                    route_writes += 1;
                 }
                 BatchItem::DbOp { op, .. } => {
-                    if let Ok(Some(cb)) =
-                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| op(conn_ref)))
-                    {
-                        after_commit.push(cb);
-                    }
+                    let callback = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| op(&tx)))
+                        .map_err(|_| rusqlite::Error::InvalidQuery)??;
+                    if let Some(callback) = callback { after_commit.push(callback); }
                 }
-                BatchItem::Custom(_) | BatchItem::Flush(_) => {}
+                _ => {}
             }
         }
-        if *route_writes > 0 && bump_route_writes_and_should_prune(*route_writes) {
-            prune_route_tables(conn_ref);
-        }
-    };
-
-    match conn.unchecked_transaction() {
-        Ok(tx) => {
-            run_items(&tx, group, &mut route_writes, &mut pending_seqs, &mut after_commit);
-            if let Err(error) = tx.commit() {
-                eprintln!("[路由流水] 批量事务提交失败：{error}");
-            }
-        }
-        Err(_) => {
-            run_items(&conn, group, &mut route_writes, &mut pending_seqs, &mut after_commit);
-        }
-    }
-    drop(conn);
+        tx.commit()?;
+        if route_writes > 0 && bump_route_writes_and_should_prune(route_writes) { prune_route_tables(&conn); }
+        Ok(())
+    })();
     clear_pending_ok(&pending_seqs);
-    for cb in after_commit {
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(cb));
+    if let Err(error) = result {
+        eprintln!("[路由流水] 批量事务失败，未发布行号或成功回调：{error}");
+        return false;
     }
+    for callback in after_commit {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(callback));
+    }
+    true
 }
 
 fn clear_pending_ok(seqs: &[u64]) {
@@ -395,7 +353,7 @@ fn enqueue_item(item: BatchItem) {
         Some(tx) => match tx.try_send(item) {
             Ok(()) => {}
             Err(std::sync::mpsc::TrySendError::Full(item)) => {
-                eprintln!("[路由流水] 写入队列已满（上限 {WRITER_QUEUE_CAP}），本次写入降级直写/丢弃");
+                eprintln!("[路由流水] 写入队列已满（上限 {WRITER_QUEUE_CAP}），本次写入丢弃");
                 if let BatchItem::RouteInsert { seq, tracked_client_key: Some(_), .. } = &item {
                     clear_pending_ok(&[*seq]);
                 }
@@ -411,10 +369,10 @@ pub(crate) fn submit(job: impl FnOnce() + Send + 'static) {
     enqueue_item(BatchItem::Custom(Box::new(job)));
 }
 
-/// 把同一把 DB 的写操作排进批处理写入器（每批最多 32 条或 50ms 合并为一个 SQLite 事务）。
+/// 把 DB 操作排进后台写入器，每项独立提交，提交成功后执行其回调。
 pub(crate) fn submit_db_op(
     db: &Db,
-    op: impl FnOnce(&Connection) -> Option<AfterCommit> + Send + 'static,
+    op: impl FnOnce(&Connection) -> rusqlite::Result<Option<AfterCommit>> + Send + 'static,
 ) {
     enqueue_item(BatchItem::DbOp {
         db: db.clone(),
@@ -425,6 +383,7 @@ pub(crate) fn submit_db_op(
 /// 等写入队列里此前提交的任务全部执行完并提交事务。测试在读数据库断言之前调用。
 #[cfg(test)]
 pub(crate) fn flush() {
+    super::settlement::flush();
     if let Some(tx) = writer_sender() {
         let (ack_tx, ack_rx) = std::sync::mpsc::channel();
         if tx.send(BatchItem::Flush(ack_tx)).is_ok() {
@@ -585,18 +544,10 @@ pub(crate) fn queue_unfinished_mark(
     notify: impl FnOnce(StreamEnd) + Send + 'static,
 ) {
     submit_db_op(db, move |conn| {
-        let id = row.get()?;
-        match mark_unfinished(conn, id, end) {
-            Ok(true) => {
-                eprintln!("[路由流水] 流式响应没有读完，第 {id} 行改判为 {}", end.result());
-                Some(Box::new(move || notify(end)))
-            }
-            Ok(false) => None,
-            Err(error) => {
-                eprintln!("[路由流水] 改判失败：{error}");
-                None
-            }
-        }
+        let Some(id) = row.get() else { return Ok(None) };
+        if mark_unfinished(conn, id, end)? {
+            Ok(Some(Box::new(move || notify(end))))
+        } else { Ok(None) }
     });
 }
 
@@ -1724,11 +1675,11 @@ mod tests {
             slots.push(slot);
         }
         submit_db_op(&db, |conn| {
-            let _ = conn.execute(
+            conn.execute(
                 "UPDATE connections SET status = 'invalid' WHERE id = 'c-batch'",
                 [],
-            );
-            None
+            )?;
+            Ok(None)
         });
         flush();
 
@@ -1744,3 +1695,7 @@ mod tests {
         assert_eq!(status, "invalid");
     }
 }
+
+#[cfg(test)]
+#[path = "route_log_transaction_tests.rs"]
+mod transaction_tests;

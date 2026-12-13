@@ -129,6 +129,10 @@ import {
   UsersRound,
   Wallet,
   X,
+  EyeClosed,
+  Mail,
+  ScanEye,
+  Ticket,
 } from "lucide-react"
 import type { LucideIcon } from "lucide-react"
 
@@ -140,6 +144,10 @@ import type { LucideIcon } from "lucide-react"
  * （`next` / `prev` / `expand` / `collapse`）。
  */
 export const UI_ICONS = {
+  mail: Mail,
+  subscription: Ticket,
+  privacyInspect: ScanEye,
+  privacyHide: EyeClosed,
   // ── 关闭、窗口与方向 ──
   close: X,
   minimize: Minus,
