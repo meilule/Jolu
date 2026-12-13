@@ -12,11 +12,11 @@
 
 正式发行仓库为 [meilule/Jolu](https://github.com/meilule/Jolu)。应用更新端点在 `backend/tauri.conf.json`，更新包下载地址由 `scripts/release/release-assets.mjs` 生成，并由 `scripts/release/verify-release.mjs` 限定为该仓库；迁移仓库时须同步修改这三处。工作流跟随当前检出的仓库发布，更新签名继续使用原有密钥。
 
-- 发行由手动操作或 `v*` 标签触发。PR 与 `main` 推送运行 `.github/workflows/quality.yml`，Windows 上分别执行前端和 Rust 检查，汇总检查为 `Quality / gate`。发行工作流复用这些检查并等待全部成功。
+- `main` 的每次推送先通过 `.github/workflows/quality.yml` 质量门禁，再自动使用一个新的 `vX.Y.Z` 标签和同名 GitHub Release 打包发行，上传该版本的安装包、签名与 `latest.json`。PR 单独运行 `quality.yml`，Windows 上分别执行前端和 Rust 检查，汇总检查为 `Quality / gate`。
 - 每次发行使用独立的 `vX.Y.Z` 标签和同名 GitHub Release，上传该版本的安装包、签名与 `latest.json`。
 - 版本号取 `backend/tauri.conf.json`、已有 `vX.Y.Z` 标签与已公开发行版中的最高版本，再按上述规则递增（草稿不参与）（`scripts/release/next-release-version.mjs`）。构建时以 `--config` 注入版本号，不改写仓库里的配置文件。
-- 维护者手动推送 `v*` 标签时，标签必须与 `backend/tauri.conf.json` 的版本一致，工作流按该版本发行。也可以用 `gh workflow run release.yml --ref vX.Y.Z` 对已有标签重新触发。发行标签不应强制改指向或复用到别的提交。
-- 普通提交使用正常提交信息，由工作流触发条件控制发行。
+- 维护者也可手动点击 `workflow_dispatch` 触发，或手动推送 `v*` 标签（须与 `backend/tauri.conf.json` 版本一致，也可使用 `gh workflow run release.yml --ref vX.Y.Z` 对已有标签重新触发）。发行标签不应强制改指向或复用到别的提交。
+- 只改文档或工具、无需发版的提交，可在提交信息中加入 `[skip ci]` 跳过。
 
 ## 流程与校验
 

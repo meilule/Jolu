@@ -14,11 +14,13 @@ function section(text, heading, indent) {
   return lines.slice(start + 1, end < 0 ? undefined : end).join("\n")
 }
 
-test("release triggers require an explicit manual run or version tag", () => {
+test("release triggers run on main pushes, version tags and manual runs", () => {
   const triggers = section(release, "on", 0)
+  const push = section(triggers, "push", 2)
   assert.match(triggers, /workflow_dispatch:/)
-  assert.match(section(triggers, "push", 2), /tags: \[['"]v\*['"]\]/)
-  assert.doesNotMatch(triggers, /branches:|pull_request:/)
+  assert.match(push, /branches: \[main\]/)
+  assert.match(push, /tags: \[['"]v\*['"]\]/)
+  assert.doesNotMatch(triggers, /pull_request:/)
 })
 
 test("release preparation waits for the reusable quality workflow", () => {
@@ -27,11 +29,11 @@ test("release preparation waits for the reusable quality workflow", () => {
   assert.match(section(release, "build", 2), /needs: prepare/)
 })
 
-test("quality checks cover pull requests, main pushes and workflow calls", () => {
+test("quality checks cover pull requests and workflow calls", () => {
   const triggers = section(quality, "on", 0)
   assert.match(triggers, /pull_request:/)
-  assert.match(triggers, /branches: \[main\]/)
   assert.match(triggers, /workflow_call:/)
+  assert.doesNotMatch(triggers, /push:/)
   assert.match(quality, /ARCHITECTURE_BASE_SHA:/)
   for (const job of ["frontend", "rust"]) {
     const body = section(quality, job, 2)
