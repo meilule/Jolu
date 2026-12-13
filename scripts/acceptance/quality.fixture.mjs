@@ -1,5 +1,5 @@
-import React from '/node_modules/.vite/deps/react.js'
-import ReactDOM from '/node_modules/.vite/deps/react-dom_client.js'
+import React from 'react'
+import ReactDOM from 'react-dom/client'
 import { useLiveQuery } from '/src/hooks/useLiveQuery.ts'
 import { queryCache } from '/src/lib/queryCache.ts'
 import { AccountsPanel } from '/src/components/providers/AccountsPanel.tsx'

@@ -704,14 +704,38 @@ mod tests {
 
     #[test]
     fn resolves_uv_tool_for_kimi_v1() {
+        let dir = std::env::temp_dir().join(format!(
+            "jolu-uv-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let uv_dir = dir.join(".local").join("bin");
+        std::fs::create_dir_all(&uv_dir).unwrap();
+        let uv_bin = uv_dir.join(exe_name("uv"));
+        std::fs::write(&uv_bin, b"").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&uv_bin, std::fs::Permissions::from_mode(0o755));
+        }
+
         let spec = super::super::version::spec_for("kimi").unwrap();
-        let home = Path::new("C:/Users/demo");
-        let bin = Path::new("C:/Users/demo/.local/share/uv/tools/kimi-cli/Scripts/kimi.exe");
-        let (plan, note, src) = resolve_plan(spec, bin, Some("1.50.0"), home);
+        let bin = dir
+            .join(".local")
+            .join("share")
+            .join("uv")
+            .join("tools")
+            .join("kimi-cli")
+            .join("Scripts")
+            .join(exe_name("kimi"));
+        let (plan, note, src) = resolve_plan(spec, &bin, Some("1.50.0"), &dir);
         let plan = plan.expect("uv tool 路径应识别为 uv 更新");
         assert_eq!(plan.via, "uv");
         assert_eq!(plan.shown, "uv tool upgrade kimi-cli");
         assert!(note.contains("uv"));
         assert_eq!(src, LatestSource::PyPi("kimi-cli".into()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

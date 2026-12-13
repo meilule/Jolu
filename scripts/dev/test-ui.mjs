@@ -9,12 +9,30 @@ const frontend = fileURLToPath(new URL('../../frontend/', import.meta.url))
 let server, browser, page
 const errors = []
 try {
-  server = await createServer({root: frontend, configFile: frontend + 'vite.config.ts', server: {host: '127.0.0.1', port: 0, open: false, hmr: false}})
+  const fixture = await readFile(new URL('../acceptance/quality.fixture.mjs', import.meta.url), 'utf8')
+  const fixtureId = '/__quality_fixture.mjs'
+  const resolvedFixtureId = '\0quality-fixture.mjs'
+  server = await createServer({
+    root: frontend,
+    configFile: frontend + 'vite.config.ts',
+    ...(process.env.JOLU_UI_TEST_CACHE_DIR ? {cacheDir: process.env.JOLU_UI_TEST_CACHE_DIR} : {}),
+    optimizeDeps: {include: ['react', 'react-dom/client']},
+    plugins: [{
+      name: 'jolu-quality-fixture',
+      resolveId(id) {
+        if (id === fixtureId) return resolvedFixtureId
+      },
+      load(id) {
+        if (id === resolvedFixtureId) return fixture
+      },
+    }],
+    server: {host: '127.0.0.1', port: 0, open: false, hmr: false},
+  })
   await server.listen()
   const address = server.httpServer.address()
   const base = 'http://127.0.0.1:' + address.port
   browser = await chromium.launch({headless: true})
-  page = await browser.newPage({viewport: {width: 1440, height: 1100}, reducedMotion: 'reduce'})
+  page = await browser.newPage({viewport: {width: 1440, height: 1100}, locale: 'zh-CN', reducedMotion: 'reduce'})
   page.on('pageerror', error => errors.push(error.message))
   await page.addInitScript(() => {
     window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {unregisterListener: () => {}}
@@ -23,9 +41,7 @@ try {
       throw new Error('unexpected native command ' + command)
     }, transformCallback: () => 1, unregisterCallback: () => {}}
   })
-  const fixture = await readFile(new URL('../acceptance/quality.fixture.mjs', import.meta.url), 'utf8')
-  await page.route('**/__quality_fixture', route => route.fulfill({contentType: 'application/javascript', body: fixture}))
-  await page.route('**/__quality', route => route.fulfill({contentType: 'text/html', body: '<div id="root"></div><script type="module">import RefreshRuntime from "/@react-refresh"; RefreshRuntime.injectIntoGlobalHook(window); window.$RefreshReg$=()=>{}; window.$RefreshSig$=()=>type=>type; window.__vite_plugin_react_preamble_installed__=true; await import("/__quality_fixture");</script>'}))
+  await page.route('**/__quality', route => route.fulfill({contentType: 'text/html', body: '<div id="root"></div><script type="module">import RefreshRuntime from "/@react-refresh"; RefreshRuntime.injectIntoGlobalHook(window); window.$RefreshReg$=()=>{}; window.$RefreshSig$=()=>type=>type; window.__vite_plugin_react_preamble_installed__=true; await import("/__quality_fixture.mjs");</script>'}))
   await page.goto(base + '/__quality')
   await page.waitForFunction(() => !!window.fixture)
   const call = (method, ...args) => page.evaluate(([method, args]) => window.fixture[method](...args), [method, args])
