@@ -57,6 +57,10 @@ const DESKTOP_VSCODE: &[DesktopVariant] = &[
     DesktopVariant { display_prefix: "Microsoft Visual Studio Code", winget_id: "Microsoft.VisualStudioCode" },
 ];
 
+const DESKTOP_ANTIGRAVITY: &[DesktopVariant] = &[
+    DesktopVariant { display_prefix: "Antigravity", winget_id: "Google.Antigravity" },
+];
+
 /// 支持探测版本的 Agent 清单（含 CLI 与桌面客户端）。顺序即界面展示顺序。
 pub(crate) const CLI_SPECS: &[CliSpec] = &[
     CliSpec {
@@ -104,6 +108,17 @@ pub(crate) const CLI_SPECS: &[CliSpec] = &[
         updatable: true,
     },
     CliSpec {
+        agent: "openclaw",
+        name: "OpenClaw",
+        bin: "openclaw",
+        npm: &["openclaw"],
+        brew: &[],
+        pypi: None,
+        desktop: &[],
+        needs_postinstall: false,
+        updatable: true,
+    },
+    CliSpec {
         agent: "antigravity",
         name: "Antigravity CLI",
         bin: "agy",
@@ -113,6 +128,17 @@ pub(crate) const CLI_SPECS: &[CliSpec] = &[
         desktop: &[],
         needs_postinstall: false,
         updatable: true,
+    },
+    CliSpec {
+        agent: "antigravity-desktop",
+        name: "Antigravity",
+        bin: "",
+        npm: &[],
+        brew: &[],
+        pypi: None,
+        desktop: DESKTOP_ANTIGRAVITY,
+        needs_postinstall: false,
+        updatable: false,
     },
     CliSpec {
         agent: "zcode",

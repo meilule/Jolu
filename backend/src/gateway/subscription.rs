@@ -26,13 +26,26 @@ pub(crate) fn record_usage_with_timing(
         .unwrap_or_else(|| format!("{}-{}", now.timestamp_micros(), SEQUENCE.fetch_add(1, Ordering::Relaxed)));
     let usage = &response["usage"];
     let n = |key: &str| usage.get(key).and_then(Value::as_i64).filter(|v| *v >= 0);
+    let ptr = |pointer: &str| usage.pointer(pointer).and_then(Value::as_i64).filter(|v| *v >= 0);
     let cached = if matches!(entry.platform.as_str(), "codex" | "opencode") {
-        usage.pointer("/input_tokens_details/cached_tokens").and_then(Value::as_i64).filter(|v| *v >= 0)
+        ptr("/input_tokens_details/cached_tokens")
     } else { n("cache_read_input_tokens") };
+    let cache_write_1h = ptr("/cache_creation/ephemeral_1h_input_tokens");
+    let cache_write = n("cache_creation_input_tokens")
+        .or_else(|| n("cache_write_input_tokens"))
+        .or_else(|| {
+            let e5m = ptr("/cache_creation/ephemeral_5m_input_tokens");
+            match (e5m, cache_write_1h) {
+                (Some(a), Some(b)) => a.checked_add(b),
+                (Some(a), None) => Some(a),
+                (None, Some(b)) => Some(b),
+                (None, None) => None,
+            }
+        });
     let total = n("total_tokens").or_else(|| {
         let base = n("input_tokens")?.checked_add(n("output_tokens")?)?;
         if matches!(entry.platform.as_str(), "codex" | "opencode") { Some(base) }
-        else { base.checked_add(cached?)?.checked_add(n("cache_creation_input_tokens")?) }
+        else { base.checked_add(cached.unwrap_or(0))?.checked_add(cache_write.unwrap_or(0)) }
     });
     let record = crate::db::RequestRecord {
         platform: entry.platform.clone(), source: "gateway-subscription".into(),
@@ -41,11 +54,15 @@ pub(crate) fn record_usage_with_timing(
         // 以前取结束时间，23:59 开始、00:01 结束的请求两边归到不同的日（P4 审计 D14）
         ts: now.timestamp_millis() - elapsed_ms.max(0), model: response.get("model").and_then(Value::as_str).map(str::to_owned),
         input_tokens: n("input_tokens"), output_tokens: n("output_tokens"), cache_read_tokens: cached,
-        cache_write_tokens: n("cache_creation_input_tokens"), total_tokens: total, effort: None,
+        cache_write_tokens: cache_write, total_tokens: total, effort: None,
     };
     let saved = deps.db.lock().map_err(|_| ()).and_then(|mut conn| {
         // `tool_prompt_tokens`：工具调用提示 Token（目前只有 Gemini 订阅给），进 request_metrics.tool
-        crate::db::insert_gateway_record_with_timing(&mut conn, &record, &entry.connection_id, elapsed_ms, first_token_ms, n("tool_prompt_tokens")).map_err(|_| ())
+        crate::db::insert_gateway_record_with_timing(&mut conn, &record, &entry.connection_id, elapsed_ms, first_token_ms, n("tool_prompt_tokens")).map_err(|_| ())?;
+        if let Some(cw1h) = cache_write_1h.filter(|v| *v > 0) {
+            crate::db::set_cache_write_1h(&conn, &record.source, &record.dedup_key, cw1h).map_err(|_| ())?;
+        }
+        Ok(())
     });
     if saved.is_err() { eprintln!("[网关] 订阅调用已完成，但本次用量记录保存失败"); }
 }
@@ -707,7 +724,7 @@ pub(crate) mod tests {
     fn workbuddy_entry() -> crate::gateway::route::PoolEntry {
         crate::gateway::route::PoolEntry {
             connection_id: "c-wb".into(), slug: "wb".into(), name: "WorkBuddy".into(), platform: "workbuddy".into(),
-            kind: "auth".into(), protocol: "openai".into(), base_url: None, secret: None, account_fp: None, model: None,
+            kind: "auth".into(), protocol: "openai".into(), supported_protocols: vec!["openai".into()], protocol_urls: std::collections::HashMap::new(), base_url: None, secret: None, account_fp: None, model: None,
             status: "connected".into(), unredacted: false,
         }
     }
@@ -843,6 +860,8 @@ data: [DONE]
             platform: "custom".into(),
             kind: "api".into(),
             protocol: "anthropic".into(),
+            supported_protocols: vec!["anthropic".into()],
+            protocol_urls: std::collections::HashMap::new(),
             base_url: Some("https://relay.example.com".into()),
             secret: Some("sk".into()),
             account_fp: None,
@@ -922,6 +941,7 @@ data: [DONE]
         let codex_entry = super::super::route::PoolEntry {
             platform: "codex".into(),
             protocol: "openai".into(),
+            supported_protocols: vec!["openai".into()],
             ..api_entry
         };
         let stream2 = "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_api_2\",\"model\":\"gpt-5\",\"usage\":{\"input_tokens\":100,\"output_tokens\":25,\"input_tokens_details\":{\"cached_tokens\":60}}}}\n\n";
@@ -1085,6 +1105,8 @@ mod start_time_tests {
             platform: "claude".into(),
             kind: "auth".into(),
             protocol: "anthropic".into(),
+            supported_protocols: vec!["anthropic".into()],
+            protocol_urls: std::collections::HashMap::new(),
             base_url: None,
             secret: None,
             account_fp: None,
@@ -1097,5 +1119,71 @@ mod start_time_tests {
         super::record_usage(&deps, &entry, &response, 120_000);
         let ts: i64 = deps.db.lock().unwrap().query_row("SELECT ts FROM requests WHERE source = 'gateway-subscription'", [], |r| r.get(0)).unwrap();
         assert!(ts <= before - 119_000, "两分钟的请求应记在开始时刻：ts={ts} before={before}");
+    }
+
+    #[test]
+    fn record_usage_with_timing_handles_missing_cache_and_nested_cache_creation() {
+        let deps = crate::proxy::test_support::bare_deps();
+        let entry = super::super::route::PoolEntry {
+            connection_id: "c-sub-cw".into(),
+            slug: "s".into(),
+            name: "订阅".into(),
+            platform: "claude".into(),
+            kind: "auth".into(),
+            protocol: "anthropic".into(),
+            supported_protocols: vec!["anthropic".into()],
+            protocol_urls: std::collections::HashMap::new(),
+            base_url: None,
+            secret: None,
+            account_fp: None,
+            model: None,
+            status: "connected".into(),
+            unredacted: false,
+        };
+
+        // 1) 上游缺缓存字段：total_tokens 不得被 ? 变成 None，且缓存保持 unknown
+        let no_cache = serde_json::json!({
+            "id": "msg_no_cache",
+            "model": "claude-sonnet-4-5",
+            "usage": {"input_tokens": 100, "output_tokens": 50}
+        });
+        super::record_usage_with_timing(&deps, &entry, &no_cache, 500, Some(100));
+
+        // 2) 上游缺顶层 cache_creation_input_tokens，仅报嵌套 cache_creation.{ephemeral_5m, ephemeral_1h}
+        let nested_cw = serde_json::json!({
+            "id": "msg_nested_cw",
+            "model": "claude-sonnet-4-5",
+            "usage": {
+                "input_tokens": 80,
+                "output_tokens": 20,
+                "cache_read_input_tokens": 100,
+                "cache_creation": {
+                    "ephemeral_5m_input_tokens": 250,
+                    "ephemeral_1h_input_tokens": 350
+                }
+            }
+        });
+        super::record_usage_with_timing(&deps, &entry, &nested_cw, 800, Some(120));
+
+        let conn = deps.db.lock().unwrap();
+        let r1: (i64, i64, i64, i64, i64, i64, i64) = conn
+            .query_row(
+                "SELECT input_tokens, output_tokens, total_tokens, total_known, cache_read_known, cache_write_known, cache_write_1h_tokens
+                 FROM requests WHERE dedup_key = '8:c-sub-cw:msg_no_cache'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
+            )
+            .unwrap();
+        assert_eq!(r1, (100, 50, 150, 1, 0, 0, 0));
+
+        let r2: (i64, i64, i64, i64, i64, i64, i64) = conn
+            .query_row(
+                "SELECT input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cache_write_1h_tokens, total_tokens, total_known
+                 FROM requests WHERE dedup_key = '8:c-sub-cw:msg_nested_cw'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
+            )
+            .unwrap();
+        assert_eq!(r2, (80, 20, 100, 600, 350, 800, 1));
     }
 }

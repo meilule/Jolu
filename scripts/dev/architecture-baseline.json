@@ -444,7 +444,7 @@
       "file": "components/mcp/McpToolsView.tsx",
       "rule": "max-file-lines",
       "symbol": "file",
-      "ceiling": 619
+      "ceiling": 611
     },
     {
       "file": "components/settings/AboutSection.tsx",
@@ -620,7 +620,7 @@
       "file": "lib/gatewayApi.ts",
       "rule": "max-file-lines",
       "symbol": "file",
-      "ceiling": 648
+      "ceiling": 645
     },
     {
       "file": "lib/islandDemoModel.ts",
@@ -633,12 +633,6 @@
       "rule": "max-file-lines",
       "symbol": "file",
       "ceiling": 659
-    },
-    {
-      "file": "views/AgentsView.tsx",
-      "rule": "max-file-lines",
-      "symbol": "file",
-      "ceiling": 661
     },
     {
       "file": "views/capsule/BotOrbWindow.tsx",
@@ -740,7 +734,7 @@
       "file": "views/GatewayView.tsx",
       "rule": "max-file-lines",
       "symbol": "file",
-      "ceiling": 663
+      "ceiling": 641
     },
     {
       "file": "views/UsageView.tsx",
@@ -806,7 +800,6 @@
     "gateway -> agents",
     "gateway -> app",
     "gateway -> auth",
-    "gateway -> collectors",
     "gateway -> db",
     "gateway -> handoff",
     "gateway -> infra",

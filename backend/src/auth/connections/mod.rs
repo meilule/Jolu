@@ -9,8 +9,13 @@
 //! 只带 `masked`，前端拿不到原值，日志也不打印原值。
 //! 脱敏格式保留前缀与末 4 位，足以区分多个 Key 又不泄露内容。
 
+use std::collections::HashMap;
+
 use rusqlite::{params, Connection as Sql, OptionalExtension};
 use serde::{Deserialize, Serialize};
+
+/// 连接允许的 4 种接口协议（M1）。
+pub const VALID_PROTOCOLS: &[&str] = &["openai", "openai_responses", "anthropic", "gemini"];
 
 
 pub mod store;
@@ -52,8 +57,14 @@ pub struct ConnectionDto {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub context_1m: Option<bool>,
-    /// 自定义供应商的接口协议：openai / anthropic；其他平台为 None
+    /// 自定义供应商的接口协议：openai / openai_responses / anthropic / gemini；其他平台为 None
     pub protocol: Option<String>,
+    /// 连接显式支持的多协议列表（至少 1 项；旧数据 NULL 回退 `[auth_protocol]`）
+    #[serde(default)]
+    pub supported_protocols: Vec<String>,
+    /// 可选分协议端点覆盖（协议 -> Base URL；留空继承主 `base_url`）
+    #[serde(default)]
+    pub protocol_urls: HashMap<String, String>,
     /// 账号汇聚网关：是否进入模型池对外服务。旧连接默认 false，不改变观测行为。
     #[serde(default)]
     pub serve_enabled: bool,
@@ -112,9 +123,15 @@ pub struct NewConnection {
     pub effort: Option<String>,
     #[serde(default)]
     pub context_1m: Option<bool>,
-    /// 接口协议：openai（Bearer）或 anthropic（x-api-key）；自定义供应商必填
+    /// 接口协议：openai / openai_responses / anthropic / gemini；自定义供应商必填
     #[serde(default)]
     pub protocol: Option<String>,
+    /// 支持的多协议列表（可选；缺失时按 `[auth_protocol]` 回退）
+    #[serde(default)]
+    pub supported_protocols: Option<Vec<String>>,
+    /// 分协议端点覆盖（可选；留空继承主 `base_url`）
+    #[serde(default)]
+    pub protocol_urls: Option<HashMap<String, String>>,
     /// 菜单前缀（slug）的基名；None 时用 `name`。
     ///
     /// 给「显示名要拼来源标签、前缀不能跟着拼」的调用方用：从本机导入把来源标签拼进了
@@ -261,6 +278,21 @@ pub fn row_to_dto(r: &rusqlite::Row, now: i64) -> rusqlite::Result<ConnectionDto
             .or(stored_edition),
         _ => None,
     };
+    let protocol: Option<String> = r.get("protocol")?;
+    let supported_protocols = parse_supported_protocols(
+        &platform,
+        protocol.as_deref(),
+        r.get::<_, Option<String>>("supported_protocols_json")
+            .ok()
+            .flatten()
+            .as_deref(),
+    );
+    let protocol_urls = parse_protocol_urls(
+        r.get::<_, Option<String>>("protocol_urls_json")
+            .ok()
+            .flatten()
+            .as_deref(),
+    );
     Ok(ConnectionDto {
         edition,
         account_email: r.get("account_email")?,
@@ -276,7 +308,9 @@ pub fn row_to_dto(r: &rusqlite::Row, now: i64) -> rusqlite::Result<ConnectionDto
         model: r.get("model")?,
         effort: r.get("effort")?,
         context_1m: r.get("context_1m")?,
-        protocol: r.get("protocol")?,
+        protocol,
+        supported_protocols,
+        protocol_urls,
         service: r.get("service")?,
         serve_enabled: r.get::<_, Option<i64>>("serve_enabled")?.unwrap_or(0) != 0,
         slug: r.get("slug")?,
@@ -402,7 +436,7 @@ pub fn list_with_account_lookup(
 ) -> rusqlite::Result<Vec<ConnectionDto>> {
     let now = chrono::Local::now().timestamp_millis();
     let mut stmt = conn.prepare(
-        "SELECT id, platform, kind, name, label, masked, status, last_sync_ms, base_url, model, effort, context_1m, protocol, service, account_email, serve_enabled, secret, slug, pool_slug, pool_rank, auto_checkin, unredacted, start_channel, billing_mode, price_multiplier, budget_daily_usd, budget_monthly_usd, budget_action, quota_extras, edition
+        "SELECT id, platform, kind, name, label, masked, status, last_sync_ms, base_url, model, effort, context_1m, protocol, supported_protocols_json, protocol_urls_json, service, account_email, serve_enabled, secret, slug, pool_slug, pool_rank, auto_checkin, unredacted, start_channel, billing_mode, price_multiplier, budget_daily_usd, budget_monthly_usd, budget_action, quota_extras, edition
          FROM connections ORDER BY created_ms ASC",
     )?;
     let rows = stmt
@@ -452,6 +486,14 @@ pub fn prepare_new(mut c: NewConnection) -> Result<NewConnection, String> {
         if c.service.as_deref()==Some("opencode-go") && c.base_url.as_deref()!=Some("https://opencode.ai/zen/go/v1"){return Err("OpenCode Go 必须使用所选服务的官方地址".into())}
         if c.secret.as_deref().is_none_or(|s|s.trim().is_empty()){return Err("请填写 API Key".into())}
     } else { c.service=None; }
+    if let Some(ref raw_supported) = c.supported_protocols {
+        let normalized = normalize_supported_protocols(&c.platform, c.protocol.as_deref(), Some(raw_supported))?;
+        let current_primary = c.protocol.as_deref().map(str::trim).filter(|p| !p.is_empty());
+        if current_primary.is_none_or(|p| !normalized.iter().any(|item| item == p)) {
+            c.protocol = Some(normalized[0].clone());
+        }
+        c.supported_protocols = Some(normalized);
+    }
     c.protocol = valid_protocol(&c.platform, c.protocol.take())?;
     if c.platform=="zcode" && c.kind=="api" {
         let base=c.base_url.as_deref().unwrap_or("").trim_end_matches('/');
@@ -464,7 +506,9 @@ pub fn prepare_new(mut c: NewConnection) -> Result<NewConnection, String> {
             "https://api.z.ai/api/paas/v4",
         ];
         if !valid.contains(&base){return Err("请选择 ZCode 官方服务地址".into())}
-        c.protocol=Some(if base.ends_with("/anthropic"){"anthropic"}else{"openai"}.into());
+        let proto = if base.ends_with("/anthropic"){"anthropic"}else{"openai"};
+        c.protocol=Some(proto.into());
+        c.supported_protocols = Some(vec![proto.to_string()]);
     }
     if crate::platforms::native(&c.platform) && !(c.kind == "api" && (crate::provider_key::supported(&c.platform) || matches!(c.platform.as_str(),"zcode"|"opencode"|"ollama"))) { return Err("该平台请通过本机来源获取，不保存猜测的登录凭证".into()); }
     // 仅获取型平台（画布 18 后续）：凭证只能来自本机读取
@@ -505,18 +549,173 @@ pub fn prepare_new(mut c: NewConnection) -> Result<NewConnection, String> {
         crate::provider_key::check_base(&c.platform, c.base_url.as_deref())?;
         c.model = None; c.effort = None; c.context_1m = None;
     }
+    let normalized_urls = normalize_protocol_urls(c.protocol_urls.as_ref())?;
+    if c.kind == "api" {
+        let secret_val = c.secret.as_deref().unwrap_or("");
+        for url in normalized_urls.values() {
+            if crate::gateway::wiring::is_self_upstream(url, secret_val) {
+                return Err(SELF_UPSTREAM_ERROR.into());
+            }
+        }
+    }
+    c.protocol_urls = (!normalized_urls.is_empty()).then_some(normalized_urls);
     c.base_url = normalized_base(&c.platform, &c.kind, c.base_url);
     c.edition = normalize_connection_edition(&c.platform, &c.kind, c.edition.take(), c.base_url.as_deref())?;
     Ok(c)
 }
 
-/// 协议只认 openai / anthropic；自定义供应商必须选择其一。
+/// 判断协议名是否属于允许的 4 种协议。
+pub fn is_valid_protocol(protocol: &str) -> bool {
+    VALID_PROTOCOLS.contains(&protocol.trim())
+}
+
+/// 协议认 openai / openai_responses / anthropic / gemini；自定义供应商必须选择其一。
 pub fn valid_protocol(platform: &str, protocol: Option<String>) -> Result<Option<String>, String> {
     match protocol.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
-        Some(p @ ("openai" | "anthropic")) => Ok(Some(p.to_string())),
-        Some(_) => Err("协议只能是 OpenAI 兼容或 Anthropic 兼容".into()),
+        Some(p) if is_valid_protocol(p) => Ok(Some(p.to_string())),
+        Some(_) => Err("协议只能是 OpenAI 兼容、OpenAI Responses、Anthropic 兼容或 Gemini 兼容".into()),
         None if platform == "custom" => Err("请选择接口协议".into()),
         None => Ok(None),
+    }
+}
+
+/// 校验并去重保序多协议列表；未提供时回退 `[auth_protocol(platform, primary)]`。
+pub fn normalize_supported_protocols(
+    platform: &str,
+    primary: Option<&str>,
+    supported: Option<&[String]>,
+) -> Result<Vec<String>, String> {
+    let Some(list) = supported else {
+        return Ok(vec![auth_protocol(platform, primary).to_string()]);
+    };
+    let mut out = Vec::new();
+    for item in list {
+        let trimmed = item.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !is_valid_protocol(trimmed) {
+            return Err(format!("不支持的接口协议：{trimmed}"));
+        }
+        if !out.iter().any(|existing| existing == trimmed) {
+            out.push(trimmed.to_string());
+        }
+    }
+    if out.is_empty() {
+        return Err("请至少选择一种接口协议".into());
+    }
+    Ok(out)
+}
+
+/// 校验并归一分协议端点覆盖映射：键须属于 4 协议，值 trim 去尾斜杠且必须为 HTTP(S) URL；空串忽略。
+pub fn normalize_protocol_urls(
+    urls: Option<&HashMap<String, String>>,
+) -> Result<HashMap<String, String>, String> {
+    let mut out = HashMap::new();
+    let Some(map) = urls else {
+        return Ok(out);
+    };
+    for (raw_key, raw_val) in map {
+        let key = raw_key.trim();
+        if !is_valid_protocol(key) {
+            return Err(format!("分协议地址包含不支持的协议：{key}"));
+        }
+        let val = raw_val.trim().trim_end_matches('/');
+        if val.is_empty() {
+            continue;
+        }
+        let parsed = reqwest::Url::parse(val).map_err(|_| "分协议网关地址格式无效".to_string())?;
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return Err("分协议网关地址必须使用 HTTP 或 HTTPS".into());
+        }
+        out.insert(key.to_string(), val.to_string());
+    }
+    Ok(out)
+}
+
+/// 解析某协议实际使用的上游地址：优先 `protocol_urls[protocol]`，其次主 `base_url`；
+/// `openai_responses` 仅在无自身覆盖且无主 `base_url` 时才回退 `protocol_urls["openai"]`。
+pub fn resolve_protocol_url(
+    protocol: &str,
+    base_url: Option<&str>,
+    protocol_urls: &HashMap<String, String>,
+) -> Option<String> {
+    if let Some(specific) = protocol_urls
+        .get(protocol)
+        .map(|s| s.trim().trim_end_matches('/'))
+        .filter(|s| !s.is_empty())
+    {
+        return Some(specific.to_string());
+    }
+    if let Some(main) = base_url
+        .map(|s| s.trim().trim_end_matches('/'))
+        .filter(|s| !s.is_empty())
+    {
+        return Some(main.to_string());
+    }
+    if protocol == "openai_responses" {
+        return protocol_urls
+            .get("openai")
+            .map(|s| s.trim().trim_end_matches('/'))
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+    }
+    None
+}
+
+/// 从数据库 `supported_protocols_json` 解析支持协议列表；NULL 或空时回退 `[auth_protocol]`。
+pub fn parse_supported_protocols(
+    platform: &str,
+    primary: Option<&str>,
+    raw_json: Option<&str>,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(raw) = raw_json.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Ok(list) = serde_json::from_str::<Vec<String>>(raw) {
+            for item in list {
+                let trimmed = item.trim();
+                if is_valid_protocol(trimmed) && !out.iter().any(|e| e == trimmed) {
+                    out.push(trimmed.to_string());
+                }
+            }
+        }
+    }
+    if out.is_empty() {
+        out.push(auth_protocol(platform, primary).to_string());
+    }
+    out
+}
+
+/// 从数据库 `protocol_urls_json` 解析分协议端点覆盖映射；NULL 或非法 JSON 返回空映射。
+pub fn parse_protocol_urls(raw_json: Option<&str>) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    let Some(raw) = raw_json.map(str::trim).filter(|s| !s.is_empty()) else {
+        return out;
+    };
+    let Ok(map) = serde_json::from_str::<HashMap<String, String>>(raw) else {
+        return out;
+    };
+    for (k, v) in map {
+        let key = k.trim();
+        let val = v.trim().trim_end_matches('/');
+        if is_valid_protocol(key) && !val.is_empty() {
+            out.insert(key.to_string(), val.to_string());
+        }
+    }
+    out
+}
+
+/// 判断连接是否显式支持目标协议（`supported` 非空时查列表，否则回退主协议）。
+pub fn connection_supports_protocol(
+    platform: &str,
+    primary: Option<&str>,
+    supported: &[String],
+    target: &str,
+) -> bool {
+    if !supported.is_empty() {
+        supported.iter().any(|p| p == target)
+    } else {
+        auth_protocol(platform, primary) == target
     }
 }
 
@@ -566,14 +765,24 @@ pub fn add_with_options(
     let models_json = fetched_models
         .filter(|list| !list.is_empty())
         .and_then(|list| serde_json::to_string(list).ok());
+    let supported_protocols_json = c
+        .supported_protocols
+        .as_deref()
+        .filter(|list| !list.is_empty())
+        .and_then(|list| serde_json::to_string(list).ok());
+    let protocol_urls_json = c
+        .protocol_urls
+        .as_ref()
+        .filter(|map| !map.is_empty())
+        .and_then(|map| serde_json::to_string(map).ok());
 
     conn.execute_batch("SAVEPOINT jolu_add_connection").map_err(|e| e.to_string())?;
     let result = (|| -> Result<(), String> {
     conn.execute(
         "INSERT INTO connections
-           (id, platform, kind, name, label, secret, masked, base_url, model, effort, context_1m, status, last_sync_ms, created_ms, protocol, service, account_email, slug, pool_slug, models_json, account_fp, edition)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'connected', ?12, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
-        params![id, c.platform, c.kind, c.name, label, c.secret, masked, base, c.model, c.effort, c.context_1m, now, c.protocol, c.service, account_email, slug, pool_slug, models_json, account_fp, c.edition],
+           (id, platform, kind, name, label, secret, masked, base_url, model, effort, context_1m, status, last_sync_ms, created_ms, protocol, supported_protocols_json, protocol_urls_json, service, account_email, slug, pool_slug, models_json, account_fp, edition)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'connected', ?12, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
+        params![id, c.platform, c.kind, c.name, label, c.secret, masked, base, c.model, c.effort, c.context_1m, now, c.protocol, supported_protocols_json, protocol_urls_json, c.service, account_email, slug, pool_slug, models_json, account_fp, c.edition],
     ).map_err(|e| e.to_string())?;
     if c.kind == "auth" {
         crate::auth_snapshot::capture(conn, &id, &c.platform, c.secret.as_deref().unwrap_or_default())?;

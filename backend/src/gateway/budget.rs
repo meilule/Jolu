@@ -623,9 +623,22 @@ fn usage_of(value: &Value) -> Option<ObservedUsage> {
             .or_else(|| int(usage, "/input_tokens_details/cached_tokens"))
             // DeepSeek 兼容接口（Croli 的 DeepSeek 模型同样这样报）
             .or_else(|| int(usage, "/prompt_cache_hit_tokens"));
-        let cache_write = int(usage, "/cache_creation_input_tokens")
-            .or_else(|| int(usage, "/cache_write_input_tokens"));
         let cache_write_1h = int(usage, "/cache_creation/ephemeral_1h_input_tokens");
+        let cache_write = int(usage, "/cache_creation_input_tokens")
+            .or_else(|| int(usage, "/cache_write_input_tokens"))
+            .or_else(|| int(usage, "/cache_write_tokens"))
+            .or_else(|| int(usage, "/prompt_tokens_details/cache_write_tokens"))
+            .or_else(|| int(usage, "/prompt_tokens_details/cache_creation_tokens"))
+            .or_else(|| int(usage, "/input_tokens_details/cache_write_tokens"))
+            .or_else(|| {
+                let e5m = int(usage, "/cache_creation/ephemeral_5m_input_tokens");
+                match (e5m, cache_write_1h) {
+                    (Some(a), Some(b)) => a.checked_add(b),
+                    (Some(a), None) => Some(a),
+                    (None, Some(b)) => Some(b),
+                    (None, None) => None,
+                }
+            });
 
         if input.is_some()
             || output.is_some()
@@ -955,6 +968,55 @@ mod tests {
         let mut cache_only = UsageMeter::default();
         cache_only.feed(b"{\"usage\":{\"cache_read_input_tokens\":500}}");
         assert_eq!(cache_only.finish(), Some(500));
+    }
+
+    #[test]
+    fn meter_extracts_openai_cache_write_details_and_nested_anthropic_cache_creation() {
+        // OpenAI prompt_tokens_details.cache_write_tokens：IncludesCache 语义且提取 cache_write
+        let mut oai = UsageMeter::default();
+        oai.feed(
+            b"{\"usage\":{\"prompt_tokens\":1000,\"completion_tokens\":50,\"prompt_tokens_details\":{\"cached_tokens\":200,\"cache_write_tokens\":300}}}",
+        );
+        assert_eq!(oai.finish(), Some(1050));
+        assert_eq!(oai.parts(), (Some(1000), Some(50)));
+        assert_eq!(oai.cache_read(), Some(200));
+        assert_eq!(oai.cache_write(), Some(300));
+        assert_eq!(oai.cache_write_1h(), None);
+        assert_eq!(oai.input_semantics_str(), "includes_cache");
+
+        // OpenAI prompt_tokens_details.cache_creation_tokens 与 Responses input_tokens_details.cache_write_tokens
+        let mut oai_creation = UsageMeter::default();
+        oai_creation.feed(
+            b"{\"usage\":{\"prompt_tokens\":600,\"completion_tokens\":20,\"prompt_tokens_details\":{\"cache_creation_tokens\":150}}}",
+        );
+        assert_eq!(oai_creation.finish(), Some(620));
+        assert_eq!(oai_creation.cache_write(), Some(150));
+
+        let mut resp = UsageMeter::default();
+        resp.feed(
+            b"{\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":500,\"output_tokens\":40,\"input_tokens_details\":{\"cache_write_tokens\":180}}}}",
+        );
+        assert_eq!(resp.finish(), Some(540));
+        assert_eq!(resp.cache_write(), Some(180));
+
+        // 仅含嵌套 cache_creation.{ephemeral_5m, ephemeral_1h}（缺顶层 cache_creation_input_tokens）
+        let mut nested = UsageMeter::default();
+        nested.feed(
+            b"{\"type\":\"message\",\"usage\":{\"input_tokens\":100,\"output_tokens\":25,\"cache_creation\":{\"ephemeral_5m_input_tokens\":300,\"ephemeral_1h_input_tokens\":400}}}",
+        );
+        assert_eq!(nested.finish(), Some(825));
+        assert_eq!(nested.cache_write(), Some(700));
+        assert_eq!(nested.cache_write_1h(), Some(400));
+        assert_eq!(nested.input_semantics_str(), "excludes_cache");
+
+        // 仅含 ephemeral_1h_input_tokens：cache_write 与 cache_write_1h 均为 400，不因 cache_write=None 归零
+        let mut only_1h = UsageMeter::default();
+        only_1h.feed(
+            b"{\"type\":\"message\",\"usage\":{\"input_tokens\":50,\"output_tokens\":10,\"cache_creation\":{\"ephemeral_1h_input_tokens\":400}}}",
+        );
+        assert_eq!(only_1h.finish(), Some(460));
+        assert_eq!(only_1h.cache_write(), Some(400));
+        assert_eq!(only_1h.cache_write_1h(), Some(400));
     }
 
     #[tokio::test]

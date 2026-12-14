@@ -168,20 +168,25 @@ pub fn sum_known<'a>(reqs: impl IntoIterator<Item = &'a Req>, pick: impl Fn(&Req
 
 /// 已知值小计 + 未知条数：当 [`sum_known`] 返回 `None` 时，界面用它展示
 /// 「已知部分有多少、多少条来源未提供」，而不是只给一个破折号。
+/// 当全部请求均未提供该字段（已知条数为 0）时，已知小计返回 `None`。
 #[cfg(test)]
 pub fn known_subtotal<'a>(
     reqs: impl IntoIterator<Item = &'a Req>,
     pick: impl Fn(&Req) -> Option<i64>,
-) -> (i64, i64) {
+) -> (Option<i64>, i64) {
     let mut known = 0i64;
+    let mut known_cnt = 0i64;
     let mut unknown = 0i64;
     for r in reqs {
         match pick(r) {
-            Some(value) => known += value,
+            Some(value) => {
+                known += value;
+                known_cnt += 1;
+            }
             None => unknown += 1,
         }
     }
-    (known, unknown)
+    ((known_cnt > 0).then_some(known), unknown)
 }
 
 #[cfg(test)]
@@ -214,7 +219,7 @@ pub struct TokenSplit {
 pub fn split<'a>(reqs: impl IntoIterator<Item = &'a Req> + Clone, empty: Option<i64>) -> TokenSplit {
     let coverage = |pick: &dyn Fn(&Req) -> Option<i64>| {
         let (known, unknown) = known_subtotal(reqs.clone(), pick);
-        (if unknown > 0 { Some(known) } else { None }, unknown)
+        (if unknown > 0 { known } else { None }, unknown)
     };
     let (fresh_input_known, fresh_input_unknown) = coverage(&|r| r.fresh_input);
     let (output_known, output_unknown) = coverage(&|r| r.output);
@@ -319,4 +324,77 @@ pub fn cost<'a>(reqs: impl IntoIterator<Item = &'a Req>) -> CostSummary {
     }
     out.unpriced_no_price.sort();
     out
+}
+
+#[cfg(test)]
+mod split_tests {
+    use super::*;
+
+    fn sample_req(cache_write: Option<i64>) -> Req {
+        Req {
+            id: 0,
+            call_id: String::new(),
+            source: "test".into(),
+            platform: "antigravity".into(),
+            model: None,
+            upstream_model: None,
+            served_model: None,
+            effective_model: None,
+            ts: 1_000,
+            session_id: None,
+            fresh_input: Some(100),
+            output: Some(50),
+            cache_read: Some(200),
+            cache_write,
+            cache_write_1h: 0,
+            reasoning: None,
+            tool: None,
+            total: Some(350),
+            hit_denominator: Some(300),
+            cost: None,
+            credits: None,
+            billing_mode: crate::pricing::BillingMode::Api,
+            price_multiplier: 1.0,
+            unpriced_reason: None,
+            price: None,
+            effort: None,
+            duration_ms: None,
+            first_token_ms: None,
+            status_code: None,
+            failed: false,
+            cancelled: false,
+            unknown: false,
+            attribution: crate::attribution::AttributionView::platform(),
+        }
+    }
+
+    #[test]
+    fn split_and_known_subtotal_cover_all_unknown_partial_zero_and_partial_positive() {
+        // (a) 全未知：exact=None, known=None, unknown=N
+        let all_unknown = [sample_req(None), sample_req(None), sample_req(None)];
+        assert_eq!(known_subtotal(all_unknown.iter(), |r| r.cache_write), (None, 3));
+        let s = split(all_unknown.iter(), Some(0));
+        assert_eq!((s.cache_write, s.cache_write_known, s.cache_write_unknown), (None, None, 3));
+
+        // (b) 部分已知且和为 0：exact=None, known=Some(0), unknown=M
+        let partial_zero = [sample_req(Some(0)), sample_req(None), sample_req(None)];
+        assert_eq!(known_subtotal(partial_zero.iter(), |r| r.cache_write), (Some(0), 2));
+        let s = split(partial_zero.iter(), Some(0));
+        assert_eq!((s.cache_write, s.cache_write_known, s.cache_write_unknown), (None, Some(0), 2));
+
+        // (c) 部分已知且和为正：exact=None, known=Some(sum), unknown=M
+        let partial_pos = [sample_req(Some(120)), sample_req(Some(80)), sample_req(None)];
+        assert_eq!(known_subtotal(partial_pos.iter(), |r| r.cache_write), (Some(200), 1));
+        let s = split(partial_pos.iter(), Some(0));
+        assert_eq!((s.cache_write, s.cache_write_known, s.cache_write_unknown), (None, Some(200), 1));
+
+        // 全已知与空集合回归
+        let all_known = [sample_req(Some(10)), sample_req(Some(20))];
+        let s = split(all_known.iter(), Some(0));
+        assert_eq!((s.cache_write, s.cache_write_known, s.cache_write_unknown), (Some(30), None, 0));
+
+        let empty: [Req; 0] = [];
+        let s = split(empty.iter(), Some(0));
+        assert_eq!((s.cache_write, s.cache_write_known, s.cache_write_unknown), (Some(0), None, 0));
+    }
 }

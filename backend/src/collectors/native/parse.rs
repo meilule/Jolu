@@ -45,6 +45,7 @@ fn base(platform: &str, source: &str, session: &str, id: &str, ts: i64) -> Recor
         tool: None,
         duration_ms: None,
         first_token_ms: None,
+        cache_write_1h: None,
     }
 }
 
@@ -83,8 +84,23 @@ pub fn workbuddy(v: &Value, source: &str, fallback_session: &str) -> Option<Reco
     if raw.get("prompt_tokens").is_some() {
         item.input_semantics = "includes_cache";
     }
-    item.request.cache_write_tokens =
-        num(raw, "prompt_cache_write_tokens").or_else(|| num(raw, "cache_creation_input_tokens"));
+    let cc = raw.get("cache_creation");
+    let cw_5m = cc.and_then(|c| num(c, "ephemeral_5m_input_tokens"));
+    let cw_1h = cc.and_then(|c| num(c, "ephemeral_1h_input_tokens"));
+    let nested_cw = match (cw_5m, cw_1h) {
+        (Some(a), Some(b)) => Some(a + b),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    };
+    item.request.cache_write_tokens = num(raw, "prompt_cache_write_tokens")
+        .or_else(|| num(raw, "cache_creation_input_tokens"))
+        .or_else(|| num(details, "cache_write_tokens"))
+        .or_else(|| num(details, "cache_creation_tokens"))
+        .or_else(|| num(u, "cacheWriteTokens"))
+        .or_else(|| num(u, "cacheCreationInputTokens"))
+        .or(nested_cw);
+    item.cache_write_1h = cw_1h.filter(|v| *v > 0);
     item.reasoning = raw
         .get("completion_tokens_details")
         .and_then(|v| num(v, "reasoning_tokens"))
@@ -119,6 +135,9 @@ pub fn qoder(
     );
     item.request.model = text(msg, "model").map(str::to_string);
     // 可用性明确为 false 时零值是占位，非零历史实测值仍保留。
+    let cc = u.get("cache_creation");
+    let cw_5m = cc.and_then(|c| num(c, "ephemeral_5m_input_tokens"));
+    let cw_1h = cc.and_then(|c| num(c, "ephemeral_1h_input_tokens"));
     let has_positive = [
         "input_tokens",
         "output_tokens",
@@ -126,25 +145,34 @@ pub fn qoder(
         "cache_creation_input_tokens",
     ]
     .iter()
-    .any(|key| num(u, key).is_some_and(|n| n > 0));
-    let count = |key| {
-        num(u, key).filter(|n| {
+    .any(|key| num(u, key).is_some_and(|n| n > 0))
+        || cw_5m.is_some_and(|n| n > 0)
+        || cw_1h.is_some_and(|n| n > 0);
+    let keep = |v: Option<i64>| {
+        v.filter(|n| {
             *n > 0
                 || token_counts_available == Some(true)
                 || (token_counts_available.is_none() && has_positive)
         })
     };
+    let count = |key| keep(num(u, key));
     item.request.input_tokens = count("input_tokens");
     item.request.output_tokens = count("output_tokens");
     item.request.cache_read_tokens = count("cache_read_input_tokens");
-    item.request.cache_write_tokens = count("cache_creation_input_tokens");
+    let nested_cw = match (keep(cw_5m), keep(cw_1h)) {
+        (Some(a), Some(b)) => Some(a + b),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    };
+    item.request.cache_write_tokens = count("cache_creation_input_tokens").or(nested_cw);
+    item.cache_write_1h = keep(cw_1h).filter(|v| *v > 0);
     item.request.total_tokens = count("total_tokens").or_else(|| {
-        item.request
-            .input_tokens
-            .zip(item.request.output_tokens)
-            .zip(item.request.cache_read_tokens)
-            .zip(item.request.cache_write_tokens)
-            .map(|(((i, o), r), w)| i + o + r + w)
+        item.request.input_tokens.zip(item.request.output_tokens).map(|(i, o)| {
+            i + o
+                + item.request.cache_read_tokens.unwrap_or(0)
+                + item.request.cache_write_tokens.unwrap_or(0)
+        })
     });
     item.input_semantics = "excludes_cache";
     item.credits = amount(u, "credits");
@@ -426,5 +454,76 @@ mod tests {
         assert_eq!((r[0].reasoning, r[0].tool), (Some(10), Some(7)), "thoughts / tool 分别落到推理与工具字段");
         lines.push(json!({"$rewindTo":"m"}));
         assert!(gemini_records(&lines, "native:gemini:cli").is_empty());
+    }
+
+    #[test]
+    fn qoder_computes_total_when_cache_write_absent_and_extracts_nested_cache_creation() {
+        // 缺 cache_creation_input_tokens 时仍能用 input + output + cache_read 计算 total_tokens
+        let v1 = json!({"type":"assistant","timestamp":1000,"message":{"id":"m1","usage":{
+            "input_tokens":100,"output_tokens":20,"cache_read_input_tokens":50}}});
+        let r1 = qoder(&v1, "native:qoder:cn", "s", None).unwrap();
+        assert_eq!(r1.request.cache_write_tokens, None);
+        assert_eq!(r1.cache_write_1h, None);
+        assert_eq!(r1.request.total_tokens, Some(170));
+
+        // 缺顶层 cache_creation_input_tokens 但有嵌套 ephemeral_5m + ephemeral_1h：回退相加并提取 1h
+        let v2 = json!({"type":"assistant","timestamp":1001,"message":{"id":"m2","usage":{
+            "input_tokens":100,"output_tokens":20,
+            "cache_creation":{"ephemeral_5m_input_tokens":40,"ephemeral_1h_input_tokens":60}}}});
+        let r2 = qoder(&v2, "native:qoder:cn", "s", None).unwrap();
+        assert_eq!(r2.request.cache_write_tokens, Some(100));
+        assert_eq!(r2.cache_write_1h, Some(60));
+        assert_eq!(r2.request.total_tokens, Some(220));
+
+        // 顶层与嵌套同时存在：顶层优先，同时保留 1h
+        let v3 = json!({"type":"assistant","timestamp":1002,"message":{"id":"m3","usage":{
+            "input_tokens":100,"output_tokens":20,"cache_creation_input_tokens":150,
+            "cache_creation":{"ephemeral_1h_input_tokens":90}}}});
+        let r3 = qoder(&v3, "native:qoder:cn", "s", None).unwrap();
+        assert_eq!(r3.request.cache_write_tokens, Some(150));
+        assert_eq!(r3.cache_write_1h, Some(90));
+        assert_eq!(r3.request.total_tokens, Some(270));
+    }
+
+    #[test]
+    fn workbuddy_cache_write_fallback_chain_and_1h_extraction() {
+        let cases = [
+            (
+                json!({"id":"w1","sessionId":"s","timestamp":1000,"providerData":{
+                    "rawUsage":{"prompt_tokens":100,"prompt_tokens_details":{"cache_write_tokens":31}}}}),
+                Some(31),
+                None,
+            ),
+            (
+                json!({"id":"w2","sessionId":"s","timestamp":1001,"providerData":{
+                    "rawUsage":{"prompt_tokens":100,"prompt_tokens_details":{"cache_creation_tokens":32}}}}),
+                Some(32),
+                None,
+            ),
+            (
+                json!({"id":"w3","sessionId":"s","timestamp":1002,"providerData":{
+                    "usage":{"inputTokens":100,"cacheWriteTokens":33}}}),
+                Some(33),
+                None,
+            ),
+            (
+                json!({"id":"w4","sessionId":"s","timestamp":1003,"providerData":{
+                    "usage":{"inputTokens":100,"cacheCreationInputTokens":34}}}),
+                Some(34),
+                None,
+            ),
+            (
+                json!({"id":"w5","sessionId":"s","timestamp":1004,"providerData":{
+                    "rawUsage":{"prompt_tokens":200,"cache_creation_input_tokens":120,
+                                "cache_creation":{"ephemeral_1h_input_tokens":80}}}}),
+                Some(120),
+                Some(80),
+            ),
+        ];
+        for (v, expect_cw, expect_1h) in cases {
+            let r = workbuddy(&v, "native:workbuddy:main", "s").unwrap();
+            assert_eq!(r.request.cache_write_tokens, expect_cw, "{v}");
+            assert_eq!(r.cache_write_1h, expect_1h, "{v}");
+        }
     }
 }

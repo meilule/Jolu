@@ -9,6 +9,7 @@ import vscodeLogo from "@/assets/agents/vscode.svg"
 import continueLogo from "@/assets/agents/continue.png"
 import pencilLogo from "@/assets/agents/pencil.png"
 import piLogo from "@/assets/agents/pi.svg"
+import openclawLogo from "@/assets/agents/openclaw.svg"
 
 /**
  * 工具标识 —— 设计稿 R1-08「标识 · <平台> · lg」（40×40、`jn-well` 底、
@@ -26,6 +27,7 @@ const PLATFORM_OF: Readonly<Record<string, string>> = {
   codex: "codex",
   gemini: "gemini",
   antigravity: "antigravity",
+  "antigravity-desktop": "antigravity",
   opencode: "opencode",
   zcode: "zcode",
   kimi: "kimi",
@@ -50,9 +52,46 @@ const AGENT_IMAGES: Readonly<Record<string, string>> = {
   continue: continueLogo,
   pencil: pencilLogo,
   pi: piLogo,
+  openclaw: openclawLogo,
 }
 
-export function AgentBadge({ agent, name, size }: { agent: string; name: string; size: 24 | 30 | 34 | 38 | 40 }) {
+/** 判断工具是命令行 CLI 还是桌面端应用，用于 E-01 图标 Dock 右下角微角标（>_ / 显示器）。 */
+const DESKTOP_AGENTS = new Set([
+  "claude-desktop",
+  "zcode",
+  "workbuddy",
+  "qoder",
+  "qoder-cn",
+  "vscode",
+  "vscode-insiders",
+  "vscodium",
+  "continue",
+  "pencil",
+  "openpencil",
+  "antigravity-desktop",
+  "cursor",
+  "trae",
+  "grok-app",
+  "raycast",
+  "air",
+])
+
+export function agentSurfaceKind(agent: string): "cli" | "desktop" {
+  return DESKTOP_AGENTS.has(agent) ? "desktop" : "cli"
+}
+
+export function AgentBadge({
+  agent,
+  name,
+  size,
+  bare = false,
+}: {
+  agent: string
+  name: string
+  size: 24 | 30 | 34 | 38 | 40
+  /** 仅渲染裸图形（去掉 `bg-jn-well` 方框），用于 E-01 凹槽图标 Dock */
+  bare?: boolean
+}) {
   const boxes: Record<number, string> = {
     24: "size-6 rounded-[7px]",
     30: "size-[30px] rounded-[10px]",
@@ -72,16 +111,16 @@ export function AgentBadge({ agent, name, size }: { agent: string; name: string;
         alt=""
         aria-hidden
         draggable={false}
-        width={size}
-        height={size}
+        width={bare ? inner : size}
+        height={bare ? inner : size}
         data-agent-logo={agent}
-        className={cn("shrink-0 object-contain", box)}
+        className={cn("shrink-0 object-contain", bare ? "rounded-[6px]" : box)}
       />
     )
   }
   if (platform) {
     return (
-      <span aria-hidden className={cn("flex shrink-0 items-center justify-center bg-jn-well", box)}>
+      <span aria-hidden className={cn("flex shrink-0 items-center justify-center", bare ? "bg-transparent" : cn("bg-jn-well", box))}>
         <PlatformLogo platform={platform} size={inner} />
       </span>
     )
@@ -91,7 +130,10 @@ export function AgentBadge({ agent, name, size }: { agent: string; name: string;
     <span
       aria-hidden
       data-agent-logo="fallback"
-      className={cn("flex shrink-0 items-center justify-center bg-jn-well font-bold text-jn-text-2", box, size === 24 ? "text-[10px]" : "text-[17px]")}
+      className={cn(
+        "flex shrink-0 items-center justify-center font-bold text-jn-text-2",
+        bare ? "size-7 rounded-[8px] bg-jn-surface/70 text-[13px]" : cn("bg-jn-well", box, size === 24 ? "text-[10px]" : "text-[17px]"),
+      )}
     >
       {glyph}
     </span>

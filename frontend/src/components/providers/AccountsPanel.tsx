@@ -8,7 +8,10 @@ import { UI_ICONS } from "@/icons"
 import { removeAccountWithReplacement, removeAccounts } from "@/lib/accountActions"
 import { filterAccounts, redactAccountMessage } from "@/lib/accountDisplay"
 import { isTauri } from "@/lib/api"
-import { gatewayApi } from "@/lib/gatewayApi"
+import { isDirectBridgeWiring } from "@/lib/directSwitch"
+import { connectionDirectCompatibleAgents } from "@/lib/directWiringApi"
+import { gatewayApi, type AgentDiscoveryDto } from "@/lib/gatewayApi"
+import { agentLabel, isDirectWired } from "@/lib/gatewayPage"
 import { connectionProviderEntry, connectionProviderId, type ProviderId } from "@/lib/providerCatalog"
 import { providersApi } from "@/lib/providersApi"
 import type { Connection, ConnectionKind } from "@/types"
@@ -17,7 +20,9 @@ import { useEffect, useMemo, useRef, useState } from "react"
 import { RoutingEditSection, useRoutingIndex } from "./RoutingBlock"
 
 import { AccountFlipCard } from "./AccountCard"
+import type { DirectBindingBadgeItem } from "./AccountCardDirectBadge"
 import { EditDialog, PromoteDialog, RemoveDialog } from "./AccountDialogs"
+import { DirectConnectDialog } from "./DirectConnectDialog"
 import {
   Conn,
   PRIVACY_KEY,
@@ -34,6 +39,9 @@ import {
 } from "./AccountToolbar"
 
 const { add: Plus, search: Search } = UI_ICONS
+let lastAccountsCurrent: string[] = []
+let lastAccountsDiscovery: AgentDiscoveryDto[] = []
+
 export function AccountsPanel({
   conn,
   onConnect,
@@ -66,12 +74,15 @@ export function AccountsPanel({
   const [kind, setKind] = useState<ConnectionKind | null>(null)
   const [poolFilter, setPoolFilter] = useState<PoolFilter>("all")
   const [query, setQuery] = useState("")
-  const [current, setCurrent] = useState<string[]>([])
+  const [current, setCurrent] = useState<string[]>(() => lastAccountsCurrent)
   const [flippedIds, setFlippedIds] = useState<Set<string>>(() => new Set())
   const [removing, setRemoving] = useState<Connection | null>(null)
   const [promoting, setPromoting] = useState<Connection | null>(null)
   const [editing, setEditing] = useState<Connection | null>(null)
+  const [directTarget, setDirectTarget] = useState<Connection | null>(null)
+  const [agentDiscovery, setAgentDiscovery] = useState<AgentDiscoveryDto[]>(() => lastAccountsDiscovery)
   const routing = useRoutingIndex()
+  const wiring = routing.wiring
 
   const [batchTargets, setBatchTargets] = useState<BatchAccountTarget[] | null>(null)
   const [batchBusy, setBatchBusy] = useState(false)
@@ -84,10 +95,42 @@ export function AccountsPanel({
     gridRef.current?.scrollTo({ top: 0 })
   }, [platform, query, kind, poolFilter])
 
+  const reloadWiring = routing.reload
+
+  useEffect(() => {
+    if (!isTauri) return
+    void gatewayApi.agentDiscovery().then((next) => { lastAccountsDiscovery = next; setAgentDiscovery(next) }).catch(() => {})
+  }, [])
+
+  const directBindingsByConn = useMemo(() => {
+    const map = new Map<string, DirectBindingBadgeItem[]>()
+    for (const entry of wiring) {
+      if (!isDirectWired(entry) || !entry.direct_connection_id) continue
+      const list = map.get(entry.direct_connection_id) ?? []
+      list.push({
+        agent: entry.agent,
+        label: agentLabel(entry.agent),
+        isBridge: isDirectBridgeWiring(entry),
+      })
+      map.set(entry.direct_connection_id, list)
+    }
+    return map
+  }, [wiring])
+
+  const directAgentsByConn = useMemo(() => {
+    const map = new Map<string, string[]>()
+    for (const [connId, items] of directBindingsByConn.entries()) {
+      map.set(connId, items.map((item) => item.label))
+    }
+    return map
+  }, [directBindingsByConn])
+
   useEffect(() => {
     if (!isTauri) return
     let stopped = false
-    void providersApi.currentConnections().then((ids) => { if (!stopped) setCurrent(ids) }).catch(() => { if (!stopped) setCurrent([]) })
+    void providersApi.currentConnections().then((ids) => {
+      if (!stopped) { lastAccountsCurrent = ids; setCurrent(ids) }
+    }).catch(() => { if (!stopped) setCurrent([]) })
     return () => { stopped = true }
   }, [conn.connections])
 
@@ -283,6 +326,9 @@ export function AccountsPanel({
                   onRemove={() => setRemoving(account)}
                   onPromote={() => setPromoting(account)}
                   onEdit={() => setEditing(account)}
+                  onDirectConnect={account.status !== "paused" && connectionDirectCompatibleAgents(account).length > 0 ? () => setDirectTarget(account) : undefined}
+                  directAgents={directAgentsByConn.get(account.id)}
+                  directBindings={directBindingsByConn.get(account.id)}
                   onReauth={() => onConnect(connectionProviderId(account) ?? "claude")}
                   onOpenPool={onOpenPool}
                   routing={routing}
@@ -350,12 +396,14 @@ export function AccountsPanel({
                 : null
             }
             islandUsers={islandUsers(removing.id, cfg.settings)}
+            directAgents={directAgentsByConn.get(removing.id)}
             onClose={() => setRemoving(null)}
             onConfirm={async (replacement) => {
               await removeAccountWithReplacement(removing.id, replacement, { enable: providersApi.enableConnection, remove: conn.remove })
               toast.success(t("已删除 {name}", { name: removing.baseName }), replacement ? t("已切换到替代账号；历史统计保留") : t("配置与凭据已移除，历史统计保留"))
               setRemoving(null)
               routing.reload()
+              void reloadWiring()
               await conn.reload()
             }}
           />
@@ -369,6 +417,7 @@ export function AccountsPanel({
               const note = await providersApi.enableConnection(promoting.id)
               toast.success(t("已将「{name}」设为当前账号", { name: promoting.baseName }), note)
               setPromoting(null)
+              void reloadWiring()
               await conn.reload()
             }}
           />
@@ -377,6 +426,7 @@ export function AccountsPanel({
         {editing && (
           <EditDialog
             account={accounts.find((a) => a.id === editing.id) ?? editing}
+            directAgents={directAgentsByConn.get(editing.id)}
             routing={
               <RoutingEditSection
                 account={accounts.find((a) => a.id === editing.id) ?? editing}
@@ -387,27 +437,59 @@ export function AccountsPanel({
             onBillingOverridesChanged={() => void conn.reload()}
             others={accounts.filter((a) => a.id !== editing.id)}
             onClose={() => setEditing(null)}
-            onSave={async (name, secret, model, billing) => {
-              const baseChanged = name !== editing.baseName || Boolean(secret)
-              if (secret && model) {
-                await providersApi.updateConnection({ id: editing.id, name, base_url: editing.baseUrl, secret, model, effort: editing.effort, context_1m: editing.context1m })
-              } else {
-                if (name !== editing.baseName) await conn.rename(editing.id, name)
-                if (secret) await conn.replaceApiKey(editing.id, secret)
+            onSave={async (payload) => {
+              const target = accounts.find((a) => a.id === editing.id) ?? editing
+              let synced: string[] = []
+              if (payload.coreChanged) {
+                if (target.kind === "api") {
+                  synced = await providersApi.updateConnection({
+                    id: target.id,
+                    name: payload.name,
+                    base_url: payload.baseUrl,
+                    secret: payload.secret,
+                    model: payload.model,
+                    effort: target.effort,
+                    context_1m: target.context1m,
+                    protocol: payload.protocol,
+                    supported_protocols: payload.supportedProtocols,
+                    protocol_urls: payload.protocolUrls,
+                    models: payload.models,
+                    sync_direct: payload.syncDirect,
+                  })
+                } else if (payload.name !== target.baseName) {
+                  await conn.rename(target.id, payload.name)
+                }
               }
-              if (billing) {
-                await providersApi.connectionUpdateBilling(editing.id, billing.mode, billing.multiplier)
+              if (payload.billing) {
+                await providersApi.connectionUpdateBilling(target.id, payload.billing.mode, payload.billing.multiplier)
               }
-              if (baseChanged || billing) {
+              if (payload.coreChanged || payload.billing) {
                 await conn.reload()
+                void reloadWiring()
               }
-              const detail = secret
-                ? (model ? t("密钥与默认模型已更新") : t("密钥已更换并通过验证"))
-                : billing
-                  ? t("计费规则已同步更新，费用统计将按新规则重算")
-                  : undefined
-              toast.success(t("已保存 {name}", { name }), detail)
+              const syncNote = synced.length > 0 ? t("已同步直连：{agents}", { agents: synced.join(t("、")) }) : null
+              const detailParts = [
+                payload.secret ? (payload.model ? t("密钥与默认模型已更新") : t("密钥已更换并通过验证")) : null,
+                payload.billing ? t("计费规则已同步更新，费用统计将按新规则重算") : null,
+                syncNote,
+              ].filter(Boolean)
+              toast.success(t("已保存 {name}", { name: payload.name }), detailParts.length ? detailParts.join(" · ") : undefined)
               setEditing(null)
+            }}
+          />
+        )}
+
+        {directTarget && (
+          <DirectConnectDialog
+            account={accounts.find((a) => a.id === directTarget.id) ?? directTarget}
+            wiring={wiring}
+            discovery={agentDiscovery}
+            onClose={() => setDirectTarget(null)}
+            onDone={(message) => {
+              toast.success(t("已将 {name} 直连到工具", { name: directTarget.baseName }), message)
+              setDirectTarget(null)
+              void reloadWiring()
+              void conn.reload()
             }}
           />
         )}

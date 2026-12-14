@@ -30,7 +30,7 @@ pub(crate) fn build_upstream_headers(
         // 剥调用方凭证（jolu-<agent> 令牌）、host 与 hop-by-hop；上游不需要也不该看到
         if matches!(
             lower.as_str(),
-            "authorization" | "x-api-key" | "host" | "content-length" | "connection"
+            "authorization" | "x-api-key" | "x-goog-api-key" | "host" | "content-length" | "connection"
                 | "accept-encoding" | "transfer-encoding" | "keep-alive" | "proxy-authorization"
                 | "proxy-authenticate" | "te" | "trailer" | "upgrade"
         ) {
@@ -44,6 +44,10 @@ pub(crate) fn build_upstream_headers(
         }
         if !out.contains_key("anthropic-version") {
             out.insert("anthropic-version", axum::http::HeaderValue::from_static("2023-06-01"));
+        }
+    } else if protocol == "gemini" {
+        if let Ok(v) = axum::http::HeaderValue::from_str(secret) {
+            out.insert("x-goog-api-key", v);
         }
     } else if let Ok(v) = axum::http::HeaderValue::from_str(&format!("Bearer {secret}")) {
         out.insert("authorization", v);
@@ -87,7 +91,7 @@ pub(crate) async fn forward(
     .await
 }
 
-/// 基于共享 `ParsedBody` 的直通转发：纯透传且模型一致或可原地切片时不重复 DOM 反序列化。
+/// 基于共享 `ParsedBody` 的直通转发：按连接主协议发送。
 pub(crate) async fn forward_parsed(
     deps: Arc<ProxyDeps>,
     entry: &PoolEntry,
@@ -97,9 +101,35 @@ pub(crate) async fn forward_parsed(
     caller_headers: &HeaderMap,
     parsed: crate::gateway::wire::body::ParsedBody,
 ) -> Response {
-    let base = entry.base_url.as_deref().unwrap_or_default().trim_end_matches('/');
+    forward_parsed_for_protocol(
+        deps,
+        entry,
+        upstream_model,
+        method,
+        path_and_query,
+        caller_headers,
+        &entry.protocol,
+        parsed,
+    )
+    .await
+}
+
+/// 按指定目标协议与对应 `protocol_url` 转发（支持多协议中转站按目标协议切换地址与认证头）。
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn forward_parsed_for_protocol(
+    deps: Arc<ProxyDeps>,
+    entry: &PoolEntry,
+    upstream_model: String,
+    method: axum::http::Method,
+    path_and_query: &str,
+    caller_headers: &HeaderMap,
+    target_protocol: &str,
+    parsed: crate::gateway::wire::body::ParsedBody,
+) -> Response {
+    let base_owned = entry.protocol_url(target_protocol).unwrap_or_default();
+    let base = base_owned.trim_end_matches('/');
     let secret = entry.secret.as_deref().unwrap_or_default();
-    let effective_path = crate::connections::strip_redundant_v1(base, &entry.protocol, path_and_query);
+    let effective_path = crate::connections::strip_redundant_v1(base, target_protocol, path_and_query);
     let url = format!("{base}{effective_path}");
 
     let body_bytes = parsed
@@ -107,7 +137,7 @@ pub(crate) async fn forward_parsed(
         .map(|p| p.clone_bytes())
         .unwrap_or_else(|_| parsed.clone_bytes());
     let mut rewritten_opt: Option<Vec<u8>> = None;
-    if entry.protocol == "openai"
+    if target_protocol == "openai"
         && crate::gateway::chat_compat::is_chat_completions_path(effective_path)
     {
         if let Some(cleaned) = crate::gateway::chat_compat::sanitize_bytes(Some(base), &body_bytes) {
@@ -116,7 +146,7 @@ pub(crate) async fn forward_parsed(
     }
     let is_croli = entry.platform == "croli" || crate::croli_quota::is_croli_gateway_base(base);
     let body_slice: &[u8] = rewritten_opt.as_deref().unwrap_or(&body_bytes);
-    let mut headers = build_upstream_headers(caller_headers, &entry.protocol, secret);
+    let mut headers = build_upstream_headers(caller_headers, target_protocol, secret);
     if is_croli {
         let ensured = super::croli::ensure_stream_usage(body_slice);
         let final_vec = ensured.to_vec();
@@ -349,6 +379,8 @@ mod tests {
             platform: "custom".into(),
             kind: "api".into(),
             protocol: "anthropic".into(),
+            supported_protocols: vec!["anthropic".into()],
+            protocol_urls: std::collections::HashMap::new(),
             base_url: Some(format!("http://{addr}")),
             secret: Some("sk-upstream-key".into()),
             account_fp: Some("fp-kimi".into()),
@@ -433,6 +465,8 @@ mod tests {
             platform: "custom".into(),
             kind: "api".into(),
             protocol: "openai".into(),
+            supported_protocols: vec!["openai".into()],
+            protocol_urls: std::collections::HashMap::new(),
             base_url: Some(format!("http://{addr}/api/coding/v3")),
             secret: Some("ark-key-123".into()),
             account_fp: Some("fp-ark".into()),

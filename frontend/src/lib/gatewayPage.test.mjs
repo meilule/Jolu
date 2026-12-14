@@ -102,3 +102,20 @@ test("同一请求的多次尝试按 id 顺序标第 k/n 次，单次与跨重�
   assert.equal(labels.has(9), false, "旧数据没有持久身份时不推测关联")
   assert.equal(labels.has(3), false, "旧数据没有持久身份时不推测关联")
 })
+
+test("直连模式不计入中转阻断计数且独立显示来源名", async () => {
+  const { directWiredCount, isDirectWired, isRelayWired, relayWiredCount } = await import("./gatewayPage.ts")
+  const mixed = {
+    ...baseStatus,
+    wiring: [
+      { agent: "claude-code", wired: true, is_direct_wired: true, is_relay_wired: false, wiring_mode: "direct", direct_connection_name: "官方 Key", config_path: "~/.claude/settings.json", notice: null, reason: null },
+      { agent: "codex", wired: true, is_direct_wired: false, is_relay_wired: true, wiring_mode: "relay", config_path: "~/.codex/config.toml", notice: null, reason: null },
+    ],
+  }
+  assert.equal(isDirectWired(mixed.wiring[0]), true)
+  assert.equal(isRelayWired(mixed.wiring[0]), false)
+  assert.equal(relayWiredCount(mixed), 1)
+  assert.equal(directWiredCount(mixed), 1)
+  assert.equal(wiredCount(mixed), 1)
+  assert.deepEqual(wiringLine(mixed.wiring[0]), { text: "直连 · 官方 Key", tone: "on" })
+})

@@ -47,13 +47,43 @@ pub(crate) enum WiredExtra {
     Adapter,
     /// 还要 Antigravity 的启动脚本仍带着本机网关地址与令牌（地址/Key 只在环境变量里）。
     AntigravityModel,
+    /// Antigravity 桌面端：`~/.gemini/config/config.json` 中 `gateway.enabled == true`。
+    AntigravityDesktop,
+    /// 还要 `agents.defaults.model.primary` 指向 `jolu/`。
+    OpenClawPrimary,
+}
+
+/// 直连模式（不经本地路由网关）的 CLI 配置协议族。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DirectFlavor {
+    ClaudeCode,
+    Codex,
+    Gemini,
+    OpenCode,
+    OpenClaw,
+    Kimi,
+    Pi,
+    Dsh,
+    Qwen,
+    AntigravityDesktop,
+}
+
+/// 支持「直连单一供应商」的 Agent 能力描述。
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct DirectSpec {
+    pub flavor: DirectFlavor,
+    pub supports_api: bool,
+    pub supports_auth: bool,
+    pub additive: bool,
 }
 
 /// 一家工具的接线声明。
 pub(crate) struct AgentSpec {
     pub id: &'static str,
-    pub wire: fn(&crate::gateway::wiring::WireContext, &str) -> Result<crate::gateway::wiring::adapters::WireEdits, String>,
-    pub unwire: fn(&str, &crate::gateway::wiring::adapters::UnwireInput) -> Result<Option<Vec<(PathBuf, Vec<u8>)>>, String>,
+    pub direct: Option<DirectSpec>,
+    pub wire: fn(&crate::agents::wiring::WireContext, &str) -> Result<crate::agents::wiring::adapters::WireEdits, String>,
+    pub unwire: fn(&str, &crate::agents::wiring::adapters::UnwireInput) -> Result<Option<Vec<(PathBuf, Vec<u8>)>>, String>,
     /// 主文件缺失时仍可还原其他文件。
     pub unwire_without_main: bool,
     /// 成功写入还原结果后执行的兼容清理。
@@ -92,26 +122,26 @@ impl AgentSpec {
         // adapter 自己检查所有条件，包括读取 .env 和多个 profile。
         // `WiredExtra::Adapter` 的语义就是「整个判定交给 adapter 自己」，包括读盘取令牌。
         if self.extra == WiredExtra::Adapter {
-            return crate::gateway::wiring_dsh::wired(home, text, port, instance_short, kept);
+            return crate::agents::wiring::dsh::wired(home, text, port, instance_short, kept);
         }
         if self.extra == WiredExtra::AntigravityModel {
-            return crate::gateway::wiring_antigravity::wired(home, text, port, instance_short, kept);
+            return crate::agents::wiring::antigravity::wired(home, text, port, instance_short, kept);
         }
         let base = (self.base)(text).unwrap_or_default();
-        if !crate::gateway::wiring::points_at_gateway(&base, port) {
+        if !crate::agents::wiring::points_at_gateway(&base, port) {
             return false;
         }
         let token = (self.token)(home, text).unwrap_or_default();
         let token_ok = match self.token_match {
             TokenMatch::Ignored => true,
-            TokenMatch::Exact => token == crate::gateway::wiring::token_for(self.id, instance_short)
+            TokenMatch::Exact => token == crate::agents::wiring::token_for(self.id, instance_short)
                 || kept.is_some_and(|kept| !kept.is_empty() && token == kept),
-            TokenMatch::Prefixed => token == crate::gateway::wiring::token_for(self.id, instance_short)
+            TokenMatch::Prefixed => token == crate::agents::wiring::token_for(self.id, instance_short)
                 || token.starts_with("jolu-")
                 || kept.is_some_and(|kept| !kept.is_empty() && token == kept),
             TokenMatch::LegacyLiteral => {
                 token == "jolu-claude-code"
-                    || token == crate::gateway::wiring::token_for(self.id, instance_short)
+                    || token == crate::agents::wiring::token_for(self.id, instance_short)
                     || kept.is_some_and(|kept| !kept.is_empty() && token == kept)
             }
         };
@@ -125,17 +155,19 @@ impl AgentSpec {
             WiredExtra::GeminiApiKey => {
                 let settings = crate::steady::read_optional(&home.join(".gemini").join("settings.json"))
                     .ok().flatten().unwrap_or_default();
-                crate::gateway::wiring::gemini_selected_type(&settings).as_deref() == Some("gemini-api-key")
+                crate::agents::wiring::gemini_selected_type(&settings).as_deref() == Some("gemini-api-key")
             },
-            WiredExtra::KimiDefaultModel => crate::gateway::wiring::kimi_default_model_ours(text),
+            WiredExtra::KimiDefaultModel => crate::agents::wiring::kimi_default_model_ours(text),
             WiredExtra::PiDefaultProvider => {
-                let settings = crate::steady::read_optional(&crate::gateway::wiring_pi::settings_path(home))
+                let settings = crate::steady::read_optional(&crate::agents::wiring::pi::settings_path(home))
                     .ok()
                     .flatten()
                     .unwrap_or_default();
-                crate::gateway::wiring_pi::selected_ours(&settings)
+                crate::agents::wiring::pi::selected_ours(&settings)
             }
-            WiredExtra::SelectionOurs => crate::gateway::wiring_extra::selected_ours(self.id, text),
+            WiredExtra::SelectionOurs => crate::agents::wiring::extra::selected_ours(self.id, text),
+            WiredExtra::OpenClawPrimary => crate::agents::wiring::openclaw::selected_ours(text),
+            WiredExtra::AntigravityDesktop => crate::agents::wiring::antigravity_desktop::is_gateway_enabled(text),
         }
     }
 }
@@ -154,7 +186,7 @@ fn path_codex(home: &Path) -> Option<PathBuf> {
 }
 
 fn path_zcode(home: &Path) -> Option<PathBuf> {
-    Some(crate::gateway::wiring::zcode_dir_public(home).join("v2").join("provider_config.json"))
+    Some(crate::agents::wiring::zcode_dir_public(home).join("v2").join("provider_config.json"))
 }
 
 fn path_gemini(home: &Path) -> Option<PathBuf> {
@@ -171,37 +203,44 @@ fn path_opencode(home: &Path) -> Option<PathBuf> {
     )
 }
 
+fn path_openclaw(home: &Path) -> Option<PathBuf> {
+    Some(crate::agents::wiring::openclaw::config_path(home))
+}
+
 fn path_kimi(home: &Path) -> Option<PathBuf> {
-    Some(crate::gateway::wiring::kimi_dir_public(home).0.join("config.toml"))
+    Some(crate::agents::wiring::kimi_dir_public(home).0.join("config.toml"))
 }
 
 fn path_dsh(home: &Path) -> Option<PathBuf> {
-    Some(crate::gateway::wiring_dsh::config_path(home))
+    Some(crate::agents::wiring::dsh::config_path(home))
 }
 
 fn path_pi(home: &Path) -> Option<PathBuf> {
-    Some(crate::gateway::wiring_pi::config_path(home))
+    Some(crate::agents::wiring::pi::config_path(home))
 }
 
 // 三家的路径逻辑在 `wiring_extra::config_path(agent, home)`，这里各包一层单参函数
 // （闭包不能出现在 `const` 里，所以写成具名函数而不是 `path_extra("pencil")`）
 fn path_pencil(home: &Path) -> Option<PathBuf> {
-    crate::gateway::wiring_extra::config_path("pencil", home)
+    crate::agents::wiring::extra::config_path("pencil", home)
 }
 fn path_qoder(home: &Path) -> Option<PathBuf> {
-    crate::gateway::wiring_extra::config_path("qoder", home)
+    crate::agents::wiring::extra::config_path("qoder", home)
 }
 fn path_qoder_cn(home: &Path) -> Option<PathBuf> {
-    crate::gateway::wiring_extra::config_path("qoder-cn", home)
+    crate::agents::wiring::extra::config_path("qoder-cn", home)
 }
 fn path_qwen(home: &Path) -> Option<PathBuf> {
-    Some(crate::gateway::wiring_qwen::config_path(home))
+    Some(crate::agents::wiring::qwen::config_path(home))
 }
 fn path_workbuddy(home: &Path) -> Option<PathBuf> {
-    Some(crate::gateway::wiring_workbuddy::config_path(home))
+    Some(crate::agents::wiring::workbuddy::config_path(home))
 }
 fn path_antigravity(home: &Path) -> Option<PathBuf> {
-    Some(crate::gateway::wiring_antigravity::config_path(home))
+    Some(crate::agents::wiring::antigravity::config_path(home))
+}
+fn path_antigravity_desktop(home: &Path) -> Option<PathBuf> {
+    Some(crate::agents::wiring::antigravity_desktop::config_path(home))
 }
 fn antigravity_no_base(_: &str) -> Option<String> {
     None
@@ -213,13 +252,19 @@ fn antigravity_no_base(_: &str) -> Option<String> {
 pub(crate) const SPECS: &[AgentSpec] = &[
     AgentSpec {
         id: "claude-code",
-        wire: crate::gateway::wiring::adapters::wire_claude,
-        unwire: crate::gateway::wiring::adapters::unwire_claude,
+        direct: Some(DirectSpec {
+            flavor: DirectFlavor::ClaudeCode,
+            supports_api: true,
+            supports_auth: true,
+            additive: false,
+        }),
+        wire: crate::agents::wiring::adapters::wire_claude,
+        unwire: crate::agents::wiring::adapters::unwire_claude,
         unwire_without_main: false,
         after_unwire: None,
         path: path_claude,
-        base: crate::gateway::wiring::claude_current_base,
-        token: |_, text| crate::gateway::wiring::claude_current_token(text),
+        base: crate::agents::wiring::claude_current_base,
+        token: |_, text| crate::agents::wiring::claude_current_token(text),
         token_match: TokenMatch::LegacyLiteral,
         extra: WiredExtra::None,
         notice: "新会话生效；已在运行的会话需重开",
@@ -228,14 +273,20 @@ pub(crate) const SPECS: &[AgentSpec] = &[
     },
     AgentSpec {
         id: "codex",
-        wire: crate::gateway::wiring::adapters::wire_codex,
-        unwire: crate::gateway::wiring::adapters::unwire_codex,
+        direct: Some(DirectSpec {
+            flavor: DirectFlavor::Codex,
+            supports_api: true,
+            supports_auth: true,
+            additive: false,
+        }),
+        wire: crate::agents::wiring::adapters::wire_codex,
+        unwire: crate::agents::wiring::adapters::unwire_codex,
         unwire_without_main: false,
         after_unwire: None,
         path: path_codex,
-        base: crate::gateway::wiring::codex_effective_base,
+        base: crate::agents::wiring::codex_effective_base,
         token: |_, text| text.parse::<toml_edit::DocumentMut>().ok().and_then(|doc| {
-            doc.get("model_providers")?.get(crate::gateway::wiring::CODEX_PROVIDER)?.get("experimental_bearer_token")?.as_str().map(str::to_string)
+            doc.get("model_providers")?.get(crate::agents::wiring::CODEX_PROVIDER)?.get("experimental_bearer_token")?.as_str().map(str::to_string)
         }),
         token_match: TokenMatch::Ignored,
         extra: WiredExtra::None,
@@ -247,13 +298,19 @@ pub(crate) const SPECS: &[AgentSpec] = &[
     },
     AgentSpec {
         id: "gemini",
-        wire: crate::gateway::wiring::adapters::wire_gemini,
-        unwire: crate::gateway::wiring::adapters::unwire_gemini,
+        direct: Some(DirectSpec {
+            flavor: DirectFlavor::Gemini,
+            supports_api: true,
+            supports_auth: false,
+            additive: false,
+        }),
+        wire: crate::agents::wiring::adapters::wire_gemini,
+        unwire: crate::agents::wiring::adapters::unwire_gemini,
         unwire_without_main: true,
         after_unwire: None,
         path: path_gemini,
-        base: crate::gateway::wiring::gemini_current_base,
-        token: |_, text| crate::gateway::wiring::gemini_current_token(text),
+        base: crate::agents::wiring::gemini_current_base,
+        token: |_, text| crate::agents::wiring::gemini_current_token(text),
         token_match: TokenMatch::Ignored,
         extra: WiredExtra::GeminiApiKey,
         notice: "接线期间改用网关 Key，断开时恢复原登录；需重启 Gemini 后生效",
@@ -262,13 +319,19 @@ pub(crate) const SPECS: &[AgentSpec] = &[
     },
     AgentSpec {
         id: "opencode",
-        wire: crate::gateway::wiring::adapters::wire_opencode,
-        unwire: crate::gateway::wiring::adapters::unwire_opencode,
+        direct: Some(DirectSpec {
+            flavor: DirectFlavor::OpenCode,
+            supports_api: true,
+            supports_auth: false,
+            additive: true,
+        }),
+        wire: crate::agents::wiring::adapters::wire_opencode,
+        unwire: crate::agents::wiring::adapters::unwire_opencode,
         unwire_without_main: false,
         after_unwire: None,
         path: path_opencode,
-        base: crate::gateway::wiring::opencode_current_base,
-        token: |_, text| crate::gateway::wiring::opencode_current_token(text),
+        base: crate::agents::wiring::opencode_current_base,
+        token: |_, text| crate::agents::wiring::opencode_current_token(text),
         token_match: TokenMatch::Ignored,
         extra: WiredExtra::None,
         notice: "需重启该工具后生效",
@@ -276,14 +339,36 @@ pub(crate) const SPECS: &[AgentSpec] = &[
         ua: &["opencode"],
     },
     AgentSpec {
-        id: "zcode",
-        wire: crate::gateway::wiring::adapters::wire_zcode,
-        unwire: crate::gateway::wiring::adapters::unwire_zcode,
+        id: "openclaw",
+        direct: Some(DirectSpec {
+            flavor: DirectFlavor::OpenClaw,
+            supports_api: true,
+            supports_auth: false,
+            additive: true,
+        }),
+        wire: crate::agents::wiring::adapters::wire_openclaw,
+        unwire: crate::agents::wiring::adapters::unwire_openclaw,
         unwire_without_main: false,
-        after_unwire: Some(crate::gateway::wiring::zcode_clean_legacy),
+        after_unwire: None,
+        path: path_openclaw,
+        base: crate::agents::wiring::openclaw::current_base,
+        token: |_, text| crate::agents::wiring::openclaw::current_token(text),
+        token_match: TokenMatch::Exact,
+        extra: WiredExtra::OpenClawPrimary,
+        notice: "需重启 OpenClaw 后生效",
+        uses_catalog: true,
+        ua: &["openclaw"],
+    },
+    AgentSpec {
+        id: "zcode",
+        direct: None,
+        wire: crate::agents::wiring::adapters::wire_zcode,
+        unwire: crate::agents::wiring::adapters::unwire_zcode,
+        unwire_without_main: false,
+        after_unwire: Some(crate::agents::wiring::zcode_clean_legacy),
         path: path_zcode,
-        base: crate::gateway::wiring::zcode_current_base,
-        token: |_, text| crate::gateway::wiring::zcode_current_token(text),
+        base: crate::agents::wiring::zcode_current_base,
+        token: |_, text| crate::agents::wiring::zcode_current_token(text),
         token_match: TokenMatch::Ignored,
         extra: WiredExtra::None,
         notice: "需重启 ZCode 后生效",
@@ -292,13 +377,19 @@ pub(crate) const SPECS: &[AgentSpec] = &[
     },
     AgentSpec {
         id: "kimi",
-        wire: crate::gateway::wiring::adapters::wire_kimi,
-        unwire: crate::gateway::wiring::adapters::unwire_kimi,
+        direct: Some(DirectSpec {
+            flavor: DirectFlavor::Kimi,
+            supports_api: true,
+            supports_auth: false,
+            additive: true,
+        }),
+        wire: crate::agents::wiring::adapters::wire_kimi,
+        unwire: crate::agents::wiring::adapters::unwire_kimi,
         unwire_without_main: false,
         after_unwire: None,
         path: path_kimi,
-        base: crate::gateway::wiring::kimi_current_base,
-        token: |_, text| crate::gateway::wiring::kimi_current_token(text),
+        base: crate::agents::wiring::kimi_current_base,
+        token: |_, text| crate::agents::wiring::kimi_current_token(text),
         token_match: TokenMatch::Exact,
         extra: WiredExtra::KimiDefaultModel,
         notice: "需重启 Kimi 后生效",
@@ -307,13 +398,19 @@ pub(crate) const SPECS: &[AgentSpec] = &[
     },
     AgentSpec {
         id: "dsh",
-        wire: crate::gateway::wiring::adapters::wire_dsh,
-        unwire: crate::gateway::wiring::adapters::unwire_dsh,
+        direct: Some(DirectSpec {
+            flavor: DirectFlavor::Dsh,
+            supports_api: true,
+            supports_auth: false,
+            additive: true,
+        }),
+        wire: crate::agents::wiring::adapters::wire_dsh,
+        unwire: crate::agents::wiring::adapters::unwire_dsh,
         unwire_without_main: false,
         after_unwire: None,
         path: path_dsh,
-        base: crate::gateway::wiring_dsh::current_base,
-        token: |home, _| crate::gateway::wiring_dsh::current_token(home),
+        base: crate::agents::wiring::dsh::current_base,
+        token: |home, _| crate::agents::wiring::dsh::current_token(home),
         token_match: TokenMatch::Prefixed,
         extra: WiredExtra::Adapter,
         notice: "新会话生效；已打开的会话保持原模型",
@@ -322,13 +419,19 @@ pub(crate) const SPECS: &[AgentSpec] = &[
     },
     AgentSpec {
         id: "pi",
-        wire: crate::gateway::wiring::adapters::wire_pi,
-        unwire: crate::gateway::wiring::adapters::unwire_pi,
+        direct: Some(DirectSpec {
+            flavor: DirectFlavor::Pi,
+            supports_api: true,
+            supports_auth: false,
+            additive: true,
+        }),
+        wire: crate::agents::wiring::adapters::wire_pi,
+        unwire: crate::agents::wiring::adapters::unwire_pi,
         unwire_without_main: false,
         after_unwire: None,
         path: path_pi,
-        base: crate::gateway::wiring_pi::current_base,
-        token: |_, text| crate::gateway::wiring_pi::current_token(text),
+        base: crate::agents::wiring::pi::current_base,
+        token: |_, text| crate::agents::wiring::pi::current_token(text),
         token_match: TokenMatch::Prefixed,
         extra: WiredExtra::PiDefaultProvider,
         notice: "新会话生效；已打开的会话保持原模型",
@@ -337,13 +440,14 @@ pub(crate) const SPECS: &[AgentSpec] = &[
     },
     AgentSpec {
         id: "pencil",
-        wire: crate::gateway::wiring::adapters::wire_extra,
-        unwire: crate::gateway::wiring::adapters::unwire_extra,
+        direct: None,
+        wire: crate::agents::wiring::adapters::wire_extra,
+        unwire: crate::agents::wiring::adapters::unwire_extra,
         unwire_without_main: false,
         after_unwire: None,
         path: path_pencil,
-        base: |text| crate::gateway::wiring_extra::current_base("pencil", text),
-        token: |_, text| crate::gateway::wiring_extra::current_token("pencil", text),
+        base: |text| crate::agents::wiring::extra::current_base("pencil", text),
+        token: |_, text| crate::agents::wiring::extra::current_token("pencil", text),
         token_match: TokenMatch::Exact,
         extra: WiredExtra::SelectionOurs,
         notice: "Pencil 启动时读自定义模型：重启 Pencil 后在模型选择器里选 Jolu 的模型",
@@ -352,13 +456,14 @@ pub(crate) const SPECS: &[AgentSpec] = &[
     },
     AgentSpec {
         id: "qoder",
-        wire: crate::gateway::wiring::adapters::wire_extra,
-        unwire: crate::gateway::wiring::adapters::unwire_extra,
+        direct: None,
+        wire: crate::agents::wiring::adapters::wire_extra,
+        unwire: crate::agents::wiring::adapters::unwire_extra,
         unwire_without_main: false,
         after_unwire: None,
         path: path_qoder,
-        base: |text| crate::gateway::wiring_extra::current_base("qoder", text),
-        token: |_, text| crate::gateway::wiring_extra::current_token("qoder", text),
+        base: |text| crate::agents::wiring::extra::current_base("qoder", text),
+        token: |_, text| crate::agents::wiring::extra::current_token("qoder", text),
         token_match: TokenMatch::Exact,
         extra: WiredExtra::SelectionOurs,
         notice: "新会话生效；已打开的会话保持原模型",
@@ -367,13 +472,14 @@ pub(crate) const SPECS: &[AgentSpec] = &[
     },
     AgentSpec {
         id: "qoder-cn",
-        wire: crate::gateway::wiring::adapters::wire_extra,
-        unwire: crate::gateway::wiring::adapters::unwire_extra,
+        direct: None,
+        wire: crate::agents::wiring::adapters::wire_extra,
+        unwire: crate::agents::wiring::adapters::unwire_extra,
         unwire_without_main: false,
         after_unwire: None,
         path: path_qoder_cn,
-        base: |text| crate::gateway::wiring_extra::current_base("qoder-cn", text),
-        token: |_, text| crate::gateway::wiring_extra::current_token("qoder-cn", text),
+        base: |text| crate::agents::wiring::extra::current_base("qoder-cn", text),
+        token: |_, text| crate::agents::wiring::extra::current_token("qoder-cn", text),
         token_match: TokenMatch::Exact,
         extra: WiredExtra::SelectionOurs,
         notice: "新会话生效；已打开的会话保持原模型",
@@ -382,13 +488,19 @@ pub(crate) const SPECS: &[AgentSpec] = &[
     },
     AgentSpec {
         id: "qwen",
-        wire: crate::gateway::wiring::adapters::wire_qwen,
-        unwire: crate::gateway::wiring::adapters::unwire_qwen,
+        direct: Some(DirectSpec {
+            flavor: DirectFlavor::Qwen,
+            supports_api: true,
+            supports_auth: false,
+            additive: true,
+        }),
+        wire: crate::agents::wiring::adapters::wire_qwen,
+        unwire: crate::agents::wiring::adapters::unwire_qwen,
         unwire_without_main: false,
         after_unwire: None,
         path: path_qwen,
-        base: crate::gateway::wiring_qwen::current_base,
-        token: |_, text| crate::gateway::wiring_qwen::current_token(text),
+        base: crate::agents::wiring::qwen::current_base,
+        token: |_, text| crate::agents::wiring::qwen::current_token(text),
         // 令牌写在 `env.JOLU_QWEN_API_KEY`（不在 modelProviders 数组里），
         // 所以读 token 与读 base 看的是文件里两个不同位置，`Exact` 按整串比
         token_match: TokenMatch::Exact,
@@ -399,14 +511,15 @@ pub(crate) const SPECS: &[AgentSpec] = &[
     },
     AgentSpec {
         id: "antigravity",
-        wire: crate::gateway::wiring_antigravity::wire,
-        unwire: crate::gateway::wiring_antigravity::unwire,
+        direct: None,
+        wire: crate::agents::wiring::antigravity::wire,
+        unwire: crate::agents::wiring::antigravity::unwire,
         unwire_without_main: false,
-        after_unwire: Some(crate::gateway::wiring_antigravity::cleanup_launcher),
+        after_unwire: Some(crate::agents::wiring::antigravity::cleanup_launcher),
         path: path_antigravity,
         // 地址与 Key 只在 agy 的环境变量里（由 jolu-agy.cmd 注入）；令牌从启动脚本回读以支持多实例检测。
         base: antigravity_no_base,
-        token: |home, _| crate::gateway::wiring_antigravity::current_token(home),
+        token: |home, _| crate::agents::wiring::antigravity::current_token(home),
         token_match: TokenMatch::Exact,
         extra: WiredExtra::AntigravityModel,
         notice: "Antigravity CLI 只从环境变量读取网关地址与 Key：用同目录生成的 jolu-agy.cmd 启动；直接运行 agy 不经过模型路由",
@@ -414,15 +527,37 @@ pub(crate) const SPECS: &[AgentSpec] = &[
         ua: &[],
     },
     AgentSpec {
+        id: "antigravity-desktop",
+        direct: Some(DirectSpec {
+            flavor: DirectFlavor::AntigravityDesktop,
+            supports_api: true,
+            supports_auth: false,
+            additive: false,
+        }),
+        wire: crate::agents::wiring::antigravity_desktop::wire,
+        unwire: crate::agents::wiring::antigravity_desktop::unwire,
+        unwire_without_main: false,
+        after_unwire: None,
+        path: path_antigravity_desktop,
+        base: crate::agents::wiring::antigravity_desktop::current_base,
+        token: |_, text| crate::agents::wiring::antigravity_desktop::current_token(text),
+        token_match: TokenMatch::Exact,
+        extra: WiredExtra::AntigravityDesktop,
+        notice: "重启 Antigravity 桌面端后生效（接入期间免 Google 登录，实验命令暂停，同机 agy CLI 也会读同一 config.json；断开并重启后自动恢复原 Google 登录）",
+        uses_catalog: false,
+        ua: &["antigravity/hub"],
+    },
+    AgentSpec {
         id: "workbuddy",
-        wire: crate::gateway::wiring::adapters::wire_workbuddy,
-        unwire: crate::gateway::wiring::adapters::unwire_workbuddy,
+        direct: None,
+        wire: crate::agents::wiring::adapters::wire_workbuddy,
+        unwire: crate::agents::wiring::adapters::unwire_workbuddy,
         unwire_without_main: false,
         after_unwire: None,
         path: path_workbuddy,
         // WorkBuddy 的 base 要从我们条目的 url 里剥掉 /chat/completions，需要令牌判归属
-        base: crate::gateway::wiring_workbuddy::current_base,
-        token: |_, text| crate::gateway::wiring_workbuddy::current_token(text),
+        base: crate::agents::wiring::workbuddy::current_base,
+        token: |_, text| crate::agents::wiring::workbuddy::current_token(text),
         token_match: TokenMatch::Prefixed,
         extra: WiredExtra::None,
         // 5.6 的 app.asar 只在启动时监视 models.json，重写后要重启才认
@@ -451,12 +586,12 @@ mod tests {
     /// 注册表覆盖全部 AGENTS，且无重复——这条防止「加了 adapter 忘了注册」。
     #[test]
     fn every_agent_has_exactly_one_spec() {
-        for agent in crate::gateway::wiring::agents() {
+        for agent in crate::agents::wiring::agents() {
             let hits = SPECS.iter().filter(|spec| spec.id == *agent).count();
             assert_eq!(hits, 1, "{agent} 在注册表里出现 {hits} 次");
             assert!(spec(agent).is_some(), "{agent} 没有注册声明");
         }
-        assert_eq!(SPECS.len(), crate::gateway::wiring::agents().len(), "注册表与 agents() 家数不一致");
+        assert_eq!(SPECS.len(), crate::agents::wiring::agents().len(), "注册表与 agents() 家数不一致");
     }
 
     /// 写进配置的模型清单：只有这些家从网关目录取（其余家不看 catalog）。
@@ -466,7 +601,7 @@ mod tests {
         let expected: Vec<&str> = SPECS.iter().filter(|spec| spec.uses_catalog).map(|spec| spec.id).collect();
         assert_eq!(
             expected,
-            vec!["zcode", "kimi", "dsh", "pi", "pencil", "qoder", "qoder-cn", "qwen", "antigravity", "workbuddy"]
+            vec!["openclaw", "zcode", "kimi", "dsh", "pi", "pencil", "qoder", "qoder-cn", "qwen", "antigravity", "workbuddy"]
         );
     }
 
@@ -483,7 +618,7 @@ mod tests {
     #[test]
     fn every_wirable_agent_is_also_detected() {
         let detected = crate::agent_discovery::spec_ids();
-        for agent in crate::gateway::wiring::agents() {
+        for agent in crate::agents::wiring::agents() {
             assert!(detected.contains(agent), "{agent} 可接线但探测表里没有，用户看不到这张卡");
         }
     }
@@ -532,6 +667,8 @@ mod tests {
                     .env("PI_CODING_AGENT_DIR", root.join("pi"))
                     .env("QODER_CONFIG_DIR", root.join("qoder"))
                     .env("QODERCN_CONFIG_DIR", root.join("qoder-cn"))
+                    .env("OPENCLAW_STATE_DIR", root.join("openclaw"))
+                    .env_remove("OPENCLAW_CONFIG_PATH")
                     .output().unwrap();
                 let _ = std::fs::remove_dir_all(&root);
                 assert!(output.status.success(), "隔离样本测试失败：\n{}\n{}",
@@ -582,6 +719,9 @@ GEMINI_API_KEY=jolu-gemini.abcd1234
 ".to_string()
             },
             "opencode" => r#"{"provider":{"jolu":{"options":{"baseURL":"http://127.0.0.1:12731","apiKey":"jolu-opencode.abcd1234"}}}}"#.to_string(),
+            "openclaw" => format!(
+                r#"{{"models":{{"mode":"merge","providers":{{"jolu":{{"baseUrl":"http://127.0.0.1:12731/v1","apiKey":"jolu-{agent}.{instance}","api":"openai-completions","models":[{{"id":"zcode/glm-5.3","name":"GLM-5.3"}}]}}}}}},"agents":{{"defaults":{{"model":{{"primary":"jolu/zcode/glm-5.3"}}}}}}}}"#
+            ),
             "kimi" => "default_model = \"jolu/zcode/glm-5.3\"
 [providers.jolu]
 base_url = \"http://127.0.0.1:12731\"
@@ -590,7 +730,7 @@ api_key = \"jolu-kimi.abcd1234\"
             "pi" => {
                 // pi 的默认 provider 在**另一个文件**（settings.json），与主文件同目录
                 std::fs::write(
-                    crate::gateway::wiring_pi::settings_path(&home),
+                    crate::agents::wiring::pi::settings_path(&home),
                     r#"{"defaultProvider":"jolu","defaultModel":"zcode/glm-5.3"}"#,
                 ).ok()?;
                 r#"{"providers":{"jolu":{"baseUrl":"http://127.0.0.1:12731/v1","apiKey":"jolu-pi.abcd1234"}}}"#.to_string()
@@ -604,7 +744,7 @@ api_key = \"jolu-kimi.abcd1234\"
             "dsh" => {
                 // dsh 的令牌在 $DSH_HOME/.env，patch 里只放引用；这里造一份最小 patch + .env。
                 // wiring_dsh::wired 会自己读 .env —— 这条路径正是被令牌前置门挡死的那条。
-                let dsh_home = crate::gateway::wiring_dsh::dsh_dir_public(&home);
+                let dsh_home = crate::agents::wiring::dsh::dsh_dir_public(&home);
                 std::fs::create_dir_all(dsh_home.join("profiles").join("web")).ok()?;
                 std::fs::write(
                     dsh_home.join("profiles").join("web").join("cordis.patch.yml"),
@@ -631,11 +771,16 @@ api_key = \"jolu-kimi.abcd1234\"
             "antigravity" => {
                 // 地址与 Key 只在启动脚本里；状态判定会读同目录的 jolu-agy.cmd。
                 std::fs::write(
-                    crate::gateway::wiring_antigravity::launcher_path(&path),
+                    crate::agents::wiring::antigravity::launcher_path(&path),
                     format!("set \"GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:12731\"\r\nset \"GEMINI_API_KEY=jolu-{agent}.{instance}\"\r\n"),
                 ).ok()?;
                 format!(
                     r#"{{"model":"jolu/zcode/glm-5.3","modelProvider":"gemini","customModelsConfig":{{"customModels":{{"jolu/zcode/glm-5.3":{{"apiProvider":"API_PROVIDER_GOOGLE_GEMINI","modelName":"zcode/glm-5.3"}}}}}}}}"#
+                )
+            }
+            "antigravity-desktop" => {
+                format!(
+                    r#"{{"gateway":{{"enabled":true,"url":"http://127.0.0.1:12731","apiKey":"jolu-{agent}.{instance}","wireProtocol":"openai"}},"models":{{"defaultModelId":"zcode/glm-5.3","listSource":"http://127.0.0.1:12731/v1/models?format=antigravity"}}}}"#
                 )
             }
             "qwen" => {

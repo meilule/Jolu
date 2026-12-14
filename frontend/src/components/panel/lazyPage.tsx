@@ -2,7 +2,6 @@ import { Component, Suspense, createElement, lazy, useState, type ComponentProps
 import { t, useI18n } from "@/i18n"
 import { LoadingSurface, type SkeletonLayout } from "@/components/ui/LoadingSurface"
 import { JoluButton } from "@/components/ui/JoluButton"
-import { useContentMotion } from "@/lib/motion"
 
 class PageLoadError extends Error {}
 
@@ -41,10 +40,8 @@ class PageErrorBoundary extends Component<{ children: ReactNode; label: string; 
 }
 
 function ReadyPage({ children, fillHeight }: { children: ReactNode; fillHeight: boolean }) {
-  const motion = useContentMotion("ready", 220, 0, true)
   return (
     <div
-      ref={motion}
       className={fillHeight ? "flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden" : "min-w-0"}
     >
       {children}
@@ -52,15 +49,22 @@ function ReadyPage({ children, fillHeight }: { children: ReactNode; fillHeight: 
   )
 }
 
-/** 在模块顶层创建；普通重渲染复用同一 lazy 实例，只有明确重试才丢弃缓存的拒绝结果。 */
+/** 在模块顶层创建；普通重渲染复用同一 lazy 实例，支持 `preload()` 空闲 / 悬停预热 chunk。 */
 export function createLazyPage<T extends ComponentType<any>>(load: () => Promise<{ default: T }>, label: string, layout: SkeletonLayout, fillHeight = false) {
-  // 浏览器会缓存失败的模块请求；重新创建 lazy 无法清除它，资源错误必须由用户主动重载应用。
-  const loadPage = () => load().catch((cause: unknown) => { throw new PageLoadError(t("页面资源加载失败"), { cause }) })
+  let inflight: Promise<{ default: T }> | null = null
+  const loadPage = () => {
+    inflight ??= load().catch((cause: unknown) => {
+      inflight = null
+      throw new PageLoadError(t("页面资源加载失败"), { cause })
+    })
+    return inflight
+  }
   let current = lazy(loadPage)
-  return function LazyPage(props: ComponentProps<T>) {
+  function LazyPage(props: ComponentProps<T>) {
     const [Page, setPage] = useState(() => current)
     const [attempt, setAttempt] = useState(0)
     const retry = () => {
+      inflight = null
       current = lazy(loadPage)
       setPage(() => current)
       setAttempt((value) => value + 1)
@@ -73,4 +77,6 @@ export function createLazyPage<T extends ComponentType<any>>(load: () => Promise
       </PageErrorBoundary>
     )
   }
+  LazyPage.preload = () => { void loadPage().catch(() => {}) }
+  return LazyPage
 }

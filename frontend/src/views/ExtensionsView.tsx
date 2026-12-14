@@ -9,13 +9,13 @@ export type ExtensionTab = "skills" | "mcp"
 /**
  * 扩展与工具（合并入口）：页头分段切换 Skills 与 MCP 工具（M-01～M-04）。
  */
-export function ExtensionsView({ active, initialTab = "skills" }: { active: boolean; initialTab?: ExtensionTab }) {
+export function ExtensionsView({ active, visible = active, initialTab = "skills" }: { active: boolean; visible?: boolean; initialTab?: ExtensionTab }) {
   const { t } = useI18n()
   const [tab, setTab] = useState<ExtensionTab>(initialTab)
 
   return (
     <>
-      <PageTabs active={active}>
+      <PageTabs active={visible}>
         <Tabs
           style="segment"
           value={tab}
@@ -26,7 +26,7 @@ export function ExtensionsView({ active, initialTab = "skills" }: { active: bool
           ]}
         />
       </PageTabs>
-      {tab === "skills" ? <SkillsView active={active} /> : <McpToolsView active={active} />}
+      {tab === "skills" ? <SkillsView active={active} visible={visible} /> : <McpToolsView active={active} visible={visible} />}
     </>
   )
 }

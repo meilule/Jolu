@@ -24,6 +24,36 @@ impl WiringRecord {
     pub fn applied(&self) -> Option<Applied> {
         serde_json::from_str(self.applied_json.as_deref()?).ok()
     }
+
+    pub fn is_direct(&self) -> bool {
+        self.owner == "direct" || self.applied().is_some_and(|a| a.is_direct())
+    }
+
+    pub fn is_native_direct(&self) -> bool {
+        if self.is_direct_bridge() {
+            return false;
+        }
+        self.owner == "direct" || self.applied().is_some_and(|a| a.is_native_direct())
+    }
+
+    pub fn is_direct_bridge(&self) -> bool {
+        self.applied().is_some_and(|a| a.is_direct_bridge())
+    }
+}
+
+impl Applied {
+    pub fn is_direct(&self) -> bool {
+        self.is_native_direct() || self.is_direct_bridge()
+    }
+
+    pub fn is_native_direct(&self) -> bool {
+        self.wiring_mode == Some(WiringMode::Direct)
+    }
+
+    pub fn is_direct_bridge(&self) -> bool {
+        self.wiring_mode == Some(WiringMode::DirectBridge)
+            || self.mode.as_deref() == Some("direct_bridge")
+    }
 }
 
 /// 我们实际写进配置的值。状态与断开都以它为准，不按 settings 猜。
@@ -32,6 +62,24 @@ pub struct Applied {
     pub base: String,
     #[serde(default)]
     pub token: Option<String>,
+    /// 接线模式：Relay（默认，向后兼容旧记录）或 Direct（直连单一供应商）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wiring_mode: Option<WiringMode>,
+    /// Direct 模式关联的 Jolu 连接 ID。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_id: Option<String>,
+    /// Direct 模式连接显示名（仅用于展示/兜底）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_name: Option<String>,
+    /// Direct 模式类型：`"api"` 或 `"auth"`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct_kind: Option<String>,
+    /// Direct 模式写入目标配置凭证的 SHA-256 指纹（绝不存明文密钥）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_hash: Option<String>,
+    /// Direct Auth 模式绑定的账号稳定身份（如 Claude `accountUuid` 或 Codex `account_id`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_identity: Option<String>,
     #[serde(default)]
     pub provider: Option<String>,
     /// 接线方式：oauth（保留登录，写 openai_base_url）或 provider（自定义 provider + 静态令牌）。
@@ -60,6 +108,15 @@ pub struct Applied {
     /// 只对 Claude Code：写进顶层 `effortLevel` 的新会话默认思考强度；None = 未由 Jolu 写入。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort_level: Option<String>,
+    /// DirectBridge 桥接上游协议（如 `"openai"` / `"anthropic"`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct_upstream_protocol: Option<String>,
+    /// DirectBridge 工具侧调用协议（如 `"anthropic"` / `"openai_responses"` / `"gemini"` / `"openai"`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct_caller_protocol: Option<String>,
+    /// 当前绑定的真实上游解析地址（非凭证，供对比展示与漂移核对）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct_base_url: Option<String>,
 }
 
 /// Claude Code 的档位自选集合。字段与 `ANTHROPIC_DEFAULT_<TIER>_MODEL` 一一对应，
@@ -284,9 +341,34 @@ pub fn mark_wired(conn: &Connection, agent: &str, wired_ms: i64) -> rusqlite::Re
 }
 
 /// 断开后回到 idle；保留 owner 便于界面说明「这个工具现在归直连」。
+/// 接线所有权与运行模式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WiringMode {
+    Relay,
+    Direct,
+    DirectBridge,
+}
+
+impl WiringMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Relay => "relay",
+            Self::Direct => "direct",
+            Self::DirectBridge => "direct_bridge",
+        }
+    }
+}
+
+/// 对写入工具配置的密钥或凭证生成不可逆 SHA-256 指纹（hex 小写）。
+pub fn token_fingerprint(secret: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(secret.as_bytes()))
+}
+
 pub fn mark_idle(conn: &Connection, agent: &str) -> rusqlite::Result<()> {
     conn.execute(
-        "UPDATE agent_wiring SET state = 'idle', applied_json = NULL, original_json = NULL, wired_ms = NULL
+        "UPDATE agent_wiring SET owner = 'none', state = 'idle', token = NULL, applied_json = NULL, original_json = NULL, wired_ms = NULL
          WHERE agent_id = ?1",
         [agent],
     )?;
@@ -295,6 +377,49 @@ pub fn mark_idle(conn: &Connection, agent: &str) -> rusqlite::Result<()> {
 
 pub fn set_owner_all(conn: &Connection, owner: &str) -> rusqlite::Result<()> {
     conn.execute("UPDATE agent_wiring SET owner = ?1", [owner])?;
+    Ok(())
+}
+
+/// 只更新非 Direct（`owner != 'direct'`）工具的所有权，避免全局切换路由模式误伤直连工具。
+pub fn set_owner_for_relay(conn: &Connection, owner: &str) -> rusqlite::Result<()> {
+    conn.execute("UPDATE agent_wiring SET owner = ?1 WHERE owner != 'direct'", [owner])?;
+    Ok(())
+}
+
+/// 更新已接线记录的 `applied_json`（如编辑直连连接后同步最新指纹与名称）。
+pub fn update_applied(conn: &Connection, agent: &str, applied: &Applied) -> rusqlite::Result<()> {
+    let applied_json = serde_json::to_string(applied).unwrap_or_default();
+    conn.execute(
+        "UPDATE agent_wiring SET applied_json = ?2 WHERE agent_id = ?1",
+        rusqlite::params![agent, applied_json],
+    )?;
+    Ok(())
+}
+
+/// 返回所有正在直连指定连接的非 idle 工具接线记录。
+pub fn direct_agents_for_connection(conn: &Connection, connection_id: &str) -> Vec<WiringRecord> {
+    all(conn)
+        .into_iter()
+        .filter(|r| {
+            r.state != "idle"
+                && r.is_direct()
+                && r.applied().and_then(|a| a.connection_id).as_deref() == Some(connection_id)
+        })
+        .collect()
+}
+
+/// 清除直连记录里的连接 ID 引用（例如连接被强制删除时保留配置但标记脱钩，避免桥接监听器继续认为活跃）。
+pub fn clear_direct_reference(conn: &Connection, agent: &str) -> rusqlite::Result<()> {
+    let Some(record) = load(conn, agent) else { return Ok(()) };
+    if let Some(mut applied) = record.applied() {
+        applied.connection_id = None;
+        applied.wiring_mode = None;
+        update_applied(conn, agent, &applied)?;
+    }
+    conn.execute(
+        "UPDATE agent_wiring SET owner = 'none', state = 'idle', original_json = NULL, token = NULL WHERE agent_id = ?1",
+        [agent],
+    )?;
     Ok(())
 }
 
@@ -394,7 +519,7 @@ mod tests {
     #[test]
     fn pending_then_wired_then_idle_round_trip() {
         let conn = db();
-        let applied = Applied { base: "http://127.0.0.1:12731".into(), token: Some("jolu-codex.abcd1234".into()), provider: None, mode: Some("provider".into()), model: None, label: None, subagent_model: None, tiers: None, extra_env: Default::default(), effort_level: None };
+        let applied = Applied { base: "http://127.0.0.1:12731".into(), token: Some("jolu-codex.abcd1234".into()), provider: None, mode: Some("provider".into()), model: None, label: None, subagent_model: None, tiers: None, extra_env: Default::default(), effort_level: None, ..Default::default() };
         mark_pending(&conn, "codex", "instance-1", "relay", Some(r#"{"model_provider":"openai"}"#), &applied, Some("jolu-codex.abcd1234")).unwrap();
         let record = load(&conn, "codex").unwrap();
         assert_eq!(record.state, "pending");

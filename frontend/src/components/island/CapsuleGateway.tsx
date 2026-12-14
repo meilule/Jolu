@@ -2,7 +2,10 @@ import { useI18n } from "@/i18n"
 import { PlatformLogo } from "@/components/brand/PlatformLogo"
 import { api, isTauri } from "@/lib/api"
 import { agentLabel } from "@/lib/gatewayPage"
-import { formatDuration, rejectReason, todayTotalText, type ActiveRelay, type ActivityState } from "@/lib/gatewayActivity"
+import {
+  filterGatewayWiredAgents, formatDuration, isGatewayBridgeWiring, rejectReason, todayTotalText,
+  type ActiveRelay, type ActivityState,
+} from "@/lib/gatewayActivity"
 import type { GatewayStatusDto, WiringStatusDto } from "@/lib/gatewayApi"
 import { AGENT_PLATFORMS } from "@/lib/providers/registry"
 import { cn } from "@/lib/utils"
@@ -25,12 +28,9 @@ export function AgentAvatar({ agent, size, className, dot }: { agent: string | n
   )
 }
 
-/** 已接线的 Agent，按最近一次经网关的时间排序 */
+/** 已接线的网关 / 桥接 Agent（剔除不经网关的原生直连），按最近一次请求时间排序 */
 export function wiredAgents(status: GatewayStatusDto | null, activity: ActivityState): WiringStatusDto[] {
-  if (!status) return []
-  return status.wiring
-    .filter((w) => w.wired || w.drift)
-    .sort((a, b) => (activity.lastByAgent[b.agent]?.ts ?? 0) - (activity.lastByAgent[a.agent]?.ts ?? 0))
+  return filterGatewayWiredAgents(status, activity)
 }
 
 /** 胶囊收缩态右侧的头像叠放：最多 3 个，超出 +N；正在转发的描青圈，刚成功的留绿点 */
@@ -81,11 +81,13 @@ export function GatewaySection({ status, activity, agents, now }: {
   const { t } = useI18n()
   const inFlight = new Map(activity.inFlight.map((r) => [r.agent ?? "", r]))
   const openGateway = () => { if (isTauri) void api.openMainSection("gateway").catch(() => {}) }
+  const relayRunning = status.mode === "relay" && status.enabled
+  const listenPort = relayRunning ? status.port : (status.bridge_port ?? status.port)
   return (
     <div className="cap-sec cap-col">
       <div className="cap-sh">
-        <span className="cap-gwt"><i />{t("模型入口 · 转发中")}</span>
-        <span className="cap-port cap-num">127.0.0.1:{status.port}</span>
+        <span className="cap-gwt"><i />{relayRunning ? t("模型入口 · 转发中") : t("单连接路由 · 桥接中")}</span>
+        <span className="cap-port cap-num">127.0.0.1:{listenPort}</span>
       </div>
       {agents.length === 0 ? (
         <p className="cap-note">{t("还没有接线的 Agent。在主窗口「模型入口」里把工具接到网关后，这里会显示每次转发的去向。")}</p>
@@ -95,6 +97,7 @@ export function GatewaySection({ status, activity, agents, now }: {
             const active = inFlight.get(w.agent)
             const last = activity.lastByAgent[w.agent]
             const drift = Boolean(w.drift)
+            const isBridge = isGatewayBridgeWiring(w)
             return (
               <div key={w.agent} className={cn("cap-ag", active && "on")}>
                 <AgentAvatar agent={w.agent} size={14} className="cap-avl" />
@@ -102,7 +105,7 @@ export function GatewaySection({ status, activity, agents, now }: {
                   <span className="cap-ag-n">{agentLabel(w.agent)}</span>
                   <span className="cap-ag-s">
                     {active ? <>{t("正在用")} <span className="cap-m"><s>{active.source}/</s>{active.model}</span></>
-                      : drift ? <span className="cap-o">{t("接线配置已被改动")}</span>
+                      : drift ? <span className="cap-o">{w.drift === "unreachable" && isBridge ? t("本地桥接监听未运行") : t("接线配置已被改动")}</span>
                       : last ? <>{t("最近一次")} <span className="cap-m">{last.source ? <s>{last.source}/</s> : null}{last.model}</span></>
                       : t("今天还没有经过网关")}
                   </span>
@@ -110,6 +113,7 @@ export function GatewaySection({ status, activity, agents, now }: {
                 <span className="cap-ag-r">
                   {active ? <span className="cap-state cap-c">{t("转发中")}</span>
                     : drift ? <span className="cap-state cap-o">{t("需处理")}</span>
+                    : isBridge ? <span className="cap-state cap-g">{t("单连接路由")}</span>
                     : <span className="cap-state cap-g">{t("已接线")}</span>}
                   {!active && !drift && last && (
                     <span className="cap-meta">{ago(last.ts, now, t)} · {last.ok ? formatDuration(last.durationMs) : <span className="cap-o">{rejectReason(last.statusCode, "rejected")}</span>}</span>

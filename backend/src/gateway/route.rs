@@ -19,8 +19,12 @@ pub(crate) struct PoolEntry {
     pub name: String,
     pub platform: String,
     pub kind: String,
-    /// anthropic / openai：该连接上游说的协议。
+    /// anthropic / openai / openai_responses / gemini：该连接上游主协议。
     pub protocol: String,
+    /// 连接显式支持的多协议列表（至少 1 项；旧数据回退 `[protocol]`）。
+    pub supported_protocols: Vec<String>,
+    /// 可选分协议端点覆盖（协议 -> Base URL）。
+    pub protocol_urls: std::collections::HashMap<String, String>,
     /// 上游 base（无尾斜杠）；auth 连接为 None（订阅适配器自定端点）。
     pub base_url: Option<String>,
     /// 凭证原值；订阅适配器只按 connection_id 读取所选连接的完整授权。
@@ -40,6 +44,23 @@ impl PoolEntry {
         self.account_fp
             .clone()
             .unwrap_or_else(|| format!("id:{}", self.connection_id))
+    }
+
+    /// 判断该连接是否支持指定上游协议。
+    #[allow(dead_code)]
+    pub(crate) fn supports(&self, proto: &str) -> bool {
+        connections::connection_supports_protocol(
+            &self.platform,
+            Some(&self.protocol),
+            &self.supported_protocols,
+            proto,
+        )
+    }
+
+    /// 解析该连接在目标协议下使用的上游地址（优先分协议覆盖，再回退主 base_url）。
+    #[allow(dead_code)]
+    pub(crate) fn protocol_url(&self, proto: &str) -> Option<String> {
+        connections::resolve_protocol_url(proto, self.base_url.as_deref(), &self.protocol_urls)
     }
 
     /// 基于快照里的 `unredacted` 标记判断是否豁免隐私脱敏（零数据库锁）。
@@ -72,7 +93,7 @@ pub(crate) fn source_is_current(deps: &impl RouteDeps, entry: &PoolEntry) -> boo
     } else {
         deps.db().lock().ok().and_then(|conn| {
             conn.query_row(
-                "SELECT serve_enabled, platform, kind, slug, status, account_fp, secret, base_url, protocol
+                "SELECT serve_enabled, platform, kind, slug, status, account_fp, secret, base_url, protocol, supported_protocols_json, protocol_urls_json
                  FROM connections WHERE id=?1",
                 [&entry.connection_id],
                 |r| {
@@ -85,12 +106,16 @@ pub(crate) fn source_is_current(deps: &impl RouteDeps, entry: &PoolEntry) -> boo
                     let secret: Option<String> = r.get(6)?;
                     let base: Option<String> = r.get(7)?;
                     let protocol: Option<String> = r.get(8)?;
+                    let sp_json: Option<String> = r.get(9)?;
+                    let pu_json: Option<String> = r.get(10)?;
                     Ok(enabled && platform == entry.platform && kind == entry.kind
                         && slug.as_deref() == Some(entry.slug.as_str()) && status == entry.status
                         && fingerprint == entry.account_fp
                         && (kind != "api" || (secret == entry.secret
                             && base.map(|s| s.trim().trim_end_matches('/').to_owned()) == entry.base_url
-                            && connections::auth_protocol(&platform, protocol.as_deref()) == entry.protocol)))
+                            && connections::auth_protocol(&platform, protocol.as_deref()) == entry.protocol
+                            && connections::parse_supported_protocols(&platform, protocol.as_deref(), sp_json.as_deref()) == entry.supported_protocols
+                            && connections::parse_protocol_urls(pu_json.as_deref()) == entry.protocol_urls)))
                 },
             ).ok()
         }).unwrap_or(false)
@@ -142,7 +167,7 @@ fn now_ms() -> i64 {
 /// 现算会让改名悄悄改掉菜单 id，已经存进 agent 配置的 id 就失效了。
 pub(crate) fn load_pool(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<PoolEntry>> {
     let mut stmt = conn.prepare(
-        "SELECT id, slug, name, platform, kind, protocol, base_url, secret, account_fp, model, status, COALESCE(unredacted, 0)
+        "SELECT id, slug, name, platform, kind, protocol, base_url, secret, account_fp, model, status, COALESCE(unredacted, 0), supported_protocols_json, protocol_urls_json
          FROM connections WHERE serve_enabled = 1 ORDER BY COALESCE(pool_rank, 0) ASC, created_ms ASC",
     )?;
     let rows = stmt.query_map([], |r| {
@@ -154,6 +179,8 @@ pub(crate) fn load_pool(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<Poo
                 platform: r.get(3)?,
                 kind: r.get(4)?,
                 protocol: String::new(),
+                supported_protocols: Vec::new(),
+                protocol_urls: std::collections::HashMap::new(),
                 base_url: r.get(6)?,
                 secret: r.get(7)?,
                 account_fp: r.get(8)?,
@@ -162,21 +189,31 @@ pub(crate) fn load_pool(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<Poo
                 unredacted: r.get::<_, i64>(11)? != 0,
             },
             r.get::<_, Option<String>>(5)?,
+            r.get::<_, Option<String>>(12)?,
+            r.get::<_, Option<String>>(13)?,
         ))
     })?;
     let mut out = Vec::new();
     for row in rows {
-        let (mut entry, declared_protocol) = row?;
+        let (mut entry, declared_protocol, sp_json, pu_json) = row?;
         if entry.slug.trim().is_empty() {
             eprintln!("[网关] 连接 {} 缺少 slug，已跳过；请重启应用完成迁移", entry.connection_id);
             continue;
         }
         entry.protocol = connections::auth_protocol(&entry.platform, declared_protocol.as_deref()).to_string();
         entry.base_url = entry.base_url.map(|b| b.trim().trim_end_matches('/').to_string());
+        entry.supported_protocols = connections::parse_supported_protocols(
+            &entry.platform,
+            declared_protocol.as_deref(),
+            sp_json.as_deref(),
+        );
+        entry.protocol_urls = connections::parse_protocol_urls(pu_json.as_deref());
         // 指回网关自己的 API 连接不进池：否则拉模型会问自己、名字层层叠前缀，请求也会转回自己
-        if entry.kind == "api"
-            && crate::gateway::wiring::is_self_upstream(entry.base_url.as_deref().unwrap_or(""), entry.secret.as_deref().unwrap_or(""))
-        {
+        let secret_val = entry.secret.as_deref().unwrap_or("");
+        let points_to_self = entry.kind == "api"
+            && (crate::gateway::wiring::is_self_upstream(entry.base_url.as_deref().unwrap_or(""), secret_val)
+                || entry.protocol_urls.values().any(|u| crate::gateway::wiring::is_self_upstream(u, secret_val)));
+        if points_to_self {
             eprintln!("[网关] 连接 {} 指向本机 Jolu 网关自身，已跳过（自引用）", entry.connection_id);
             continue;
         }
@@ -614,10 +651,14 @@ pub(crate) fn same_model_alternates(
         if out.len() >= limit {
             break;
         }
+        let protocol_compatible = entry.protocol == primary.protocol
+            || entry.supports(&primary.protocol)
+            || primary.supports(&entry.protocol)
+            || entry.supported_protocols.iter().any(|p| primary.supports(p));
         if entry.connection_id == primary.connection_id
             || entry.platform != primary.platform
             || entry.kind != primary.kind
-            || entry.protocol != primary.protocol
+            || !protocol_compatible
             || entry.status != "connected"
             || !serves(&entry.slug)
         {
@@ -730,6 +771,8 @@ mod tests {
             platform: "custom".into(),
             kind: kind.into(),
             protocol: protocol.into(),
+            supported_protocols: vec![protocol.into()],
+            protocol_urls: std::collections::HashMap::new(),
             base_url: if kind == "api" { Some("https://gw.test".into()) } else { None },
             secret: if kind == "api" { Some("sk-x".into()) } else { None },
             account_fp: if kind == "api" { Some(format!("fp-{slug}")) } else { None },

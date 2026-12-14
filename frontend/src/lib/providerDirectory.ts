@@ -9,7 +9,7 @@ import { i18nKey,t } from "../i18n/core.ts"
  *   pending 设计已确认、程序尚未接入：入口显示「待接入」，不假装能连
  *   none    平台不提供该方式，不展示入口
  */
-export type ApiProtocol = "openai" | "anthropic"
+export type ApiProtocol = "openai" | "openai_responses" | "anthropic" | "gemini"
 
 export type ModeState = "ready" | "pending" | "none"
 export type QuotaSupportKind = "key-plan" | "extras-aksk" | "extras-session" | "balance" | "console-only"

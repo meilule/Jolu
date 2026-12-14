@@ -80,6 +80,7 @@ fn make_base(session: &str, msg_id: &str, ts: i64) -> Record {
         tool: None,
         duration_ms: None,
         first_token_ms: None,
+        cache_write_1h: None,
     }
 }
 
@@ -184,10 +185,14 @@ fn parse_assistant_record(v: &Value, fallback_session: &str) -> Option<Record> {
         rec.input_semantics = "includes_cache";
         rec.request.input_tokens = parse::num(u, "prompt_tokens");
         rec.request.output_tokens = parse::num(u, "completion_tokens");
-        rec.request.cache_read_tokens = u
-            .get("prompt_tokens_details")
+        let details = u.get("prompt_tokens_details");
+        rec.request.cache_read_tokens = details
             .and_then(|d| parse::num(d, "cached_tokens"))
             .or_else(|| parse::num(u, "cached_tokens"));
+        rec.request.cache_write_tokens = details
+            .and_then(|d| parse::num(d, "cache_write_tokens").or_else(|| parse::num(d, "cache_creation_tokens")))
+            .or_else(|| parse::num(u, "cache_creation_input_tokens"))
+            .or_else(|| parse::num(u, "cache_write_tokens"));
         rec.request.total_tokens = parse::num(u, "total_tokens");
         rec.reasoning = u
             .get("completion_tokens_details")
@@ -197,7 +202,17 @@ fn parse_assistant_record(v: &Value, fallback_session: &str) -> Option<Record> {
         rec.request.input_tokens = parse::num(u, "input_tokens");
         rec.request.output_tokens = parse::num(u, "output_tokens");
         rec.request.cache_read_tokens = parse::num(u, "cache_read_input_tokens");
-        rec.request.cache_write_tokens = parse::num(u, "cache_creation_input_tokens");
+        let cc = u.get("cache_creation");
+        let cw_5m = cc.and_then(|c| parse::num(c, "ephemeral_5m_input_tokens"));
+        let cw_1h = cc.and_then(|c| parse::num(c, "ephemeral_1h_input_tokens"));
+        let nested_cw = match (cw_5m, cw_1h) {
+            (Some(a), Some(b)) => Some(a + b),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
+        rec.request.cache_write_tokens = parse::num(u, "cache_creation_input_tokens").or(nested_cw);
+        rec.cache_write_1h = cw_1h.filter(|v| *v > 0);
         rec.request.total_tokens = parse::num(u, "total_tokens").or_else(|| {
             rec.request
                 .input_tokens
@@ -545,5 +560,71 @@ mod tests {
         assert_eq!(cwd.as_deref(), Some("D:\\develop\\demo"));
 
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn parses_openai_and_anthropic_cache_write_and_1h_variants() {
+        // OpenAI 分支：prompt_tokens_details.cache_write_tokens / cache_creation_tokens / 顶层回退
+        let oai1 = json!({
+            "uuid": "m1", "sessionId": "s", "type": "assistant", "timestamp": "2026-11-27T06:00:00Z",
+            "message": {"role": "assistant", "model": "qwen3-coder-plus", "usage": {
+                "prompt_tokens": 1000, "completion_tokens": 50, "total_tokens": 1050,
+                "prompt_tokens_details": {"cached_tokens": 300, "cache_write_tokens": 120}
+            }}
+        });
+        let r1 = parse_assistant_record(&oai1, "fb").unwrap();
+        assert_eq!(r1.request.cache_write_tokens, Some(120));
+        assert_eq!(r1.input_semantics, "includes_cache");
+
+        let oai2 = json!({
+            "uuid": "m2", "sessionId": "s", "type": "assistant", "timestamp": "2026-11-27T06:00:01Z",
+            "message": {"role": "assistant", "usage": {
+                "prompt_tokens": 800, "completion_tokens": 40,
+                "prompt_tokens_details": {"cache_creation_tokens": 90}
+            }}
+        });
+        assert_eq!(parse_assistant_record(&oai2, "fb").unwrap().request.cache_write_tokens, Some(90));
+
+        let oai3 = json!({
+            "uuid": "m3", "sessionId": "s", "type": "assistant", "timestamp": "2026-11-27T06:00:02Z",
+            "message": {"role": "assistant", "usage": {
+                "prompt_tokens": 800, "completion_tokens": 40, "cache_creation_input_tokens": 75
+            }}
+        });
+        assert_eq!(parse_assistant_record(&oai3, "fb").unwrap().request.cache_write_tokens, Some(75));
+
+        let oai4 = json!({
+            "uuid": "m4", "sessionId": "s", "type": "assistant", "timestamp": "2026-11-27T06:00:03Z",
+            "message": {"role": "assistant", "usage": {
+                "prompt_tokens": 800, "completion_tokens": 40, "cache_write_tokens": 60
+            }}
+        });
+        assert_eq!(parse_assistant_record(&oai4, "fb").unwrap().request.cache_write_tokens, Some(60));
+
+        // Anthropic 分支：嵌套 cache_creation.{5m, 1h} 回退 + cache_write_1h 提取 + 计入 total
+        let ant1 = json!({
+            "uuid": "a1", "sessionId": "s", "type": "assistant", "timestamp": "2026-11-27T06:00:04Z",
+            "message": {"role": "assistant", "model": "claude-sonnet-4-6", "usage": {
+                "input_tokens": 200, "output_tokens": 50, "cache_read_input_tokens": 100,
+                "cache_creation": {"ephemeral_5m_input_tokens": 80, "ephemeral_1h_input_tokens": 120}
+            }}
+        });
+        let ra1 = parse_assistant_record(&ant1, "fb").unwrap();
+        assert_eq!(ra1.request.cache_write_tokens, Some(200));
+        assert_eq!(ra1.cache_write_1h, Some(120));
+        assert_eq!(ra1.request.total_tokens, Some(550));
+
+        // Anthropic 分支：顶层 cache_creation_input_tokens 优先，同时提取 1h
+        let ant2 = json!({
+            "uuid": "a2", "sessionId": "s", "type": "assistant", "timestamp": "2026-11-27T06:00:05Z",
+            "message": {"role": "assistant", "usage": {
+                "input_tokens": 200, "output_tokens": 50, "cache_creation_input_tokens": 300,
+                "cache_creation": {"ephemeral_1h_input_tokens": 180}
+            }}
+        });
+        let ra2 = parse_assistant_record(&ant2, "fb").unwrap();
+        assert_eq!(ra2.request.cache_write_tokens, Some(300));
+        assert_eq!(ra2.cache_write_1h, Some(180));
+        assert_eq!(ra2.request.total_tokens, Some(550));
     }
 }

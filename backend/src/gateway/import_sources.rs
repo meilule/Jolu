@@ -269,6 +269,8 @@ pub(crate) fn commit_api_draft(
             effort: None,
             context_1m: None,
             protocol: Some(draft.protocol.into()),
+            supported_protocols: None,
+            protocol_urls: None,
             slug_base: Some(draft.name.clone()),
             edition: None,
         },

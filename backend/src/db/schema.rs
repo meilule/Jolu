@@ -68,7 +68,9 @@ pub(crate) fn ensure_core_tables(conn: &Connection) -> rusqlite::Result<()> {
             base_url     TEXT,
             status       TEXT    NOT NULL DEFAULT 'connected',
             last_sync_ms INTEGER,
-            created_ms   INTEGER NOT NULL
+            created_ms   INTEGER NOT NULL,
+            supported_protocols_json TEXT,
+            protocol_urls_json TEXT
         );
 
         CREATE TABLE IF NOT EXISTS scan_state (
@@ -513,6 +515,8 @@ pub(crate) fn run_column_migrations(conn: &Connection) -> rusqlite::Result<()> {
     let _ = conn.execute("ALTER TABLE connections ADD COLUMN unredacted INTEGER NOT NULL DEFAULT 0", []);
     let _ = conn.execute("ALTER TABLE connections ADD COLUMN quota_extras TEXT", []);
     let _ = conn.execute("ALTER TABLE connections ADD COLUMN edition TEXT", []);
+    let _ = conn.execute("ALTER TABLE connections ADD COLUMN supported_protocols_json TEXT", []);
+    let _ = conn.execute("ALTER TABLE connections ADD COLUMN protocol_urls_json TEXT", []);
     let _ = conn.execute("ALTER TABLE gateway_route_log ADD COLUMN masked_count INTEGER NOT NULL DEFAULT 0", []);
     let _ = conn.execute("ALTER TABLE gateway_route_log ADD COLUMN warned_count INTEGER NOT NULL DEFAULT 0", []);
     let _ = conn.execute("ALTER TABLE gateway_route_log ADD COLUMN mask_record_id INTEGER", []);
@@ -529,7 +533,7 @@ pub(crate) fn run_column_migrations(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-const SCHEMA_VERSION: i32 = 2;
+pub(crate) const SCHEMA_VERSION: i32 = 4;
 
 fn ensure_usage_events_v2(conn: &Connection) -> rusqlite::Result<()> {
     let table_sql: String = conn
@@ -629,7 +633,12 @@ pub(crate) fn init_tables(conn: &Connection) -> rusqlite::Result<()> {
         conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS idx_requests_ts_id ON requests(ts DESC, id DESC);
              CREATE INDEX IF NOT EXISTS idx_requests_end_ts ON requests((ts + COALESCE(duration_ms, 0)) DESC);
-             CREATE INDEX IF NOT EXISTS idx_requests_platform_end_ts ON requests(platform, (ts + COALESCE(duration_ms, 0)) DESC);",
+             CREATE INDEX IF NOT EXISTS idx_requests_platform_end_ts ON requests(platform, (ts + COALESCE(duration_ms, 0)) DESC);
+             CREATE INDEX IF NOT EXISTS idx_requests_model_ts ON requests(model, ts DESC) WHERE model IS NOT NULL;
+             CREATE INDEX IF NOT EXISTS idx_requests_platform_conn_ts ON requests(platform, connection_id, ts DESC) WHERE connection_id IS NOT NULL;
+             CREATE INDEX IF NOT EXISTS idx_gateway_route_log_ts_id ON gateway_route_log(ts DESC, id DESC);
+             CREATE INDEX IF NOT EXISTS idx_gateway_route_log_conn_ts ON gateway_route_log(connection_id, ts DESC) WHERE connection_id IS NOT NULL;
+             CREATE INDEX IF NOT EXISTS idx_gateway_route_log_session_ts ON gateway_route_log(session_platform, session_id, ts DESC) WHERE session_id IS NOT NULL;",
         )?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(())
@@ -640,5 +649,59 @@ pub(crate) fn init_tables(conn: &Connection) -> rusqlite::Result<()> {
             let _ = conn.execute_batch("ROLLBACK TO SAVEPOINT jolu_schema_migrate; RELEASE SAVEPOINT jolu_schema_migrate;");
             Err(err)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migrates_v2_to_v3_adds_multi_protocol_columns() {
+        let conn = Connection::open_in_memory().unwrap();
+        // 模拟 v2 存量库（无 supported_protocols_json / protocol_urls_json 列）
+        ensure_core_tables(&conn).unwrap();
+        // 建一个仅含 v2 列的旧 connections 表来测试 ALTER TABLE 路径
+        conn.execute_batch(
+            "DROP TABLE connections;
+             CREATE TABLE connections (
+                 id TEXT PRIMARY KEY,
+                 platform TEXT NOT NULL,
+                 kind TEXT NOT NULL CHECK (kind IN ('auth','api')),
+                 name TEXT NOT NULL,
+                 label TEXT NOT NULL DEFAULT '',
+                 secret TEXT,
+                 masked TEXT NOT NULL DEFAULT '',
+                 base_url TEXT,
+                 protocol TEXT,
+                 status TEXT NOT NULL DEFAULT 'connected',
+                 last_sync_ms INTEGER,
+                 created_ms INTEGER NOT NULL
+             );
+             INSERT INTO connections(id, platform, kind, name, secret, base_url, protocol, created_ms)
+             VALUES('legacy-1', 'custom', 'api', '旧中转', 'sk-legacy', 'https://legacy.test', 'anthropic', 100);
+             PRAGMA user_version = 2;",
+        )
+        .unwrap();
+
+        init_tables(&conn).unwrap();
+
+        let version: i32 = conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+
+        let (sp, pu): (Option<String>, Option<String>) = conn
+            .query_row(
+                "SELECT supported_protocols_json, protocol_urls_json FROM connections WHERE id = 'legacy-1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(sp, None, "存量数据新列应保持 NULL 以便向后兼容回退");
+        assert_eq!(pu, None);
+
+        // 幂等性：重复调用 init_tables 不报错
+        init_tables(&conn).unwrap();
     }
 }

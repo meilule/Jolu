@@ -178,8 +178,9 @@ fn spawn_settings_watcher(handle: tauri::AppHandle) {
                         conn.query_row(sql, [], |r| r.get::<_, String>(0))
                             .unwrap_or_default()
                     };
+                    const CONNECTIONS_SIG_SQL: &str = "SELECT count(*) || ':' || coalesce(max(created_ms), 0) || ':' || coalesce(sum(length(name)), 0) || ':' || coalesce(sum(serve_enabled), 0) || ':' || coalesce(sum(coalesce(length(supported_protocols_json), 0) + coalesce(length(protocol_urls_json), 0)), 0) FROM connections";
                     let pair = (
-                        sig("SELECT count(*) || ':' || coalesce(max(created_ms), 0) || ':' || coalesce(sum(length(name)), 0) || ':' || coalesce(sum(serve_enabled), 0) FROM connections"),
+                        sig(CONNECTIONS_SIG_SQL),
                         sig("SELECT count(*) || ':' || coalesce(sum(length(members_json) + length(strategy)), 0) FROM routing_groups"),
                     );
                     last_data_version = version;
@@ -190,13 +191,15 @@ fn spawn_settings_watcher(handle: tauri::AppHandle) {
                         conn.query_row(sql, [], |r| r.get::<_, String>(0))
                             .unwrap_or_default()
                     };
+                    const CONNECTIONS_SIG_SQL: &str = "SELECT count(*) || ':' || coalesce(max(created_ms), 0) || ':' || coalesce(sum(length(name)), 0) || ':' || coalesce(sum(serve_enabled), 0) || ':' || coalesce(sum(coalesce(length(supported_protocols_json), 0) + coalesce(length(protocol_urls_json), 0)), 0) FROM connections";
                     (
-                        sig("SELECT count(*) || ':' || coalesce(max(created_ms), 0) || ':' || coalesce(sum(length(name)), 0) || ':' || coalesce(sum(serve_enabled), 0) FROM connections"),
+                        sig(CONNECTIONS_SIG_SQL),
                         sig("SELECT count(*) || ':' || coalesce(sum(length(members_json) + length(strategy)), 0) FROM routing_groups"),
                     )
                 };
                 if let Some(previous) = last.as_ref() {
                     if previous.0 != signature.0 {
+                        crate::gateway::runtime_state::invalidate_global();
                         let _ = handle.emit(crate::events::CONNECTIONS_CHANGED, ());
                     }
                     if previous.1 != signature.1 {

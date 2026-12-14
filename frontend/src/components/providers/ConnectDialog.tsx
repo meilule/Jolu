@@ -3,6 +3,7 @@ import { SelectField } from "@/components/ui/SelectField"
 import { Icon } from "@/icons"
 import { isTauri } from "@/lib/api"
 import {
+  API_PROTOCOLS,
   OPENCODE_SERVICES,
   canEnterManualModel,
   choiceSkipsRemoteFetch,
@@ -28,8 +29,9 @@ import {
   Field,
   ModelPicker,
   PlatformSwitcher,
-  ProtocolPicker,
+  ProtocolUrlsField,
   SubscriptionSection,
+  SupportedProtocolsField,
   TextInput
 } from "./ConnectionFields"
 import { QuotaExtrasDraftSection } from "./QuotaExtrasSection"
@@ -74,6 +76,10 @@ export function ConnectDialog({ platform: initialPlatform, actions, onClose, onS
     setModel,
     protocol,
     setProtocol,
+    supportedProtocols,
+    setSupportedProtocols,
+    protocolUrls,
+    setProtocolUrls,
     fetching,
     modelRequest,
     pendingPlatform,
@@ -232,13 +238,16 @@ export function ConnectDialog({ platform: initialPlatform, actions, onClose, onS
             ) : (
               <>
                 {(custom || platform === "mimo" || platform === "minimax" || platform === "codearts" || platform === "ollama") && (
-                  <ProtocolPicker
-                    value={protocol}
-                    onChange={(next) => {
-                      if (next === protocol) return
-                      // 协议决定鉴权头，切换后已获取的模型作废
-                      setProtocol(next)
-                      invalidateModels()
+                  <SupportedProtocolsField
+                    primary={protocol}
+                    selected={supportedProtocols}
+                    protocols={custom ? API_PROTOCOLS : ["openai", "anthropic"]}
+                    showAllPreset={custom}
+                    onChange={(nextSelected, nextPrimary) => {
+                      const protoChanged = nextPrimary !== protocol
+                      setSupportedProtocols(nextSelected)
+                      setProtocol(nextPrimary)
+                      if (protoChanged) invalidateModels()
                     }}
                   />
                 )}
@@ -256,6 +265,7 @@ export function ConnectDialog({ platform: initialPlatform, actions, onClose, onS
                         const choice = entry.baseUrlChoices!.find((c) => c.value === value)!
                         setBaseUrl(choice.value)
                         setProtocol(choice.protocol)
+                        setSupportedProtocols([choice.protocol])
                         setManualModel(false)
                         invalidateModels(choice.value)
                       }}
@@ -300,6 +310,13 @@ export function ConnectDialog({ platform: initialPlatform, actions, onClose, onS
                     />
                   )}
                 </Field>
+                {custom && (
+                  <ProtocolUrlsField
+                    protocols={supportedProtocols}
+                    urls={protocolUrls}
+                    onChange={(next) => { setProtocolUrls(next); invalidateModels() }}
+                  />
+                )}
                 <Field label="API Key *" hint={t("默认隐藏；点击眼睛临时显示。")}>
                   {(id) => (
                     <TextInput

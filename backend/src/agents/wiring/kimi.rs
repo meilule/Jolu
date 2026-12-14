@@ -91,6 +91,19 @@ pub(crate) fn kimi_wire(
     models: &[ZcodeModel],
     legacy: bool,
 ) -> Result<String, String> {
+    kimi_wire_with_type(text, base, token, "kimi", model, models, legacy)
+}
+
+/// 接线（可指定 `providers.jolu.type`，供 Direct 按上游协议写 `"kimi"` 或 `"anthropic"`）。
+pub(crate) fn kimi_wire_with_type(
+    text: &str,
+    base: &str,
+    token: &str,
+    provider_type: &str,
+    model: Option<&str>,
+    models: &[ZcodeModel],
+    legacy: bool,
+) -> Result<String, String> {
     if models.is_empty() {
         return Err("网关模型清单为空；先在「模型池」里启用要提供给 Kimi 的模型".into());
     }
@@ -111,12 +124,12 @@ pub(crate) fn kimi_wire(
             providers.insert(KIMI_PROVIDER, toml_edit::Item::Table(toml_edit::Table::new()));
         }
         let table = providers.get_mut(KIMI_PROVIDER).and_then(|value| value.as_table_mut()).expect("上一步刚换成表");
-        table["type"] = toml_edit::value("kimi");
+        table["type"] = toml_edit::value(provider_type);
         table["base_url"] = toml_edit::value(base);
         table["api_key"] = toml_edit::value(token);
     } else {
         let mut table = toml_edit::Table::new();
-        table["type"] = toml_edit::value("kimi");
+        table["type"] = toml_edit::value(provider_type);
         table["base_url"] = toml_edit::value(base);
         table["api_key"] = toml_edit::value(token);
         let mut providers = toml_edit::Table::new();

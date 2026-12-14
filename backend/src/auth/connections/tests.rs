@@ -8,7 +8,7 @@ mod manual_models_tests {
     #[test]
     fn new_native_api_connections_pass_local_preparation() {
         for (platform,base,service) in [("zcode","https://open.bigmodel.cn/api/anthropic",None),("opencode","https://opencode.ai/zen/go/v1",Some("opencode-go"))] {
-            let input=NewConnection{platform:platform.into(),kind:"api".into(),name:"synthetic".into(),secret:Some("synthetic-key".into()),base_url:Some(base.into()),model:Some("synthetic".into()),effort:None,context_1m:None,protocol:None,slug_base:None,service:service.map(str::to_owned),edition:None};
+            let input=NewConnection{platform:platform.into(),kind:"api".into(),name:"synthetic".into(),secret:Some("synthetic-key".into()),base_url:Some(base.into()),model:Some("synthetic".into()),effort:None,context_1m:None,protocol:None,supported_protocols:None,protocol_urls:None,slug_base:None,service:service.map(str::to_owned),edition:None};
             let prepared=prepare_new(input).unwrap_or_else(|e|panic!("{platform}: {e}"));
             let db = crate::db::open(std::path::Path::new(":memory:")).unwrap();
             add(&db,prepared).unwrap();let rows=list(&db).unwrap();assert_eq!(rows.len(),1);assert_eq!(rows[0].service.as_deref(),service);assert_eq!(rows[0].model.as_deref(),Some("synthetic"));
@@ -96,7 +96,7 @@ mod gateway_tests {
     #[test]
     fn local_registration_is_deduplicated_and_does_not_enable_connections() {
         let db = crate::db::open(std::path::Path::new(":memory:")).unwrap();
-        let input = |key: &str| NewConnection { service: None, platform: "claude".into(), kind: "api".into(), name: "local".into(), secret: Some(key.into()), base_url: Some("https://example.test".into()), model: None, effort: None, context_1m: None, protocol: None , slug_base: None, edition: None};
+        let input = |key: &str| NewConnection { service: None, platform: "claude".into(), kind: "api".into(), name: "local".into(), secret: Some(key.into()), base_url: Some("https://example.test".into()), model: None, effort: None, context_1m: None, protocol: None, supported_protocols: None, protocol_urls: None, slug_base: None, edition: None};
         let (id, added) = register_local(&db, input("sk-first-1234")).unwrap();
         assert!(added);
         assert!(selectable_creds(&db, &id).is_err());
@@ -122,7 +122,7 @@ mod gateway_tests {
         let id = add(&db, NewConnection { service: None,
             platform: "claude".into(), kind: "api".into(), name: "pause test".into(),
             secret: Some("synthetic-pause-key".into()), base_url: None,
-            model: None, effort: None, context_1m: None, protocol: None, slug_base: None, edition: None,
+            model: None, effort: None, context_1m: None, protocol: None, supported_protocols: None, protocol_urls: None, slug_base: None, edition: None,
         }).unwrap();
         db.execute("UPDATE connections SET status = 'paused' WHERE id = ?1", [&id]).unwrap();
         touch_sync(&db, &id).unwrap();
@@ -144,7 +144,7 @@ mod gateway_tests {
         let id = add(&db, NewConnection { service: None,
             platform: "codex".into(), kind: "api".into(), name: "saved connection".into(),
             secret: Some("synthetic-preserved-key".into()), base_url: Some("https://example.test".into()),
-            model: None, effort: None, context_1m: None, protocol: None, slug_base: None, edition: None,
+            model: None, effort: None, context_1m: None, protocol: None, supported_protocols: None, protocol_urls: None, slug_base: None, edition: None,
         }).unwrap();
         set_paused(&db, &id, true).unwrap();
         assert!(query_creds(&db, &id).is_err());
@@ -164,7 +164,7 @@ mod gateway_tests {
     fn official_native_keys_require_explicit_credentials_and_supported_platform() {
         let input=|platform: &str, kind: &str, secret: Option<&str>| NewConnection { service: None,
             platform:platform.into(), kind:kind.into(), name:"official test".into(),
-            secret:secret.map(str::to_string),base_url:None,model:None,effort:None,context_1m:None,protocol:None, slug_base: None, edition: None,
+            secret:secret.map(str::to_string),base_url:None,model:None,effort:None,context_1m:None,protocol:None, supported_protocols: None, protocol_urls: None, slug_base: None, edition: None,
         };
         for platform in ["gemini","grok"] {
             assert!(prepare_new(input(platform,"api",Some("synthetic-key"))).is_ok());
@@ -180,7 +180,7 @@ mod gateway_tests {
         let connection = |base: &str, secret: &str| NewConnection { service: None,
             platform: "custom".into(), kind: "api".into(), name: "自引用".into(),
             secret: Some(secret.into()), base_url: Some(base.into()),
-            model: None, effort: None, context_1m: None, protocol: Some("anthropic".into()), slug_base: None, edition: None,
+            model: None, effort: None, context_1m: None, protocol: Some("anthropic".into()), supported_protocols: None, protocol_urls: None, slug_base: None, edition: None,
         };
         let err = prepare_new(connection("http://127.0.0.1:12731", "jolu-claude-code.19fcc65e")).unwrap_err();
         assert_eq!(err, SELF_UPSTREAM_ERROR);
@@ -195,7 +195,7 @@ mod gateway_tests {
         let add_one = |secret: &str, base: &str| add(&db, NewConnection { service: None,
             platform: "custom".into(), kind: "api".into(), name: "编辑测试".into(),
             secret: Some(secret.into()), base_url: Some(base.into()),
-            model: None, effort: None, context_1m: None, protocol: Some("openai".into()), slug_base: None, edition: None,
+            model: None, effort: None, context_1m: None, protocol: Some("openai".into()), supported_protocols: None, protocol_urls: None, slug_base: None, edition: None,
         }).unwrap();
         let base_of = |id: &str| db.query_row("SELECT base_url FROM connections WHERE id = ?1", [id], |r| r.get::<_, Option<String>>(0)).unwrap();
 
@@ -215,7 +215,7 @@ mod gateway_tests {
         let connection = |base: &str| NewConnection { service: None,
             platform: "claude".into(), kind: "api".into(), name: "HTTP gateway test".into(),
             secret: Some("synthetic-test-key".into()), base_url: Some(base.into()),
-            model: None, effort: None, context_1m: None, protocol: None, slug_base: None, edition: None,
+            model: None, effort: None, context_1m: None, protocol: None, supported_protocols: None, protocol_urls: None, slug_base: None, edition: None,
         };
         for base in ["http://api.example.com", "http://192.168.1.2:8080", "http://localhost:8000", "https://api.example.com", "HTTP://api.example.com"] {
             assert!(prepare_new(connection(base)).is_ok(), "should accept {base}");
@@ -245,6 +245,8 @@ mod rename_tests {
             effort: None,
             context_1m: None,
             protocol: None,
+            supported_protocols: None,
+            protocol_urls: None,
             slug_base: None,
             edition: None,
         }
@@ -265,6 +267,8 @@ mod rename_tests {
             effort: None,
             context_1m: None,
             protocol: Some("openai".into()),
+            supported_protocols: None,
+            protocol_urls: None,
             slug_base: Some("Claude Code 上游".into()),
             edition: None,
         })
@@ -314,7 +318,7 @@ mod rename_tests {
             model: None,
             effort: None,
             context_1m: None,
-            protocol: None, slug_base: None, edition: None,
+            protocol: None, supported_protocols: None, protocol_urls: None, slug_base: None, edition: None,
         };
         // 用户填了名称：覆盖自动生成名，并去首尾空白
         let renamed = with_custom_name(vec![input("Claude API Key")], Some("  我的连接  ".into())).unwrap();
@@ -332,7 +336,7 @@ mod rename_tests {
     fn local_subscription_names_ignore_frontend_custom_names() {
         let input = NewConnection { service: None, platform: "claude".into(), kind: "auth".into(),
             name: "Claude 官方订阅".into(), secret: None, base_url: None, model: None,
-            effort: None, context_1m: None, protocol: None , slug_base: None, edition: None};
+            effort: None, context_1m: None, protocol: None , supported_protocols: None, protocol_urls: None, slug_base: None, edition: None};
         let output = with_custom_name(vec![input], Some("前端任意名称".into())).unwrap();
         assert_eq!(output[0].name, "Claude 官方订阅");
     }
@@ -347,7 +351,7 @@ mod query_result_tests {
         let id = add(&db, NewConnection {
             service: None, platform: "claude".into(), kind: "api".into(), name: "query result".into(),
             secret: Some("synthetic-old-key".into()), base_url: Some("https://gateway.example.test".into()),
-            model: None, effort: None, context_1m: None, protocol: None, slug_base: None, edition: None,
+            model: None, effort: None, context_1m: None, protocol: None, supported_protocols: None, protocol_urls: None, slug_base: None, edition: None,
         }).unwrap();
         let expected = query_creds(&db, &id).unwrap().unwrap();
         (db, id, expected)
@@ -417,7 +421,7 @@ mod removal_reference_tests {
         add(db, NewConnection {
             service: None, platform: "claude".into(), kind: "api".into(), name: name.into(),
             secret: Some("synthetic-removal-key".into()), base_url: None,
-            model: None, effort: None, context_1m: None, protocol: None, slug_base: None, edition: None,
+            model: None, effort: None, context_1m: None, protocol: None, supported_protocols: None, protocol_urls: None, slug_base: None, edition: None,
         }).unwrap()
     }
 
@@ -512,7 +516,7 @@ mod local_sync_tests {
             model: None,
             effort: None,
             context_1m: None,
-            protocol: None, slug_base: None, edition: None,
+            protocol: None, supported_protocols: None, protocol_urls: None, slug_base: None, edition: None,
         }
     }
 
@@ -636,7 +640,7 @@ mod custom_provider_tests {
             model: Some("gpt-4.1-mini".into()),
             effort: None,
             context_1m: None,
-            protocol: protocol.map(Into::into), slug_base: None, edition: None,
+            protocol: protocol.map(Into::into), supported_protocols: None, protocol_urls: None, slug_base: None, edition: None,
         }
     }
 
@@ -651,7 +655,7 @@ mod custom_provider_tests {
             model: Some("gpt-oss:120b".into()),
             effort: None,
             context_1m: None,
-            protocol: Some("openai".into()), slug_base: None, edition: None,
+            protocol: Some("openai".into()), supported_protocols: None, protocol_urls: None, slug_base: None, edition: None,
         }).unwrap();
         assert_eq!(prepared.platform, "ollama");
         assert_eq!(prepared.base_url.as_deref(), Some("https://ollama.com/v1"));
@@ -867,14 +871,16 @@ mod custom_provider_tests {
         assert_eq!(auth_protocol("codex", None), "openai");
         assert_eq!(auth_protocol("custom", Some("anthropic")), "anthropic");
         assert_eq!(auth_protocol("custom", Some("openai")), "openai");
+        assert_eq!(auth_protocol("custom", Some("gemini")), "gemini");
         assert_eq!(auth_protocol("custom", None), "openai");
     }
 
     #[test]
     fn custom_connection_requires_protocol_base_and_explicit_key() {
         assert!(prepare_new(custom(Some("openai"), Some("https://gw.test/v1/"), Some(" sk-custom-1234 "))).is_ok());
+        assert!(prepare_new(custom(Some("gemini"), Some("https://gw.test/v1beta"), Some("sk-custom-1234"))).is_ok());
         assert!(prepare_new(custom(None, Some("https://gw.test/v1"), Some("sk-custom-1234"))).is_err());
-        assert!(prepare_new(custom(Some("gemini"), Some("https://gw.test/v1"), Some("sk-custom-1234"))).is_err());
+        assert!(prepare_new(custom(Some("unknown"), Some("https://gw.test/v1"), Some("sk-custom-1234"))).is_err());
         assert!(prepare_new(custom(Some("openai"), None, Some("sk-custom-1234"))).is_err());
         assert!(prepare_new(custom(Some("openai"), Some("https://gw.test/v1"), None)).is_err());
         assert!(prepare_new(NewConnection { kind: "auth".into(), ..custom(Some("openai"), Some("https://gw.test"), Some("sk-custom-1234")) }).is_err());
@@ -946,7 +952,7 @@ mod account_email_tests {
     #[test]
     fn account_email_survives_rename_pause_and_dto_has_no_secret() {
         let db = crate::db::open(std::path::Path::new(":memory:")).unwrap();
-        let id = add(&db, NewConnection { service: None, platform:"codex".into(), kind:"auth".into(), name:"Work".into(), secret:Some("synthetic-identity-only".into()), base_url:None, model:None, effort:None, context_1m:None, protocol:None , slug_base: None, edition: None}).unwrap();
+        let id = add(&db, NewConnection { service: None, platform:"codex".into(), kind:"auth".into(), name:"Work".into(), secret:Some("synthetic-identity-only".into()), base_url:None, model:None, effort:None, context_1m:None, protocol:None , supported_protocols: None, protocol_urls: None, slug_base: None, edition: None}).unwrap();
         db.execute("UPDATE connections SET account_email='person@example.test', name='Renamed' WHERE id=?1", [&id]).unwrap();
         set_paused(&db, &id, true).unwrap();
         let rows = list(&db).unwrap();
@@ -965,17 +971,17 @@ mod account_email_tests {
     fn serve_enabled_requires_capable_platform_and_roundtrips() {
         let db = crate::db::open(std::path::Path::new(":memory:")).unwrap();
         // API 连接可开
-        let api_id = add(&db, NewConnection { service: None, platform:"claude".into(), kind:"api".into(), name:"Kimi Key".into(), secret:Some("synthetic-key".into()), base_url:Some("https://api.moonshot.cn/anthropic".into()), model:None, effort:None, context_1m:None, protocol:Some("anthropic".into()) , slug_base: None, edition: None}).unwrap();
+        let api_id = add(&db, NewConnection { service: None, platform:"claude".into(), kind:"api".into(), name:"Kimi Key".into(), secret:Some("synthetic-key".into()), base_url:Some("https://api.moonshot.cn/anthropic".into()), model:None, effort:None, context_1m:None, protocol:Some("anthropic".into()) , supported_protocols: None, protocol_urls: None, slug_base: None, edition: None}).unwrap();
         assert!(list(&db).unwrap()[0].serve_enabled == false, "新连接默认不对外服务");
         set_serve(&db, &api_id, true).unwrap();
         assert!(list(&db).unwrap()[0].serve_enabled);
         set_serve(&db, &api_id, false).unwrap();
         assert!(!list(&db).unwrap()[0].serve_enabled);
         // claude / codex 订阅可开
-        let claude_id = add(&db, NewConnection { service: None, platform:"claude".into(), kind:"auth".into(), name:"Claude 官方".into(), secret:Some("synthetic-auth".into()), base_url:None, model:None, effort:None, context_1m:None, protocol:None , slug_base: None, edition: None}).unwrap();
+        let claude_id = add(&db, NewConnection { service: None, platform:"claude".into(), kind:"auth".into(), name:"Claude 官方".into(), secret:Some("synthetic-auth".into()), base_url:None, model:None, effort:None, context_1m:None, protocol:None , supported_protocols: None, protocol_urls: None, slug_base: None, edition: None}).unwrap();
         set_serve(&db, &claude_id, true).unwrap();
         // 所有官方订阅都可选择；未就绪状态另行展示，不锁死来源开关。
-        let gemini_id = add(&db, NewConnection { service: None, platform:"gemini".into(), kind:"auth".into(), name:"Gemini 订阅".into(), secret:Some("synthetic-auth".into()), base_url:None, model:None, effort:None, context_1m:None, protocol:None , slug_base: None, edition: None}).unwrap();
+        let gemini_id = add(&db, NewConnection { service: None, platform:"gemini".into(), kind:"auth".into(), name:"Gemini 订阅".into(), secret:Some("synthetic-auth".into()), base_url:None, model:None, effort:None, context_1m:None, protocol:None , supported_protocols: None, protocol_urls: None, slug_base: None, edition: None}).unwrap();
         set_serve(&db, &gemini_id, true).unwrap();
         for platform in ["grok", "opencode", "workbuddy", "qoder", "trae", "zcode"] {
             db.execute("INSERT INTO connections(id,platform,kind,name,secret,created_ms,slug) VALUES(?1,?1,'auth',?1,'synthetic-only',1,?1)", [platform]).unwrap();
@@ -1047,6 +1053,8 @@ mod api_edition_tests {
             effort: None,
             context_1m: None,
             protocol: Some("openai".into()),
+            supported_protocols: None,
+            protocol_urls: None,
             slug_base: None,
             edition: edition.map(str::to_string),
         }
@@ -1085,5 +1093,144 @@ mod api_edition_tests {
 
         // 自定义代理填了非法版本应被拒绝
         assert!(prepare_new(api_input("codearts", "无效版本", "https://proxy.example.test/v1", Some("mars"))).is_err());
+    }
+}
+
+#[cfg(test)]
+mod multi_protocol_tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    #[test]
+    fn legacy_null_columns_fallback_to_single_auth_protocol_and_empty_urls() {
+        let db = crate::db::open(std::path::Path::new(":memory:")).unwrap();
+        db.execute(
+            "INSERT INTO connections(id, platform, kind, name, secret, masked, base_url, protocol, created_ms)
+             VALUES('legacy-api', 'custom', 'api', '旧中转', 'sk-legacy', '****', 'https://legacy.test/v1', 'anthropic', 100)",
+            [],
+        )
+        .unwrap();
+        let dto = list(&db).unwrap().into_iter().find(|c| c.id == "legacy-api").unwrap();
+        assert_eq!(dto.supported_protocols, vec!["anthropic"]);
+        assert!(dto.protocol_urls.is_empty());
+        let creds = creds_of(&db, "legacy-api").unwrap().unwrap();
+        assert_eq!(creds.supported_protocols, vec!["anthropic"]);
+        assert!(creds.protocol_urls.is_empty());
+    }
+
+    #[test]
+    fn validates_and_dedups_four_protocols_and_protocol_urls() {
+        let norm = normalize_supported_protocols(
+            "custom",
+            Some("openai"),
+            Some(&[
+                "openai".into(),
+                "openai_responses".into(),
+                "openai".into(),
+                "anthropic".into(),
+                "gemini".into(),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(norm, vec!["openai", "openai_responses", "anthropic", "gemini"]);
+        assert!(normalize_supported_protocols("custom", None, Some(&[])).is_err());
+        assert!(normalize_supported_protocols("custom", None, Some(&["grpc".into()])).is_err());
+
+        let mut raw_urls = HashMap::new();
+        raw_urls.insert("anthropic".into(), "  https://anth.test/v1/ ".into());
+        raw_urls.insert("gemini".into(), "   ".into());
+        let urls = normalize_protocol_urls(Some(&raw_urls)).unwrap();
+        assert_eq!(urls.len(), 1);
+        assert_eq!(urls.get("anthropic").map(String::as_str), Some("https://anth.test/v1"));
+
+        assert_eq!(
+            resolve_protocol_url("anthropic", Some("https://main.test/v1"), &urls).as_deref(),
+            Some("https://anth.test/v1")
+        );
+        assert_eq!(
+            resolve_protocol_url("openai", Some("https://main.test/v1/"), &urls).as_deref(),
+            Some("https://main.test/v1")
+        );
+        assert_eq!(
+            resolve_protocol_url("openai_responses", Some("https://main.test/v1"), &urls).as_deref(),
+            Some("https://main.test/v1")
+        );
+
+        let mut bad_urls = HashMap::new();
+        bad_urls.insert("openai".into(), "ftp://bad.test".into());
+        assert!(normalize_protocol_urls(Some(&bad_urls)).is_err());
+    }
+
+    #[test]
+    fn multi_protocol_crud_and_update_without_secret() {
+        let db = crate::db::open(std::path::Path::new(":memory:")).unwrap();
+        let mut urls = HashMap::new();
+        urls.insert("anthropic".into(), "https://anth.relay.test/".into());
+        urls.insert("openai_responses".into(), "https://resp.relay.test/v1/".into());
+
+        let prepared = prepare_new(NewConnection {
+            service: None,
+            platform: "custom".into(),
+            kind: "api".into(),
+            name: "全协议中转".into(),
+            secret: Some("sk-multi-1234".into()),
+            base_url: Some("https://main.relay.test/v1/".into()),
+            model: Some("gpt-5".into()),
+            effort: None,
+            context_1m: None,
+            protocol: None,
+            supported_protocols: Some(vec![
+                "openai".into(),
+                "openai_responses".into(),
+                "anthropic".into(),
+                "gemini".into(),
+            ]),
+            protocol_urls: Some(urls),
+            slug_base: None,
+            edition: None,
+        })
+        .unwrap();
+        assert_eq!(prepared.protocol.as_deref(), Some("openai"));
+        let id = add(&db, prepared).unwrap();
+
+        let dto = list(&db).unwrap().into_iter().find(|c| c.id == id).unwrap();
+        assert_eq!(dto.supported_protocols, vec!["openai", "openai_responses", "anthropic", "gemini"]);
+        assert_eq!(dto.protocol_urls.get("anthropic").map(String::as_str), Some("https://anth.relay.test"));
+        assert_eq!(dto.protocol_urls.get("openai_responses").map(String::as_str), Some("https://resp.relay.test/v1"));
+
+        // 不传 secret 更新协议、清空 protocol_urls、同步更新 models_json
+        let empty_urls = HashMap::new();
+        let new_supported = vec!["anthropic".to_string(), "openai_responses".to_string()];
+        let new_models = vec!["claude-sonnet-4-5".to_string(), "gpt-5".to_string()];
+        update_protocol_and_params(
+            &db,
+            &id,
+            Some("https://main.relay.test/v1"),
+            Some("claude-sonnet-4-5"),
+            None,
+            None,
+            Some("anthropic"),
+            Some(&new_supported),
+            Some(&empty_urls),
+            Some(&new_models),
+        )
+        .unwrap();
+
+        let updated = list(&db).unwrap().into_iter().find(|c| c.id == id).unwrap();
+        assert_eq!(updated.protocol.as_deref(), Some("anthropic"));
+        assert_eq!(updated.supported_protocols, vec!["anthropic", "openai_responses"]);
+        assert!(updated.protocol_urls.is_empty(), "空 map 应清空分协议地址覆盖");
+        assert_eq!(updated.model.as_deref(), Some("claude-sonnet-4-5"));
+        let creds = creds_of(&db, &id).unwrap().unwrap();
+        assert_eq!(creds.secret.as_deref(), Some("sk-multi-1234"), "不换 Key 时保留原凭证");
+        let (pu_col, models_col): (Option<String>, Option<String>) = db
+            .query_row(
+                "SELECT protocol_urls_json, models_json FROM connections WHERE id = ?1",
+                [&id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(pu_col, None);
+        assert_eq!(models_col.as_deref(), Some(r#"["claude-sonnet-4-5","gpt-5"]"#));
     }
 }

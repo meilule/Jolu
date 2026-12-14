@@ -379,7 +379,7 @@ pub fn import_parsed(conn: &mut Connection, parsed: &ParsedBackup) -> Result<Imp
             crate::source_store::write(&tx, &[crate::source_store::Record { request: r.clone(), input_semantics,
                 credits: metric.and_then(|m| m.credits), original_credits: metric.and_then(|m| m.original_credits),
                 billable: metric.and_then(|m| m.billable), context_ratio: metric.and_then(|m| m.context_ratio),
-                reasoning: metric.and_then(|m| m.reasoning), tool: metric.and_then(|m| m.tool), duration_ms: None, first_token_ms: None }]).map_err(|e| e.to_string())?
+                reasoning: metric.and_then(|m| m.reasoning), tool: metric.and_then(|m| m.tool), duration_ms: None, first_token_ms: None, cache_write_1h: None }]).map_err(|e| e.to_string())?
         } else {
             insert_records_into(&tx, std::slice::from_ref(r)).map_err(|e| e.to_string())?
         };

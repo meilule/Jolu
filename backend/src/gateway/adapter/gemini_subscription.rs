@@ -473,6 +473,8 @@ mod tests {
             platform: "gemini".into(),
             kind: "auth".into(),
             protocol: "openai".into(),
+            supported_protocols: vec!["openai".into()],
+            protocol_urls: std::collections::HashMap::new(),
             base_url: None,
             secret: None,
             account_fp: None,
@@ -531,7 +533,7 @@ mod tests {
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
         let entry = PoolEntry {
             connection_id: "s".into(), slug: "s".into(), name: "S".into(), platform: "gemini".into(), kind: "auth".into(),
-            protocol: "openai".into(), base_url: None, secret: None, account_fp: None, model: None, status: "connected".into(), unredacted: false,
+            protocol: "openai".into(), supported_protocols: vec!["openai".into()], protocol_urls: std::collections::HashMap::new(), base_url: None, secret: None, account_fp: None, model: None, status: "connected".into(), unredacted: false,
         };
         let chat = json!({"model":"s/m","stream":true,"stream_options":{"include_usage":true},"messages":[{"role":"system","content":"sys"},{"role":"user","content":"hi"}]});
         let response = forward_chat_at(deps.clone(), &entry, "m", Bytes::from(chat.to_string()), &base).await;
@@ -573,7 +575,7 @@ mod tests {
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
         let entry = PoolEntry {
             connection_id: "t".into(), slug: "t".into(), name: "T".into(), platform: "gemini".into(), kind: "auth".into(),
-            protocol: "openai".into(), base_url: None, secret: None, account_fp: None, model: None, status: "connected".into(), unredacted: false,
+            protocol: "openai".into(), supported_protocols: vec!["openai".into()], protocol_urls: std::collections::HashMap::new(), base_url: None, secret: None, account_fp: None, model: None, status: "connected".into(), unredacted: false,
         };
         let native = json!({"contents":[{"role":"user","parts":[{"text":"hi"}]}]});
         let response = forward_at(deps.clone(), &entry, "gemini-2.5-pro", super::super::gemini::GeminiMethod::Generate, Bytes::from(native.to_string()), &base).await;

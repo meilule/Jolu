@@ -18,7 +18,9 @@ export const AGENT_PLATFORM: Readonly<Record<string, string>> = {
   codex: "codex",
   gemini: "gemini",
   antigravity: "antigravity",
+  "antigravity-desktop": "antigravity",
   opencode: "opencode",
+  openclaw: "openclaw",
   zcode: "zcode",
   kimi: "kimi",
   // dsh 的平台 id 就是 "dsh"：后端 `dsh_sessions.rs` 产出的 platform 是 "dsh"，
@@ -56,6 +58,11 @@ export interface AgentRow {
   toggle: "on" | "off" | null
   /** 配置文件展示路径（内置工具取 wiring.config_path，自定义工具取 config_path） */
   configPath?: string | null
+  supportsDirect?: boolean
+  wiringMode?: "relay" | "direct" | "direct_bridge" | null
+  directConnectionId?: string | null
+  directConnectionName?: string | null
+  directKind?: "api" | "auth" | null
   wiring: WiringStatusDto | null
   discovery: AgentDiscoveryDto | null
 }
@@ -69,6 +76,7 @@ export function driftText(drift: WiringStatusDto["drift"]): string | null {
     case "pending": return t("上次接入没有完成")
     case "unreachable": return t("模型路由已停止，请求会失败")
     case "model_changed": return t("主模型已在工具里换过")
+    case "credential_outdated": return t("关联连接已变更，需同步直连配置")
     default: return null
   }
 }
@@ -80,36 +88,100 @@ export function driftText(drift: WiringStatusDto["drift"]): string | null {
  * - CLI 未找到 / 没检测到 / 配置文件还没生成 → 暂时不能接入。
  */
 
+const MISSING_CONFIG_REASON = /* i18n-ignore */ "尚未安装或未生成配置文件"
+
+export function canDirectWireRow(
+  row: Pick<AgentRow, "group" | "supportsDirect" | "discovery" | "wiring">,
+): boolean {
+  if (!row.supportsDirect) return false
+  if (row.discovery?.state === "not_found") return false
+  if (row.group !== "blocked") return true
+  return (
+    row.discovery?.state === "installed"
+    && (!row.wiring?.reason || row.wiring.reason === MISSING_CONFIG_REASON)
+  )
+}
+
+export function isDirectWiredRow(row: Pick<AgentRow, "wiring" | "wiringMode">): boolean {
+  return Boolean(
+    row.wiring?.is_direct_wired
+      || row.wiringMode === "direct"
+      || row.wiringMode === "direct_bridge"
+      || row.wiring?.direct_connection_id
+      || row.wiring?.direct_kind,
+  )
+}
+
+export function isRelayWiredRow(row: Pick<AgentRow, "group" | "wiring" | "wiringMode">): boolean {
+  return row.group === "wired" && !isDirectWiredRow(row)
+}
+
 export function agentRow(agent: string, wiring: WiringStatusDto | null, discovery: AgentDiscoveryDto | null, model: string | null | undefined, supported: boolean): AgentRow {
   const name = discovery?.name || wiringName(agent)
   const drift = driftText(wiring?.drift)
+  const supportsDirect = Boolean(
+    wiring?.supports_direct
+      ?? ["claude-code", "codex", "gemini", "opencode", "openclaw", "kimi", "pi", "dsh", "qwen", "antigravity-desktop"].includes(agent),
+  )
+  const isDirect = Boolean(wiring?.is_direct_wired ?? (wiring?.wired && wiring?.wiring_mode === "direct"))
+  const directMeta = wiring ? {
+    supportsDirect,
+    wiringMode: wiring.wiring_mode ?? (wiring.wired ? (isDirect ? "direct" : "relay") : null),
+    directConnectionId: wiring.direct_connection_id ?? null,
+    directConnectionName: wiring.direct_connection_name ?? null,
+    directKind: wiring.direct_kind ?? null,
+  } as const : { supportsDirect }
   const managed = Boolean(wiring && (wiring.wired || (wiring.state && wiring.state !== "idle" && wiring.drift)))
   if (managed && wiring) {
     const restart = !drift && !model && Boolean(wiring.notice?.includes(/* i18n-ignore */ "重启"))
-    // 画板 V5-1：「重开后生效」与主模型被换过用琥珀色，配置被改动用红色
+    // 画板 V5-1：「重开后生效」与主模型被换过用琥珀色，配置被改动/凭据过期用红色
     const tone = wiring.drift === "model_changed" || restart ? "warn" : wiring.drift ? "danger" : "normal"
-    const subtitle = drift ?? (model || (restart ? t("重开后生效") : t("已接入")))
-    const status = drift ?? (restart ? t("重开后生效") : t("已接入 · 配置一致"))
-    return { agent, name, group: "wired", supported, subtitle, status, tone, toggle: wiring.wired ? "on" : null, configPath: wiring.config_path, wiring, discovery }
+    const directLabel = wiring.direct_connection_name
+      ? t("直连 · {name}", { name: wiring.direct_connection_name })
+      : t("已直连")
+    const subtitle = drift ?? (isDirect ? (model || wiring.current_resolved || wiring.current_model || directLabel) : (model || (restart ? t("重开后生效") : t("已接入"))))
+    const status = drift ?? (isDirect ? directLabel : (restart ? t("重开后生效") : t("已接入 · 配置一致")))
+    return { agent, name, group: "wired", supported, subtitle, status, tone, toggle: wiring.wired ? "on" : null, configPath: wiring.config_path, ...directMeta, wiring, discovery }
   }
   if (discovery && discovery.state === "not_found") {
-    return { agent, name, group: "blocked", supported, subtitle: t("本机没有检测到"), status: t("暂不能接入"), tone: "normal", toggle: null, configPath: wiring?.config_path ?? null, wiring, discovery }
+    return { agent, name, group: "blocked", supported, subtitle: t("本机没有检测到"), status: t("暂不能接入"), tone: "normal", toggle: null, configPath: wiring?.config_path ?? null, ...directMeta, wiring, discovery }
   }
   // 对齐 magpie：配置在就算已装、可接入——Jolu 的接线只写配置文件，不调用 CLI。
   // CLI 不在 PATH 只作提示（OpenCode / Kimi / Continue 用 bun 或独立安装器装，命令不在
   // PATH 是常态）；真卸载的残留已由后端 agent_dir_has_content 过滤，不会走到这里。
   // 没有专用接线的仍标「暂不支持」，不给点了会失败的开关。
   if (discovery && discovery.state === "cli_missing") {
-    return { agent, name, group: "available", supported, subtitle: t("检测到配置 · CLI 未在 PATH（不影响接入）"), status: t("可接入"), tone: "warn", toggle: supported ? "off" : null, configPath: wiring?.config_path ?? null, wiring, discovery }
+    return { agent, name, group: "available", supported, subtitle: t("检测到配置 · CLI 未在 PATH（不影响接入）"), status: t("可接入"), tone: "warn", toggle: supported ? "off" : null, configPath: wiring?.config_path ?? null, ...directMeta, wiring, discovery }
   }
-  if (wiring?.reason) {
-    return { agent, name, group: "blocked", supported, subtitle: t(wiring.reason), status: t("暂不能接入"), tone: "normal", toggle: null, configPath: wiring.config_path, wiring, discovery }
+  const installedDirectWithoutConfig = Boolean(
+    discovery?.state === "installed"
+    && supportsDirect
+    && (!wiring?.reason || wiring.reason === MISSING_CONFIG_REASON),
+  )
+  if (wiring?.reason && !installedDirectWithoutConfig) {
+    return { agent, name, group: "blocked", supported, subtitle: t(wiring.reason), status: t("暂不能接入"), tone: "normal", toggle: null, configPath: wiring.config_path, ...directMeta, wiring, discovery }
+  }
+  if (installedDirectWithoutConfig && wiring?.reason === MISSING_CONFIG_REASON) {
+    return {
+      agent,
+      name,
+      group: "available",
+      supported,
+      subtitle: t("已检测到 CLI · 首次启用将生成配置"),
+      status: t("可接入"),
+      tone: "normal",
+      toggle: supported ? "off" : null,
+      configPath: wiring.config_path,
+      ...directMeta,
+      wiring,
+      discovery,
+    }
   }
   // V8：探测到但 Jolu 没有专用接线的（Qoder / Trae 等 8 家）＝「暂不支持」卡——
   // 在栅格里、开关禁用、详细可点（走通用接入），不算「暂不能接入」（那是没装 / 残留）。
   const subtitleKey = AVAILABLE_SUBTITLES[agent]
   const subtitle = supported ? (subtitleKey ? t(subtitleKey) : t("可以接入")) : t("已检测到 · 暂无专用接入")
-  return { agent, name, group: "available", supported, subtitle, status: supported ? t("可接入") : t("暂不支持"), tone: "normal", toggle: supported ? "off" : null, configPath: wiring?.config_path ?? null, wiring, discovery }
+  return { agent, name, group: "available", supported, subtitle, status: supported ? t("可接入") : t("暂不支持"), tone: "normal", toggle: supported ? "off" : null, configPath: wiring?.config_path ?? null, ...directMeta, wiring, discovery }
 }
 
 /** 后端状态按注册表返回可接入工具，发现结果补充尚未支持的工具。 */
@@ -131,7 +203,9 @@ const AVAILABLE_SUBTITLES: Readonly<Record<string, string>> = {
   codex: i18nKey("用它自己的登录"),
   gemini: i18nKey("用它自己的登录"),
   antigravity: i18nKey("用它自己的登录"),
+  "antigravity-desktop": i18nKey("用它自己的登录"),
   opencode: i18nKey("用它自己的 API Key"),
+  openclaw: i18nKey("用它自己的配置"),
   zcode: i18nKey("用 ZCode 自己的账号"),
   kimi: i18nKey("用它自己的账号"),
   dsh: i18nKey("用它自己的配置"),
@@ -144,7 +218,7 @@ const AVAILABLE_SUBTITLES: Readonly<Record<string, string>> = {
 }
 
 function wiringName(agent: string): string {
-  return ({ "claude-code": "Claude Code", antigravity: "Antigravity CLI", codex: "Codex", gemini: "Gemini CLI", opencode: "OpenCode", zcode: "ZCode", kimi: "Kimi CLI",
+  return ({ "claude-code": "Claude Code", antigravity: "Antigravity CLI", "antigravity-desktop": "Antigravity", codex: "Codex", gemini: "Gemini CLI", opencode: "OpenCode", openclaw: "OpenClaw", zcode: "ZCode", kimi: "Kimi CLI",
     pencil: "Pencil", dsh: "DeepSeek Harness", copilot: "Copilot CLI", vscode: "VS Code",
     agy: "Antigravity CLI", atomcode: "AtomCode", ante: "Ante", jcode: "jcode", minimax: "MiniMax Code",
     empryo: "Empryo", commandcode: "Command Code", muse: "Muse", mothx: "Mothx", devin: "Devin",
@@ -202,6 +276,35 @@ export function agentGridRows(rows: AgentRow[], filter: AgentFilter, search: str
     rows: order.flatMap((group) => byFilter.filter((row) => row.group === group)),
     blocked: visible.filter((row) => row.group === "blocked"),
     hiddenCount: matched.filter((row) => hidden.includes(row.agent)).length,
+  }
+}
+
+export function relayOverviewCounts(rows: readonly AgentRow[]): {
+  relayCount: number
+  directCount: number
+  supportedTotal: number
+} {
+  return {
+    relayCount: rows.filter(isRelayWiredRow).length,
+    directCount: rows.filter((row) => row.group === "wired" && isDirectWiredRow(row)).length,
+    supportedTotal: rows.filter((row) => row.group === "wired" || (row.group === "available" && row.supported)).length,
+  }
+}
+
+export function relayListSections(
+  gridRows: readonly AgentRow[],
+  filter: AgentFilter,
+): {
+  relayCards: AgentRow[]
+  directCards: AgentRow[]
+  availableCards: AgentRow[]
+} {
+  return {
+    relayCards: gridRows.filter(isRelayWiredRow),
+    directCards: filter === "all" ? gridRows.filter((row) => row.group === "wired" && isDirectWiredRow(row)) : [],
+    availableCards: gridRows
+      .filter((row) => row.group === "available")
+      .sort((a, b) => (a.supported === b.supported ? 0 : a.supported ? -1 : 1)),
   }
 }
 
@@ -284,6 +387,7 @@ export type SessionRecordCapability = "observable" | "no-record" | "not-yet"
 const SESSION_RECORD: Readonly<Record<string, SessionRecordCapability>> = {
   pencil: "no-record",
   workbuddy: "not-yet",
+  openclaw: "not-yet",
 }
 
 /** 查一家工具的会话记录能力；没列出的都是 `observable`。 */
@@ -329,6 +433,12 @@ export function wireExplanation(agent: string): { icon: "file" | "shield" | "und
       return [
         { icon: "file", text: t("在 opencode.json 里新增一个 provider「jolu」，指向本机模型路由") },
         { icon: "shield", text: t("你原有的 provider 和 API Key 原样保留，不会被覆盖") },
+        undo,
+      ]
+    case "openclaw":
+      return [
+        { icon: "file", text: t("在 openclaw.json 里写入 models.providers「jolu」并把 agents.defaults.model.primary 指向它") },
+        { icon: "shield", text: t("你原有的 provider、API Key 与 models.mode（已设置时）原样保留，不会被覆盖") },
         undo,
       ]
     case "zcode":
@@ -385,6 +495,12 @@ export function wireExplanation(agent: string): { icon: "file" | "shield" | "und
         { icon: "file", text: t("在 ~/.gemini/antigravity-cli/settings.json 里写入 jolu/ 自定义模型并选中，同时在同目录生成带网关地址与令牌的 jolu-agy.cmd 启动脚本") },
         { icon: "shield", text: t("你原有的自定义模型、modelProvider 与工作区信任等配置先存快照，原样保留；用 jolu-agy.cmd 启动即可经模型路由转发") },
         { icon: "undo", text: t("断开时还原 model / modelProvider / customModelsConfig 并删除 jolu-agy.cmd；接入后你自己改过的值不会被还原") },
+      ]
+    case "antigravity-desktop":
+      return [
+        { icon: "file", text: t("在 ~/.gemini/config/config.json 里写入 Enterprise Gateway（gateway 与 models），支持模型路由与直连单一供应商") },
+        { icon: "shield", text: t("文件里的 plugins、sidecars、userSettings 等设置原样保留；不触碰系统凭据里的 Google 登录态，接入期间免登录") },
+        { icon: "undo", text: t("断开并重启 Antigravity 桌面端后，还原原有 gateway / models 配置并自动恢复 Google 登录") },
       ]
     case "workbuddy":
       return [

@@ -52,8 +52,9 @@ export interface UsageRequest {
   accounts?: string[]
 }
 
-export function UsageView({ active, request, onOpenSession }: {
+export function UsageView({ active, visible = active, request, onOpenSession }: {
   active: boolean
+  visible?: boolean
   request: UsageRequest | null
   /** 不带参数时只打开会话线程页 */
   onOpenSession: (target?: { platform: string; sessionId: string }) => void
@@ -235,7 +236,7 @@ export function UsageView({ active, request, onOpenSession }: {
 
   return (
     <div className="flex w-full flex-col gap-3.5">
-      <PageTabs wide>
+      <PageTabs wide active={visible}>
         <Tabs
           value={tab}
           onChange={setTab}
@@ -243,7 +244,7 @@ export function UsageView({ active, request, onOpenSession }: {
         />
       </PageTabs>
 
-      <PageActions>
+      <PageActions active={visible}>
         <Button kind="ghost" size="sm" icon="sliders" onClick={() => openPricing(null, "all", "catalog")}>
           {t("预算与价目")}
         </Button>

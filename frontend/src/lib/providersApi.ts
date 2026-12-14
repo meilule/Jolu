@@ -1,5 +1,5 @@
 import { invokeCommand } from "./invokeCommand.ts"
-import { type Freshness, freshnessArgs, normalizeQuota, type QuotaExtrasInput } from "./providerContracts.ts"
+import { type ApiProtocol, type Freshness, freshnessArgs, normalizeQuota, type QuotaExtrasInput } from "./providerContracts.ts"
 export * from "./providerContracts.ts"
 
 export const localCodexQuota = (force: Freshness = false) => invokeCommand("local_codex_quota", freshnessArgs(force))
@@ -27,8 +27,12 @@ export const providersApi = {
     model?: string | null
     effort?: string | null
     context_1m?: boolean | null
-    /** 自定义供应商必填：openai / anthropic */
-    protocol?: "openai" | "anthropic" | null
+    /** 自定义供应商必填：openai / openai_responses / anthropic / gemini */
+    protocol?: ApiProtocol | null
+    /** 支持的多协议列表 */
+    supported_protocols?: ApiProtocol[] | null
+    /** 分协议端点覆盖 */
+    protocol_urls?: Partial<Record<ApiProtocol, string>> | null
     /** 多版本平台的版本标识（如 cn / global / bigmodel / zai） */
     edition?: string | null
     /** 保存后直接加入模型池并入同厂商自动轮替 */
@@ -36,9 +40,9 @@ export const providersApi = {
     /** 新建时已拉取的模型清单，直接随保存落库 */
     models?: string[] | null
   }) => invokeCommand("add_connection", { input }),
-  fetchRemoteModels: (platform: string, base_url: string, secret: string, protocol: "openai" | "anthropic" | null = null) =>
+  fetchRemoteModels: (platform: string, base_url: string, secret: string, protocol: ApiProtocol | null = null) =>
     invokeCommand("fetch_remote_models", { platform, baseUrl: base_url, secret, protocol }),
-  verifyCustomModel: (base_url: string, secret: string, protocol: "openai" | "anthropic", model: string) =>
+  verifyCustomModel: (base_url: string, secret: string, protocol: ApiProtocol, model: string) =>
     invokeCommand("verify_custom_model", { baseUrl: base_url, secret, protocol, model }),
   setConnectionPaused: (id: string, paused: boolean) => invokeCommand("set_connection_paused", { id, paused }),
   enableConnection: (id: string) => invokeCommand("enable_connection", { id }),
@@ -50,6 +54,11 @@ export const providersApi = {
     model?: string | null
     effort?: string | null
     context_1m?: boolean | null
+    protocol?: ApiProtocol | null
+    supported_protocols?: ApiProtocol[] | null
+    protocol_urls?: Partial<Record<ApiProtocol, string>> | null
+    models?: string[] | null
+    sync_direct?: boolean | null
   }) => invokeCommand("update_connection", {
     id: input.id,
     name: input.name,
@@ -58,6 +67,11 @@ export const providersApi = {
     model: input.model ?? null,
     effort: input.effort ?? null,
     context1m: input.context_1m ?? null,
+    ...(input.protocol !== undefined ? { protocol: input.protocol } : {}),
+    ...(input.supported_protocols !== undefined ? { supportedProtocols: input.supported_protocols } : {}),
+    ...(input.protocol_urls !== undefined ? { protocolUrls: input.protocol_urls } : {}),
+    ...(input.models !== undefined ? { models: input.models } : {}),
+    syncDirect: input.sync_direct ?? null,
   }),
   removeConnection: (id: string) => invokeCommand("remove_connection", { id }),
   providersImportScan: () => invokeCommand("providers_import_scan"),
@@ -67,7 +81,8 @@ export const providersApi = {
     invokeCommand("providers_import_scan_magpie", { path, passphrase: passphrase ?? null }),
   providersImportApply: (references: string[], serve = true) => invokeCommand("providers_import_apply", { references, serve }),
   fetchCredentials: (id: string) => invokeCommand("fetch_credentials", { id }),
-  replaceApiKey: (id: string, secret: string) => invokeCommand("replace_api_key", { id, secret }),
+  replaceApiKey: (id: string, secret: string, syncDirect?: boolean | null) =>
+    invokeCommand("replace_api_key", { id, secret, syncDirect: syncDirect ?? null }),
   renameConnection: (id: string, name: string) => invokeCommand("rename_connection", { id, name }),
   discoverConnections: () => invokeCommand("discover_connections"),
   detectLocalLogin: (platform: string, edition?: string) => invokeCommand("detect_local_login", { platform, edition: edition ?? null }),

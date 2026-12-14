@@ -482,4 +482,8 @@ export const gateway: Record<string, string> = {
   "紧急切回直连": "Emergency Direct Reset",
   "已将 group/{slug} 切换为「{mode}」": "Switched group/{slug} to \"{mode}\"",
   "保存并开启中转": "Save & Start Relay",
+  "{agent} 直连凭据需同步": "{agent} direct credentials need sync",
+  "{agent} 直连配置有变化": "{agent} direct config changed",
+  "{count} 个工具直连中（无需开启中转）": "{count} direct tool(s) active (no relay needed)",
+  "{wired} 中转 · {direct} 直连": "{wired} Relay · {direct} Direct",
 }

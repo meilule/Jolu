@@ -172,14 +172,25 @@ pub(crate) struct CodexTokenCountState {
     pub emitted_fallback: bool,
     /// `[input_tokens, cached_input_tokens, output_tokens, total_tokens]`
     pub prev_total: Option<[i64; 4]>,
+    #[serde(default)]
+    pub prev_cache_write: Option<i64>,
 }
 
-fn read_tc_usage(u: &CodexUsage) -> Option<(i64, Option<i64>, i64, Option<i64>)> {
+struct TcUsage {
+    input: i64,
+    cached: Option<i64>,
+    cache_write: Option<i64>,
+    output: i64,
+    total: Option<i64>,
+}
+
+fn read_tc_usage(u: &CodexUsage) -> Option<TcUsage> {
     let input = u.input_tokens.0.filter(|v| *v >= 0)?;
     let output = u.output_tokens.0.filter(|v| *v >= 0)?;
     let cached = u.cached_input_tokens.0.filter(|v| *v >= 0);
+    let cache_write = u.cache_write_input_tokens.0.filter(|v| *v >= 0);
     let total = u.total_tokens.0.filter(|v| *v >= 0);
-    Some((input, cached, output, total))
+    Some(TcUsage { input, cached, cache_write, output, total })
 }
 
 /// 兜底解析老版本 / 仅发 `event_msg (payload.type == "token_count")` 的 Codex 会话行。
@@ -208,36 +219,41 @@ pub(crate) fn parse_codex_token_count(
     let tot = info.total_token_usage.0.as_ref().and_then(read_tc_usage);
     let last = info.last_token_usage.0.as_ref().and_then(read_tc_usage);
 
-    let (d_in, d_cached, d_out, d_total) = if let Some((ti, tc, to, tt)) = tot {
-        let cur = [ti, tc.unwrap_or(0), to, tt.unwrap_or(ti + to)];
-        if state.prev_total == Some(cur) {
+    let (d_in, d_cached, d_cache_write, d_out, d_total) = if let Some(t) = tot {
+        let cur = [t.input, t.cached.unwrap_or(0), t.output, t.total.unwrap_or(t.input + t.output)];
+        if state.prev_total == Some(cur) && state.prev_cache_write == t.cache_write {
             return None;
         }
         let prev = state.prev_total;
+        let prev_cw = state.prev_cache_write;
         state.prev_total = Some(cur);
-        match prev {
-            Some(p) if cur[0] >= p[0] && cur[1] >= p[1] && cur[2] >= p[2] && cur[3] >= p[3] => {
-                let di = cur[0] - p[0];
-                let dc = tc.map(|_| cur[1] - p[1]);
-                let do_ = cur[2] - p[2];
-                let dt = tt.map(|_| cur[3] - p[3]).unwrap_or(di + do_);
-                (di, dc, do_, Some(dt))
-            }
-            _ => {
-                if let Some((li, lc, lo, lt)) = last {
-                    (li, lc, lo, Some(lt.unwrap_or(li + lo)))
-                } else {
-                    (ti, tc, to, Some(tt.unwrap_or(ti + to)))
-                }
+        if let Some(p) = prev.filter(|p| cur[0] >= p[0] && cur[1] >= p[1] && cur[2] >= p[2] && cur[3] >= p[3]) {
+            state.prev_cache_write = t.cache_write.or(prev_cw);
+            let di = cur[0] - p[0];
+            let dc = t.cached.map(|_| cur[1] - p[1]);
+            let dcw = match (t.cache_write, prev_cw) {
+                (Some(cw), Some(pcw)) if cw >= pcw => Some(cw - pcw),
+                (Some(cw), None) => last.as_ref().and_then(|l| l.cache_write).or(Some(cw)),
+                _ => last.as_ref().and_then(|l| l.cache_write),
+            };
+            let do_ = cur[2] - p[2];
+            let dt = t.total.map(|_| cur[3] - p[3]).unwrap_or(di + do_);
+            (di, dc, dcw, do_, Some(dt))
+        } else {
+            state.prev_cache_write = t.cache_write;
+            if let Some(l) = last {
+                (l.input, l.cached, l.cache_write, l.output, Some(l.total.unwrap_or(l.input + l.output)))
+            } else {
+                (t.input, t.cached, t.cache_write, t.output, Some(t.total.unwrap_or(t.input + t.output)))
             }
         }
-    } else if let Some((li, lc, lo, lt)) = last {
-        (li, lc, lo, Some(lt.unwrap_or(li + lo)))
+    } else if let Some(l) = last {
+        (l.input, l.cached, l.cache_write, l.output, Some(l.total.unwrap_or(l.input + l.output)))
     } else {
         return None;
     };
 
-    if d_in == 0 && d_out == 0 && d_cached.unwrap_or(0) == 0 {
+    if d_in == 0 && d_out == 0 && d_cached.unwrap_or(0) == 0 && d_cache_write.unwrap_or(0) == 0 {
         return None;
     }
 
@@ -257,7 +273,7 @@ pub(crate) fn parse_codex_token_count(
         input_tokens: Some(d_in),
         output_tokens: Some(d_out),
         cache_read_tokens: d_cached,
-        cache_write_tokens: None,
+        cache_write_tokens: d_cache_write,
         total_tokens: d_total,
         effort: current_effort.clone(),
     })

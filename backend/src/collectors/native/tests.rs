@@ -1555,3 +1555,78 @@
 
         std::fs::remove_dir_all(&root).unwrap();
     }
+
+    #[test]
+    fn zcode_extracts_cache_write_fallbacks_and_1h_from_provider_metadata_and_raw_json() {
+        let root = fixture_dir("zcode-cw1h");
+        let folder = root.join(".zcode/cli/db");
+        std::fs::create_dir_all(&folder).unwrap();
+        let db_path = folder.join("db.sqlite");
+        let now = chrono::Utc::now().timestamp_millis();
+        {
+            let input = Connection::open(&db_path).unwrap();
+            input.execute_batch(
+                "CREATE TABLE session(id TEXT PRIMARY KEY, title TEXT, directory TEXT);
+                 CREATE TABLE model_usage(id TEXT PRIMARY KEY, session_id TEXT, model_id TEXT,
+                   status TEXT, started_at INTEGER, completed_at INTEGER, input_tokens INTEGER,
+                   output_tokens INTEGER, cache_read_input_tokens INTEGER, cache_creation_input_tokens INTEGER,
+                   provider_total_tokens INTEGER, computed_total_tokens INTEGER, reasoning_tokens INTEGER,
+                   raw_usage_json TEXT, provider_metadata_json TEXT);",
+            ).unwrap();
+            input.execute("INSERT INTO session VALUES('s1','ZCode 缓存写入','/repo/z')", []).unwrap();
+            // 1) 列 cache_creation_input_tokens 为 NULL，从 raw_usage_json.cacheWriteTokens 回退 + provider_metadata_json 提取 1h
+            input.execute(
+                "INSERT INTO model_usage VALUES('u-meta','s1','claude-sonnet-4-6','completed',?1,?2,200,50,100,NULL,650,650,0,?3,?4)",
+                params![
+                    now - 4000,
+                    now - 3500,
+                    r#"{"cacheWriteTokens":300}"#,
+                    r#"{"anthropic":{"usage":{"cache_creation":{"ephemeral_1h_input_tokens":180}}}}"#,
+                ],
+            ).unwrap();
+            // 2) 列为 NULL，从 raw_usage_json.cache_creation_input_tokens 回退 + raw_usage_json 提取 1h
+            input.execute(
+                "INSERT INTO model_usage VALUES('u-raw','s1','claude-sonnet-4-6','completed',?1,?2,200,50,100,NULL,550,550,0,?3,NULL)",
+                params![
+                    now - 3000,
+                    now - 2500,
+                    r#"{"cache_creation_input_tokens":200,"cache_creation":{"ephemeral_1h_input_tokens":90}}"#,
+                ],
+            ).unwrap();
+            // 3) 列已有值时以列为准，同时读取 provider_metadata_json 的 1h
+            input.execute(
+                "INSERT INTO model_usage VALUES('u-col','s1','claude-sonnet-4-6','completed',?1,?2,200,50,100,400,750,750,0,?3,?4)",
+                params![
+                    now - 2000,
+                    now - 1500,
+                    r#"{"cache_creation_input_tokens":111}"#,
+                    r#"{"anthropic":{"usage":{"cache_creation":{"ephemeral_1h_input_tokens":250}}}}"#,
+                ],
+            ).unwrap();
+        }
+
+        let mut store = crate::db::open(Path::new(":memory:")).unwrap();
+        let source = Source {
+            id: "native:zcode:main".into(),
+            platform: "zcode".into(),
+            name: "ZCode".into(),
+            available: true,
+            capabilities: vec![],
+            reason: None,
+            path: db_path.clone(),
+        };
+        zcode(&mut store, &source).unwrap();
+
+        let fetch = |id: &str| -> (i64, i64, i64) {
+            store.query_row(
+                "SELECT cache_write_tokens, cache_write_known, cache_write_1h_tokens FROM requests WHERE dedup_key=?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            ).unwrap()
+        };
+        assert_eq!(fetch("u-meta"), (300, 1, 180));
+        assert_eq!(fetch("u-raw"), (200, 1, 90));
+        assert_eq!(fetch("u-col"), (400, 1, 250));
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }

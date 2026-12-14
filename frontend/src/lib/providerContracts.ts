@@ -84,6 +84,8 @@ export type BalanceStateDto =
   | { state: "rate_limited"; reason: string }
   | { state: "failed"; reason: string }
 
+export type ApiProtocol = "openai" | "openai_responses" | "anthropic" | "gemini"
+
 export interface ConnectionDto {
   edition?: string | null
   account_email?: string | null
@@ -104,7 +106,11 @@ export interface ConnectionDto {
   effort: string | null
   context_1m: boolean | null
   /** 自定义供应商的接口协议；其他平台为 null */
-  protocol: "openai" | "anthropic" | null
+  protocol: ApiProtocol | null
+  /** 连接显式支持的多协议列表（至少 1 项；旧连接回退单协议） */
+  supported_protocols?: ApiProtocol[]
+  /** 可选分协议端点覆盖（协议 -> Base URL） */
+  protocol_urls?: Partial<Record<ApiProtocol, string>>
   /** 账号汇聚网关：是否进入模型池对外服务（后端默认 false） */
   serve_enabled?: boolean
   /** 模型入口的持久化菜单 id 前缀（`<slug>/<model>`）；改名不变 */
@@ -246,19 +252,19 @@ export interface CommandMap {
   connection_balance: { args: { force: boolean; maxAgeMs?: number; id: string; }; result: BalanceStateDto }
   zcode_set_channel: { args: { connectionId: string; channel: "auto" | "start-plan" | "coding-plan"; }; result: void }
   list_connections: { args: Record<never, never>; result: ConnectionDto[] }
-  add_connection: { args: { input: { service?: string | null; platform: string; kind: "auth" | "api"; name: string; secret?: string | null; base_url?: string | null; model?: string | null; effort?: string | null; context_1m?: boolean | null; protocol?: "openai" | "anthropic" | null; edition?: string | null; serve?: boolean; models?: string[] | null; }; }; result: string }
-  fetch_remote_models: { args: { platform: string; baseUrl: string; secret: string; protocol: "openai" | "anthropic" | null; }; result: string[] }
-  verify_custom_model: { args: { baseUrl: string; secret: string; protocol: "openai" | "anthropic"; model: string; }; result: void }
+  add_connection: { args: { input: { service?: string | null; platform: string; kind: "auth" | "api"; name: string; secret?: string | null; base_url?: string | null; model?: string | null; effort?: string | null; context_1m?: boolean | null; protocol?: ApiProtocol | null; supported_protocols?: ApiProtocol[] | null; protocol_urls?: Partial<Record<ApiProtocol, string>> | null; edition?: string | null; serve?: boolean; models?: string[] | null; }; }; result: string }
+  fetch_remote_models: { args: { platform: string; baseUrl: string; secret: string; protocol: ApiProtocol | null; }; result: string[] }
+  verify_custom_model: { args: { baseUrl: string; secret: string; protocol: ApiProtocol; model: string; }; result: void }
   set_connection_paused: { args: { id: string; paused: boolean; }; result: void }
   enable_connection: { args: { id: string; }; result: string }
-  update_connection: { args: { id: string; name: string; baseUrl: string | null; secret: string | null; model: string | null; effort: string | null; context1m: boolean | null; }; result: void }
+  update_connection: { args: { id: string; name: string; baseUrl: string | null; secret: string | null; model: string | null; effort: string | null; context1m: boolean | null; protocol?: ApiProtocol | null; supportedProtocols?: ApiProtocol[] | null; protocolUrls?: Partial<Record<ApiProtocol, string>> | null; models?: string[] | null; syncDirect?: boolean | null; }; result: string[] }
   remove_connection: { args: { id: string; }; result: void }
   providers_import_scan: { args: Record<never, never>; result: ImportScanDto }
   providers_import_pick_magpie: { args: { mode: "folder" | "backup"; }; result: string | null }
   providers_import_scan_magpie: { args: { path: string; passphrase: string | null; }; result: MagpieCustomScanDto }
   providers_import_apply: { args: { references: string[]; serve: boolean; }; result: ImportApplyResultDto }
   fetch_credentials: { args: { id: string; }; result: FetchResult }
-  replace_api_key: { args: { id: string; secret: string; }; result: void }
+  replace_api_key: { args: { id: string; secret: string; syncDirect?: boolean | null; }; result: string[] }
   rename_connection: { args: { id: string; name: string; }; result: void }
   discover_connections: { args: Record<never, never>; result: Candidate[] }
   detect_local_login: { args: { platform: string; edition: string | null; }; result: LoginDetectionDto }

@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 
-use super as wiring;
+use crate::agents::wiring;
 
 pub(crate) const WSL_AGENTS: [&str; 3] = ["claude-code", "codex", "opencode"];
 

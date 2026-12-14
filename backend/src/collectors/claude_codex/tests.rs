@@ -974,3 +974,106 @@
         let _ = std::fs::remove_file(c1);
         let _ = std::fs::remove_file(c2);
     }
+
+    #[test]
+    fn claude_cache_creation_nested_fallback_and_top_level_precedence() {
+        let path = temp_jsonl("claude-nested-cw");
+        std::fs::write(
+            &path,
+            concat!(
+                // 1) 缺顶层 cache_creation_input_tokens，仅含 5m + 1h 嵌套字段 → 相加回退 700，1h = 400
+                "{\"timestamp\":\"2026-09-16T00:00:00Z\",\"type\":\"assistant\",\"sessionId\":\"s-cw\",\"message\":{\"id\":\"m-cw-both\",\"model\":\"claude-sonnet-4-5\",\"usage\":{\"input_tokens\":100,\"output_tokens\":50,\"cache_read_input_tokens\":200,\"cache_creation\":{\"ephemeral_5m_input_tokens\":300,\"ephemeral_1h_input_tokens\":400}}}}\n",
+                // 2) 缺顶层，仅含 1h 字段 → cache_write = 250, 1h = 250
+                "{\"timestamp\":\"2026-09-16T00:00:01Z\",\"type\":\"assistant\",\"sessionId\":\"s-cw\",\"message\":{\"id\":\"m-cw-1h\",\"model\":\"claude-sonnet-4-5\",\"usage\":{\"input_tokens\":10,\"output_tokens\":5,\"cache_creation\":{\"ephemeral_1h_input_tokens\":250}}}}\n",
+                // 3) 顶层已有值 → 以顶层为准（不覆盖既有行为）
+                "{\"timestamp\":\"2026-09-16T00:00:02Z\",\"type\":\"assistant\",\"sessionId\":\"s-cw\",\"message\":{\"id\":\"m-cw-top\",\"model\":\"claude-sonnet-4-5\",\"usage\":{\"input_tokens\":10,\"output_tokens\":5,\"cache_creation_input_tokens\":999,\"cache_creation\":{\"ephemeral_5m_input_tokens\":300,\"ephemeral_1h_input_tokens\":400}}}}\n",
+            ),
+        )
+        .unwrap();
+        let mut conn = db::open(Path::new(":memory:")).unwrap();
+        let res = scan_files(&mut conn, vec![(path.clone(), "claude")]);
+        assert_eq!(res.records_inserted, 3);
+
+        let fetch = |key: &str| -> (i64, i64, i64, i64) {
+            conn.query_row(
+                "SELECT cache_write_tokens, cache_write_known, cache_write_1h_tokens, total_tokens FROM requests WHERE dedup_key = ?1",
+                [key],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap()
+        };
+        assert_eq!(fetch("m-cw-both"), (700, 1, 400, 1050));
+        assert_eq!(fetch("m-cw-1h"), (250, 1, 250, 265));
+        assert_eq!(fetch("m-cw-top"), (999, 1, 400, 1014));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn codex_token_count_extracts_cache_write_deltas_and_deserializes_legacy_checkpoint() {
+        // 1) 旧 4 元素 prev_total checkpoint JSON 必须 100% 向后兼容反序列化
+        let legacy_json = r#"{"has_usage_records":false,"emitted_fallback":true,"prev_total":[100,40,20,120]}"#;
+        let mut legacy_state: CodexTokenCountState = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(legacy_state.prev_total, Some([100, 40, 20, 120]));
+        assert_eq!(legacy_state.prev_cache_write, None);
+
+        // 旧位点续扫后收到带 cache_write_input_tokens 的事件：优先回退 last_token_usage
+        let resumed_line: CodexLine<'_> = serde_json::from_str(
+            r#"{"timestamp":"2026-09-16T00:00:05Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":300,"cached_input_tokens":140,"cache_write_input_tokens":200,"output_tokens":50,"total_tokens":350},"last_token_usage":{"input_tokens":200,"cached_input_tokens":100,"cache_write_input_tokens":80,"output_tokens":30,"total_tokens":230}}}}"#,
+        )
+        .unwrap();
+        let resumed = parse_codex_token_count(
+            &resumed_line,
+            &mut legacy_state,
+            "rollout-legacy",
+            Some("ses-legacy-cw"),
+            &Some("gpt-5-codex".into()),
+            &None,
+        )
+        .unwrap();
+        assert_eq!(resumed.cache_write_tokens, Some(80));
+        assert_eq!(legacy_state.prev_cache_write, Some(200));
+
+        // 2) 完整文件两轮扫描：增量计算 cache_write_input_tokens（含仅 cache_write 增长事件）
+        let path = temp_jsonl("codex-tc-cw");
+        std::fs::write(
+            &path,
+            concat!(
+                "{\"timestamp\":\"2026-09-16T00:00:00Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"ses-tc-cw\"}}\n",
+                "{\"timestamp\":\"2026-09-16T00:00:01Z\",\"type\":\"turn_context\",\"payload\":{\"model\":\"gpt-5-codex\"}}\n",
+                "{\"timestamp\":\"2026-09-16T00:00:02Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"total_token_usage\":{\"input_tokens\":100,\"cached_input_tokens\":40,\"cache_write_input_tokens\":60,\"output_tokens\":20,\"total_tokens\":120},\"last_token_usage\":{\"input_tokens\":100,\"cached_input_tokens\":40,\"cache_write_input_tokens\":60,\"output_tokens\":20,\"total_tokens\":120}}}}\n",
+                // 重复快照：忽略
+                "{\"timestamp\":\"2026-09-16T00:00:03Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"total_token_usage\":{\"input_tokens\":100,\"cached_input_tokens\":40,\"cache_write_input_tokens\":60,\"output_tokens\":20,\"total_tokens\":120}}}}\n",
+            ),
+        )
+        .unwrap();
+        let mut conn = db::open(Path::new(":memory:")).unwrap();
+        assert_eq!(scan_files(&mut conn, vec![(path.clone(), "codex")]).records_inserted, 1);
+
+        // 追加两轮：第二轮常规递增 +90 cache_write；第三轮仅 cache_write 递增 +25
+        {
+            let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+            writeln!(
+                f,
+                "{{\"timestamp\":\"2026-09-16T00:00:10Z\",\"type\":\"event_msg\",\"payload\":{{\"type\":\"token_count\",\"info\":{{\"total_token_usage\":{{\"input_tokens\":300,\"cached_input_tokens\":140,\"cache_write_input_tokens\":150,\"output_tokens\":50,\"total_tokens\":350}}}}}}}}"
+            )
+            .unwrap();
+            writeln!(
+                f,
+                "{{\"timestamp\":\"2026-09-16T00:00:20Z\",\"type\":\"event_msg\",\"payload\":{{\"type\":\"token_count\",\"info\":{{\"total_token_usage\":{{\"input_tokens\":300,\"cached_input_tokens\":140,\"cache_write_input_tokens\":175,\"output_tokens\":50,\"total_tokens\":350}}}}}}}}"
+            )
+            .unwrap();
+        }
+        assert_eq!(scan_files(&mut conn, vec![(path.clone(), "codex")]).records_inserted, 2);
+
+        let rows: Vec<(i64, i64, i64, i64)> = conn
+            .prepare(
+                "SELECT input_tokens, output_tokens, cache_write_tokens, cache_write_known FROM requests WHERE session_id = 'ses-tc-cw' ORDER BY ts",
+            )
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(rows, vec![(100, 20, 60, 1), (200, 30, 90, 1), (0, 0, 25, 1)]);
+        let _ = std::fs::remove_file(path);
+    }

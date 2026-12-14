@@ -18,6 +18,8 @@ pub struct Record {
     pub duration_ms: Option<i64>,
     /// 源端记录的首字延迟（毫秒，如 Antigravity `first_token_at - created_at`）；未知为 None。
     pub first_token_ms: Option<i64>,
+    /// 1h TTL 缓存写入 Token（如 Anthropic `cache_creation.ephemeral_1h_input_tokens`、Pi `cacheWrite1h`）；未知或为 0 时为 None。
+    pub cache_write_1h: Option<i64>,
 }
 
 /// 清理历史后的采集下限：早于它的记录不再重新入库。
@@ -50,26 +52,28 @@ pub fn write(conn: &Connection, records: &[Record]) -> rusqlite::Result<usize> {
             r.cache_write_tokens,
             r.total_tokens,
         ];
+        let incoming_cw1h = item.cache_write_1h.filter(|v| *v > 0).unwrap_or(0);
         let count = conn.prepare_cached("INSERT INTO requests(platform,source,dedup_key,session_id,ts,model,
-            input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,total_tokens,
+            input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,cache_write_1h_tokens,total_tokens,
             input_known,output_known,cache_read_known,cache_write_known,total_known,effort,input_semantics,duration_ms,first_token_ms)
-            VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)
+            VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21)
             ON CONFLICT(source,dedup_key) DO UPDATE SET
             session_id=excluded.session_id,ts=excluded.ts,model=excluded.model,
             input_tokens=excluded.input_tokens,output_tokens=excluded.output_tokens,
             cache_read_tokens=excluded.cache_read_tokens,cache_write_tokens=excluded.cache_write_tokens,
+            cache_write_1h_tokens=MAX(requests.cache_write_1h_tokens,excluded.cache_write_1h_tokens),
             total_tokens=excluded.total_tokens,input_known=excluded.input_known,output_known=excluded.output_known,
             cache_read_known=excluded.cache_read_known,cache_write_known=excluded.cache_write_known,
             total_known=excluded.total_known,effort=excluded.effort,input_semantics=excluded.input_semantics,
             duration_ms=COALESCE(requests.duration_ms,excluded.duration_ms),
             first_token_ms=COALESCE(requests.first_token_ms,excluded.first_token_ms)
-            WHERE (session_id,ts,model,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,total_tokens,
+            WHERE (session_id,ts,model,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,cache_write_1h_tokens,total_tokens,
               input_known,output_known,cache_read_known,cache_write_known,total_known,effort,input_semantics,duration_ms,first_token_ms)
             IS NOT (excluded.session_id,excluded.ts,excluded.model,excluded.input_tokens,excluded.output_tokens,
-              excluded.cache_read_tokens,excluded.cache_write_tokens,excluded.total_tokens,excluded.input_known,
+              excluded.cache_read_tokens,excluded.cache_write_tokens,MAX(requests.cache_write_1h_tokens,excluded.cache_write_1h_tokens),excluded.total_tokens,excluded.input_known,
               excluded.output_known,excluded.cache_read_known,excluded.cache_write_known,excluded.total_known,
               excluded.effort,excluded.input_semantics,COALESCE(requests.duration_ms,excluded.duration_ms),COALESCE(requests.first_token_ms,excluded.first_token_ms))")?.execute(params![r.platform,r.source,r.dedup_key,r.session_id,r.ts,r.model,
-              incoming[0].unwrap_or(0),incoming[1].unwrap_or(0),incoming[2].unwrap_or(0),incoming[3].unwrap_or(0),incoming[4].unwrap_or(0),
+              incoming[0].unwrap_or(0),incoming[1].unwrap_or(0),incoming[2].unwrap_or(0),incoming[3].unwrap_or(0),incoming_cw1h,incoming[4].unwrap_or(0),
               incoming[0].is_some(),incoming[1].is_some(),incoming[2].is_some(),incoming[3].is_some(),incoming[4].is_some(),r.effort,item.input_semantics,item.duration_ms.filter(|d|*d>0),item.first_token_ms.filter(|d|*d>0)])?;
         let id = match old {
             Some((id, _, _)) => id,
@@ -221,6 +225,7 @@ mod tests {
             tool: None,
             duration_ms: None,
             first_token_ms: None,
+            cache_write_1h: None,
         }
     }
     #[test]
@@ -302,5 +307,44 @@ mod tests {
             .unwrap();
         // fresh_input = 1000 - 600 - 200 = 200; + output 50 = 250
         assert_eq!(delta_fresh, 250);
+    }
+
+    #[test]
+    fn cache_write_1h_persists_and_updates_monotonically_with_rollup() {
+        let conn = crate::db::open(std::path::Path::new(":memory:")).unwrap();
+        let mut record = sample("native:pi:agent");
+        record.request.platform = "pi".into();
+        record.input_semantics = "excludes_cache";
+        record.request.cache_write_tokens = Some(500);
+        record.cache_write_1h = Some(120);
+        assert_eq!(write(&conn, &[record.clone()]).unwrap(), 1);
+        assert_eq!(write(&conn, &[record.clone()]).unwrap(), 0, "重复写入幂等");
+
+        let read_cw1h = || -> (i64, i64, i64) {
+            let cw1h: i64 = conn
+                .query_row("SELECT cache_write_1h_tokens FROM requests WHERE dedup_key = 'r'", [], |r| r.get(0))
+                .unwrap();
+            let (r5m, r1h): (i64, i64) = conn
+                .query_row(
+                    "SELECT p_cache_write_5m_sum, p_cache_write_1h_sum FROM usage_utc_hourly_rollup WHERE platform = 'pi'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            (cw1h, r5m, r1h)
+        };
+        assert_eq!(read_cw1h(), (120, 380, 120));
+
+        // 更大值触发更新并同步 rollup 触发器
+        record.cache_write_1h = Some(300);
+        assert_eq!(write(&conn, &[record.clone()]).unwrap(), 1);
+        assert_eq!(read_cw1h(), (300, 200, 300));
+
+        // 缺省或更小值不回退已有 1h 写入量且保持幂等
+        record.cache_write_1h = None;
+        assert_eq!(write(&conn, &[record.clone()]).unwrap(), 0);
+        record.cache_write_1h = Some(100);
+        assert_eq!(write(&conn, &[record]).unwrap(), 0);
+        assert_eq!(read_cw1h(), (300, 200, 300));
     }
 }

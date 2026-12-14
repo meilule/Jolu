@@ -214,11 +214,12 @@ pub(crate) fn enroll_from_locals(
     let local = locals
         .into_iter()
         .filter(|item| {
-            !crate::gateway::wiring::is_gateway_value(&item.secret)
+            let token_is_ours = item.secret.trim().starts_with("jolu-");
+            !token_is_ours
                 && !item
                     .base_url
                     .as_deref()
-                    .is_some_and(crate::gateway::wiring::is_gateway_value)
+                    .is_some_and(|u| crate::agents::wiring::gateway_written(u, token_is_ours))
         })
         .find(|item| match wanted_agent {
             Some(agent) => item.source_agent.as_deref() == Some(agent) || item.platform == target_platform,
@@ -267,6 +268,8 @@ pub(crate) fn enroll_from_locals(
                 effort: None,
                 context_1m: None,
                 protocol: None,
+                supported_protocols: None,
+                protocol_urls: None,
                 slug_base: None,
                 edition: None,
             }],
@@ -344,6 +347,8 @@ pub(crate) fn enroll_from_locals(
         effort: None,
         context_1m: None,
         protocol: plan.protocol,
+        supported_protocols: None,
+        protocol_urls: None,
         slug_base: Some(plan.slug_base),
         edition: None,
     };

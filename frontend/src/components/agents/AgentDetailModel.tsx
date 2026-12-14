@@ -224,7 +224,7 @@ function Notice({ row }: { row: AgentRow }) {
   return (
     <Banner tone="info" className="gap-2 rounded-[14px] px-3.5 py-2.5 text-[12px] font-medium">
       <span className="text-jn-text">
-        {row.agent === "antigravity"
+        {row.agent === "antigravity" || row.agent === "antigravity-desktop"
           ? notice
           : t("重开 {name} 后用 /model 选模型；{notice}", { name: row.name, notice })}
       </span>

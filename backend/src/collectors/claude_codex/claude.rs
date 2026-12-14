@@ -17,6 +17,7 @@ pub(crate) struct TitleHit {
 #[derive(Default, DeriveDeserialize)]
 #[serde(default)]
 pub(crate) struct ClaudeCacheCreation {
+    pub(crate) ephemeral_5m_input_tokens: OptI64,
     pub(crate) ephemeral_1h_input_tokens: OptI64,
 }
 
@@ -187,7 +188,17 @@ pub(crate) fn parse_claude_line(line: &ClaudeLine<'_>) -> Option<RequestRecord> 
 
     let input = usage.input_tokens.0;
     let output = usage.output_tokens.0;
-    let cache_write = usage.cache_creation_input_tokens.0;
+    let cache_write = usage.cache_creation_input_tokens.0.or_else(|| {
+        let cc = usage.cache_creation.0.as_ref()?;
+        let e5m = cc.ephemeral_5m_input_tokens.0.filter(|&v| v >= 0);
+        let e1h = cc.ephemeral_1h_input_tokens.0.filter(|&v| v >= 0);
+        match (e5m, e1h) {
+            (Some(a), Some(b)) => a.checked_add(b),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        }
+    });
     let cache_read = usage.cache_read_input_tokens.0;
     let model = msg.model.as_deref().map(String::from);
 

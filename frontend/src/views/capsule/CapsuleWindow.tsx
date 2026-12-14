@@ -202,6 +202,7 @@ export function CapsuleWindow() {
   // ---------- R2-I-05 道具剧场 + R2-I-07 今日回顾与成就 ----------
   const runningCount = data.sessions?.filter((s) => s.state === "running").length ?? 0
   const writing = data.working ?? (!data.sessionStatusUnknown && runningCount > 0)
+  const gatewayLive = gateway.relay || gateway.bridgeActive
   const theater = useIslandTheater({
     linkage,
     dnd: settings.dnd,
@@ -213,7 +214,7 @@ export function CapsuleWindow() {
     shot: botActivity.shot,
     inactiveMs: botActivity.inactiveMs,
     todayTokens: live.todayTokens ?? null,
-    gateway: gateway.relay ? gateway : null,
+    gateway: gatewayLive ? gateway : null,
     isClone: Boolean(cloneId),
   })
 
@@ -422,7 +423,7 @@ export function CapsuleWindow() {
               refreshing={refreshActive}
               dockEdge={dockEdge}
               visualDockEdge={visualDockEdge}
-              gateway={gateway.relay ? gateway : null}
+              gateway={gatewayLive ? gateway : null}
               linkage={linkage}
               lookAtPhysical={mainWindowCenter}
               theaterCue={theater.activeCue}

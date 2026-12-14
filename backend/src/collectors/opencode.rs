@@ -36,7 +36,7 @@ fn parse(v:&Value,id:&str,session:&str,ts:i64)->Option<Record>{
         .filter(|s| !s.is_empty());
     Some(Record {request:RequestRecord{platform:"opencode".into(),source:format!("native:opencode:{provider}"),dedup_key:format!("{session}:{id}"),session_id:Some(format!("opencode:{session}")),ts,
         model:v.get("modelID").or_else(||v.pointer("/model/id")).and_then(Value::as_str).map(str::to_owned),input_tokens:input,output_tokens:output,cache_read_tokens:read,cache_write_tokens:write,total_tokens:total,effort},
-        input_semantics:"excludes_cache",credits:None,original_credits:None,billable:None,context_ratio:None,reasoning:n("/reasoning"),tool:None,duration_ms,first_token_ms:None})
+        input_semantics:"excludes_cache",credits:None,original_credits:None,billable:None,context_ratio:None,reasoning:n("/reasoning"),tool:None,duration_ms,first_token_ms:None,cache_write_1h:None})
 }
 fn table_has_time_updated(db: &Connection, table: &str) -> bool {
     db.prepare(&format!("PRAGMA table_info({table})"))

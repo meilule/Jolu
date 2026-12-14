@@ -80,7 +80,7 @@ jolu — Jolu 命令行
   jolu settings get <键>          看一个设置
   jolu settings set <键> <值>     改一个设置（on/off、数字或 none；桌面端 2 秒内生效）
   jolu provider list              连接列表（Key 只有掩码）
-  jolu provider add <平台> <名称> [--base-url 地址] [--protocol openai|anthropic] [--model 模型] [--service 服务]
+  jolu provider add <平台> <名称> [--base-url 地址] [--protocol openai|anthropic|gemini] [--model 模型] [--service 服务]
                                   加一个 API Key 连接；Key 从标准输入读，如 `echo sk-... | jolu provider add custom 我的网关 ...`
   jolu provider serve <连接 id> on|off  加入 / 移出模型池（对外服务）
   jolu provider default <连接 id>|none  设默认来源（无前缀的模型名走它）
@@ -126,10 +126,25 @@ fn status() -> Result<(), String> {
     );
     println!("接线：");
     for wiring in &status.wiring {
-        let state = if wiring.wired { "已接入" } else { "未接入" };
+        let state = format_wiring_state(wiring);
         println!("  - {:<12} {state}", wiring.agent);
     }
     Ok(())
+}
+
+fn format_wiring_state(wiring: &gateway::status::WiringStatus) -> String {
+    let label = wiring.direct_connection_name.as_deref().unwrap_or("单供应商");
+    if wiring.is_direct_bridge {
+        format!("单连接路由（{label}）")
+    } else if wiring.is_direct_wired {
+        format!("直连（{label}）")
+    } else if wiring.is_relay_wired {
+        "转发（网关）".to_string()
+    } else if wiring.wired {
+        "已接入".to_string()
+    } else {
+        "未接入".to_string()
+    }
 }
 
 /// 从桌面端的设置文件读 Settings。找不到时用默认值并提示——CLI 不猜运行期状态。
@@ -403,7 +418,7 @@ async fn provider(args: &[String]) -> Result<(), String> {
         }
         "add" => {
             let (Some(platform), Some(name)) = (args.get(1), args.get(2)) else {
-                return Err("用 `jolu provider add <平台> <名称> [--base-url 地址] [--protocol openai|anthropic] [--model 模型] [--service 服务]`，Key 从标准输入传入".into());
+                return Err("用 `jolu provider add <平台> <名称> [--base-url 地址] [--protocol openai|anthropic|gemini] [--model 模型] [--service 服务]`，Key 从标准输入传入".into());
             };
             let mut flags = std::collections::HashMap::new();
             let mut rest = args[3..].iter();
@@ -545,4 +560,38 @@ fn quota(args: &[String]) -> Result<(), String> {
     println!("查询链：{route:?}");
     println!("提示：实际额度查询请在桌面端触发（CLI 不发起上游请求）。");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_wiring_state;
+    use jolu_lib::service::gateway::status::WiringStatus;
+
+    fn sample_status() -> WiringStatus {
+        WiringStatus {
+            agent: "claude-code".into(),
+            wired: true,
+            direct_connection_name: Some("ZCode".into()),
+            direct_kind: Some("api".into()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn format_wiring_state_distinguishes_native_direct_and_direct_bridge() {
+        let mut native = sample_status();
+        native.is_direct_wired = true;
+        native.is_native_direct = true;
+        assert_eq!(format_wiring_state(&native), "直连（ZCode）");
+
+        let mut bridge = sample_status();
+        bridge.is_direct_wired = true;
+        bridge.is_direct_bridge = true;
+        assert_eq!(format_wiring_state(&bridge), "单连接路由（ZCode）");
+
+        let mut relay = sample_status();
+        relay.is_relay_wired = true;
+        relay.direct_connection_name = None;
+        assert_eq!(format_wiring_state(&relay), "转发（网关）");
+    }
 }

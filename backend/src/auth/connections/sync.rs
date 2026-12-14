@@ -156,6 +156,25 @@ pub fn sync_from_local_with(
     let mut changed = false;
     for (id, platform, kind, paused) in rows {
         if paused { continue; }
+        let wired_agent = match platform.as_str() {
+            "claude" => Some("claude-code"),
+            "codex" => Some("codex"),
+            "gemini" => Some("gemini"),
+            "opencode" => Some("opencode"),
+            _ => None,
+        };
+        if let Some(agent_id) = wired_agent {
+            let active = conn
+                .query_row(
+                    "SELECT 1 FROM agent_wiring WHERE agent_id = ?1 AND state != 'idle' AND owner IN ('relay', 'direct')",
+                    [agent_id],
+                    |_| Ok(()),
+                )
+                .optional()
+                .unwrap_or(None)
+                .is_some();
+            if active { continue; }
+        }
         let count: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM connections WHERE platform = ?1 AND kind = ?2",
@@ -165,6 +184,16 @@ pub fn sync_from_local_with(
             .map_err(|e| e.to_string())?;
         if count != 1 { continue; }
         let Some(local) = read(&platform, &kind) else { continue };
+        let used_elsewhere = conn
+            .query_row(
+                "SELECT 1 FROM connections WHERE id != ?1 AND secret = ?2",
+                params![id, local.secret],
+                |_| Ok(()),
+            )
+            .optional()
+            .unwrap_or(None)
+            .is_some();
+        if used_elsewhere { continue; }
         let result = apply_local(conn, &id, Some(local), vec![]).map_err(|e| e.to_string())?;
         changed |= result.changed;
     }

@@ -86,6 +86,8 @@ async fn forward_api_parsed(
         Ok(conv) => conv,
         Err(err_resp) => return DispatchOutcome::plain(err_resp),
     };
+    let target_proto = codec::target_upstream_protocol(protocol, conversion, entry);
+    let effective_base = entry.protocol_url(target_proto);
     let (wire_parsed, path) = match codec::encode_api_request_parsed(conversion, protocol, parsed, path_and_query) {
         Ok(pair) => pair,
         Err(err_resp) => return DispatchOutcome::plain(err_resp),
@@ -97,7 +99,7 @@ async fn forward_api_parsed(
     let orig_len = wire_parsed.len();
     let response = with_thinking_repair(
         &entry.connection_id,
-        entry.base_url.as_deref(),
+        effective_base.as_deref(),
         upstream_model,
         wire_parsed.bytes(),
         |b| {
@@ -106,13 +108,14 @@ async fn forward_api_parsed(
             } else {
                 ParsedBody::from_bytes(b)
             };
-            crate::gateway::adapter::direct::forward_parsed(
+            crate::gateway::adapter::direct::forward_parsed_for_protocol(
                 deps.clone(),
                 entry,
                 upstream_model.to_string(),
                 axum::http::Method::POST,
                 path_ref,
                 headers,
+                target_proto,
                 send_parsed,
             )
         },
@@ -473,8 +476,9 @@ async fn dispatch_candidate_attempt(
         .map(str::to_string)
         .or_else(|| prepared.inline_effort.clone())
         .or_else(|| crate::gateway::member_effort::extract_request_effort(try_parsed.as_bytes()));
+    let anthropic_base = entry.protocol_url("anthropic");
     let native_tools = entry.platform == "claude"
-        || crate::gateway::thinking_guard::serves_claude(entry.base_url.as_deref(), target_model);
+        || crate::gateway::thinking_guard::serves_claude(anthropic_base.as_deref(), target_model);
     let anthropic_loop = prepared.protocol == CallerProtocol::Anthropic && !native_tools;
     // Codex 的 web_search 只有 OpenAI / ChatGPT / xAI 自己会执行；其余来源由网关代搜
     let responses_loop = prepared.protocol == CallerProtocol::Responses

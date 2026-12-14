@@ -266,7 +266,7 @@ pub(crate) fn wired(home: &Path, text: &str, port: u16, instance_short: &str, ke
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gateway::wiring::ZcodeModel;
+    use crate::agents::wiring::ZcodeModel;
 
     fn ctx(base: &str, token: &str) -> WireContext<'static> {
         // WireContext 借用了 catalog；调用方只在本测试函数内使用，生命周期足够。

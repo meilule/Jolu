@@ -26,7 +26,23 @@ import { emptyQuotaExtrasDraft, toQuotaExtrasPayload, type QuotaExtrasDraft } fr
 export interface ConnectActions {
   connections: readonly Connection[]
   readLocal: (platform: string, kind: "auth" | "api", name?: string, edition?: string, serve?: boolean) => Promise<{ added: number; existing: number; warnings?: string[] }>
-  add: (input: { platform: string; kind: "auth" | "api"; name: string; secret?: string | null; base_url?: string | null; model?: string | null; service?: string | null; protocol?: ApiProtocol | null; edition?: string | null; serve?: boolean; models?: string[] | null }) => Promise<void>
+  add: (input: { platform: string; kind: "auth" | "api"; name: string; secret?: string | null; base_url?: string | null; model?: string | null; service?: string | null; protocol?: ApiProtocol | null; supported_protocols?: ApiProtocol[] | null; protocol_urls?: Partial<Record<ApiProtocol, string>> | null; edition?: string | null; serve?: boolean; models?: string[] | null }) => Promise<void>
+}
+
+export function cleanProtocolUrls(
+  urls: Partial<Record<ApiProtocol, string>>,
+  selected: readonly ApiProtocol[],
+): Partial<Record<ApiProtocol, string>> | null {
+  const out: Partial<Record<ApiProtocol, string>> = {}
+  let count = 0
+  for (const proto of selected) {
+    const val = urls[proto]?.trim()
+    if (val) {
+      out[proto] = val
+      count++
+    }
+  }
+  return count > 0 ? out : null
 }
 
 export function useConnectionDraft({ platform: initialPlatform, actions, onClose, onSaved }: {
@@ -59,7 +75,10 @@ export function useConnectionDraft({ platform: initialPlatform, actions, onClose
   const [secretVisible, setSecretVisible] = useState(false)
   const [models, setModels] = useState<string[]>(() => presetModelsFor(entry, entry.baseUrl?.value ?? ""))
   const [model, setModel] = useState("")
-  const [protocol, setProtocol] = useState<ApiProtocol>(entry.baseUrlChoices?.[0].protocol ?? "openai")
+  const initialProto: ApiProtocol = entry.baseUrlChoices?.[0].protocol ?? "openai"
+  const [protocol, setProtocol] = useState<ApiProtocol>(initialProto)
+  const [supportedProtocols, setSupportedProtocols] = useState<ApiProtocol[]>([initialProto])
+  const [protocolUrls, setProtocolUrls] = useState<Partial<Record<ApiProtocol, string>>>({})
   const [fetching, setFetching] = useState(false)
   /** 每次地址 / 密钥变化或重新获取都递增；旧请求回来时直接丢弃，防止串到新地址 */
   const modelRequest = useRef(0)
@@ -115,7 +134,10 @@ export function useConnectionDraft({ platform: initialPlatform, actions, onClose
     setSecretVisible(false)
     setModels(presetModelsFor(nextEntry, nextBaseUrl))
     setModel("")
-    setProtocol(nextEntry.baseUrlChoices?.[0].protocol ?? "openai")
+    const nextProto: ApiProtocol = nextEntry.baseUrlChoices?.[0].protocol ?? "openai"
+    setProtocol(nextProto)
+    setSupportedProtocols([nextProto])
+    setProtocolUrls({})
     setManualModel(false)
     setModelError(null)
     setError(null)
@@ -154,13 +176,15 @@ export function useConnectionDraft({ platform: initialPlatform, actions, onClose
     setFetching(false)
   }
 
+  const effectiveUrl = (protocolUrls[protocol]?.trim() || baseUrl.trim())
+
   const fetchModels = async () => {
     const request = ++modelRequest.current
     resetVerification()
     setFetching(true)
     setModelError(null)
     try {
-      const list = await providersApi.fetchRemoteModels(platform, baseUrl.trim(), secret.trim(), multiProtoApi ? protocol : null)
+      const list = await providersApi.fetchRemoteModels(platform, effectiveUrl, secret.trim(), multiProtoApi ? protocol : null)
       if (request !== modelRequest.current) return
       setModels(list)
       setManualModel(false)
@@ -188,14 +212,14 @@ export function useConnectionDraft({ platform: initialPlatform, actions, onClose
   }
 
   const verifyModel = async () => {
-    if (verifyingRef.current || fetching || !model.trim() || !secret.trim() || !baseUrl.trim()) return
+    if (verifyingRef.current || fetching || !model.trim() || !secret.trim() || !effectiveUrl) return
     const request = ++modelRequest.current
     verifyingRef.current = true
     setVerifying(true)
     setAskVerify(false)
     setVerifyResult(null)
     try {
-      await providersApi.verifyCustomModel(baseUrl.trim(), secret.trim(), protocol, model.trim())
+      await providersApi.verifyCustomModel(effectiveUrl, secret.trim(), protocol, model.trim())
       if (request === modelRequest.current) {
         setVerifyResult({ ok: true, message: t("验证通过：服务已接受该模型的请求。") })
         setModelError(null)
@@ -212,9 +236,13 @@ export function useConnectionDraft({ platform: initialPlatform, actions, onClose
 
   const nameError = mode === "apiKey" ? validateConnectionName(name, actions.connections, provider, kind) : null
   const urlError = baseUrl.trim() && !/^https?:\/\/[^\s/]+/i.test(baseUrl.trim()) ? t("请输入完整地址，例如 https://api.example.com/v1") : null
+  const protocolUrlError = supportedProtocols.some((p) => {
+    const val = protocolUrls[p]?.trim()
+    return Boolean(val) && !/^https?:\/\/[^\s/]+/i.test(val!)
+  })
   const canSave = !saving && !nameError && (mode === "subscription"
     ? Boolean(actualDetection?.found) && !browser.pending && !detecting
-    : Boolean(baseUrl.trim() && !urlError && secret.trim() && model.trim())
+    : Boolean(baseUrl.trim() && !urlError && !protocolUrlError && secret.trim() && model.trim())
       && (platform !== "zcode" || (!fetching && !verifying && (!manualModel || verifyResult?.ok === true))))
 
   const canPool = kind === "api" || ["claude", "codex", "gemini", "grok", "opencode", "workbuddy", "qoder", "trae", "zcode", "croli", "mimo", "minimax", "codearts"].includes(platform)
@@ -262,6 +290,8 @@ export function useConnectionDraft({ platform: initialPlatform, actions, onClose
           base_url: baseUrl.trim(),
           model: trimmedModel,
           protocol: multiProtoApi ? protocol : null,
+          supported_protocols: multiProtoApi ? supportedProtocols : null,
+          protocol_urls: multiProtoApi ? cleanProtocolUrls(protocolUrls, supportedProtocols) : null,
           edition: entry.edition ?? null,
           serve: shouldServe,
           models: savedModels,
@@ -340,6 +370,10 @@ export function useConnectionDraft({ platform: initialPlatform, actions, onClose
     setModel,
     protocol,
     setProtocol,
+    supportedProtocols,
+    setSupportedProtocols,
+    protocolUrls,
+    setProtocolUrls,
     fetching,
     modelRequest,
     pendingPlatform,

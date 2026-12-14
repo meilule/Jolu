@@ -1,5 +1,5 @@
     use super::*;
-    use crate::gateway::wiring_store::TierModels;
+    use crate::agents::wiring::store::TierModels;
 
     // 不注入档位「关于」的测试桩：档位 about 断言在专项测试里做
     fn no_about(_: &str) -> (Option<String>, Option<String>) { (None, None) }
@@ -258,6 +258,7 @@
             }),
             extra_env: Default::default(),
             effort_level: None,
+            ..Default::default()
         };
         let json = serde_json::to_string(&applied).unwrap();
         let back: Applied = serde_json::from_str(&json).unwrap();
@@ -797,10 +798,10 @@
 
     #[test]
     fn agent_whitelist_covers_catalog_platforms() {
-        // 全部 14 家（含 antigravity / qwen / workbuddy），一家都不能漏
+        // 全部 15 家（含 antigravity / antigravity-desktop / qwen / workbuddy），一家都不能漏
         for agent in [
             "claude-code", "codex", "zcode", "gemini", "opencode", "kimi", "dsh", "pi",
-            "pencil", "qoder", "qoder-cn", "qwen", "antigravity", "workbuddy",
+            "pencil", "qoder", "qoder-cn", "qwen", "antigravity", "antigravity-desktop", "workbuddy",
         ] {
             assert!(is_agent(agent), "{agent} 应可接线");
         }
@@ -1004,6 +1005,8 @@
                 .env("PI_CODING_AGENT_DIR", home.join(".pi/agent"))
                 .env("QODER_CONFIG_DIR", home.join(".qoder"))
                 .env("QODERCN_CONFIG_DIR", home.join(".qoder-cn"))
+                .env("OPENCLAW_STATE_DIR", home.join(".openclaw"))
+                .env_remove("OPENCLAW_CONFIG_PATH")
                 .output()
                 .unwrap();
             let stderr = String::from_utf8_lossy(&output.stderr).to_string();
@@ -1223,6 +1226,7 @@
                 "GOOGLE_GEMINI_BASE_URL=https://generativelanguage.googleapis.com\nGEMINI_API_KEY=my-own-key\n"
             }
             "opencode" => r#"{"theme":"x","provider":{"mine":{"options":{"baseURL":"https://a"}}}}"#,
+            "openclaw" => r#"{"models":{"providers":{"mine":{"baseUrl":"https://mine.test/v1","apiKey":"sk-mine","api":"openai-completions"}}},"agents":{"defaults":{"model":{"primary":"mine/m1"}}}}"#,
             "kimi" => {
                 // default_model 必须指向一个**存在**的表：生产语义是「原表还在才还原默认」，
                 // 指向不存在的表时它会按兜底删掉 default_model（那是另一个分支，另有用例覆盖）。
@@ -1231,7 +1235,7 @@
             "pi" => {
                 // 双文件：models.json 与 settings.json 都要有原值
                 std::fs::write(
-                    crate::gateway::wiring_pi::settings_path(home),
+                    crate::agents::wiring::pi::settings_path(home),
                     r#"{"defaultProvider":"anthropic","defaultModel":"claude-sonnet-4"}"#,
                 ).unwrap();
                 r#"{"providers":{"anthropic":{"baseUrl":"https://api.anthropic.com/v1","apiKey":"sk-mine"}}}"#
@@ -1239,7 +1243,7 @@
             "pencil" | "qoder" | "qoder-cn" => r#"{"providers":{"mine":{"baseUrl":"https://a"}},"model":{"name":"qwen3-coder","reasoningEffort":"high"}}"#,
             "dsh" => {
                 // 多文件：一个 profile 的 patch（带注释，验行级编辑不丢注释）
-                let dsh_home = crate::gateway::wiring_dsh::dsh_dir_public(home);
+                let dsh_home = crate::agents::wiring::dsh::dsh_dir_public(home);
                 let patch_dir = dsh_home.join("profiles").join("web");
                 std::fs::create_dir_all(&patch_dir).unwrap();
                 std::fs::write(
@@ -1257,6 +1261,15 @@
             "antigravity" => {
                 // 用户自己的自定义模型 + 非 gemini 的 modelProvider；断开要原样还回来
                 r#"{"customModelsConfig":{"customModels":{"mine":{"apiProvider":"API_PROVIDER_GOOGLE_GEMINI","modelName":"gemini-3-pro"}}},"model":"mine","modelProvider":"vertex","trustedWorkspaces":["/w"]}"#
+            }
+            "antigravity-desktop" => {
+                // 用户已有 plugins 与可选旧版 settings.json；断开须完整还原且不留空壳
+                let legacy = crate::agents::wiring::antigravity_desktop::legacy_config_path(home);
+                if let Some(parent) = legacy.parent() {
+                    std::fs::create_dir_all(parent).unwrap();
+                }
+                std::fs::write(&legacy, r#"{"userSettings":{"theme":"dark"}}"#).unwrap();
+                r#"{"plugins":{"gemini-api":{"enabled":true}},"sidecars":{"obsidian":{}}}"#
             }
             "qwen" => {
                 // 用户自己的一条 provider + 自己的 env 键 + 自己的默认模型

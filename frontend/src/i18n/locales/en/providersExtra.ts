@@ -23,7 +23,7 @@ export const providersExtra: Record<string, string> = {
   "认证失效": "Auth Expired",
   "认证已失效": "Auth Expired",
   "认证已失效或已过期": "Authentication expired or invalid",
-  "任意 OpenAI / Anthropic 兼容中转或自建网关": "Any OpenAI or Anthropic-compatible relay or self-hosted gateway",
+  "任意 OpenAI / Anthropic / Gemini 兼容中转或自建网关": "Any OpenAI, Anthropic, or Gemini-compatible relay or self-hosted gateway",
   "日额度": "Daily Quota",
   "入 ${input} · 出 ${output} · 读 ${cacheRead}": "In ${input} · Out ${output} · Cache ${cacheRead}",
   "扫描来源：": "Scanned Sources:",

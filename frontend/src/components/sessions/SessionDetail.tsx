@@ -1,5 +1,6 @@
 import * as Menu from "@radix-ui/react-dropdown-menu"
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
+import { queryCache } from "@/lib/queryCache"
 import { useI18n } from "@/i18n"
 import { useContentMotion } from "@/lib/motion"
 import { LoadingSurface } from "@/components/ui/LoadingSurface"
@@ -36,9 +37,11 @@ export function SessionDetail({ session, connections, onDrillUsage, onContinue, 
 }) {
   const { t } = useI18n()
   const toast = useToast()
+  const msgCacheKey = `session-msg:${session.platform}:${session.session_id}`
+  const initialCached = isTauri ? queryCache.get<MessagePageDto>(msgCacheKey) : null
   const [tab, setTab] = useState<DetailTab>("messages")
-  const [page, setPage] = useState<MessagePageDto | null>(null)
-  const [messages, setMessages] = useState<MessageDto[]>([])
+  const [page, setPage] = useState<MessagePageDto | null>(() => initialCached)
+  const [messages, setMessages] = useState<MessageDto[]>(() => initialCached?.messages ?? [])
   const [error, setError] = useState<string | null>(null)
   const [loadingMore, setLoadingMore] = useState(false)
   const bodyMotion = useContentMotion(`${session.session_id}-${tab}-${!!page}`)
@@ -57,14 +60,22 @@ export function SessionDetail({ session, connections, onDrillUsage, onContinue, 
       setMessages(demo.messages)
       return
     }
-    setPage(null)
+    const cached = queryCache.get<MessagePageDto>(msgCacheKey)
+    if (cached) {
+      setPage(cached)
+      setMessages(cached.messages)
+    } else {
+      setPage(null)
+      setMessages([])
+    }
     api.sessionMessages(session.platform, session.session_id, null)
       .then((result) => {
         if (current !== revision.current) return
+        queryCache.set(msgCacheKey, result)
         setPage(result)
         setMessages(result.messages)
       })
-      .catch((reason: unknown) => current === revision.current && setError(reason instanceof Error ? reason.message : String(reason)))
+      .catch((reason: unknown) => current === revision.current && !cached && setError(reason instanceof Error ? reason.message : String(reason)))
   }
 
   useEffect(() => {

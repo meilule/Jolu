@@ -9,8 +9,11 @@ import {
   gatewayApi, type AgentDiscoveryDto, type CatalogModelDto, type ClientKeySummaryDto, type DayOverviewDto,
   type ContextSessionRowDto, type GatewayStatusDto, type RouteLogDto, type VendorPoolDto,
 } from "@/lib/gatewayApi"
+import { pageSnapshotsApi, type GatewayPageSnapshotDto } from "@/lib/pageSnapshotsApi"
+import { SNAPSHOT_CACHE_KEYS } from "@/lib/pagePrefetch"
+import { queryCache } from "@/lib/queryCache"
 import type { RoutingGroupDto } from "@/components/gateway/routingGroups"
-import { agentLabel, canEscape, wiredCount } from "@/lib/gatewayPage"
+import { agentLabel, canEscape, directWiredCount, isDirectWired, wiredCount } from "@/lib/gatewayPage"
 import { isPortBindError, parseGatewayPort, portChangeSuccessText } from "@/lib/gatewayPort"
 import { driftText } from "@/lib/agentPage"
 import { rateLimitedSources, type OverviewRange } from "@/lib/gatewayOverview"
@@ -46,20 +49,14 @@ const TABS: readonly { id: GatewayTab; label: string; icon: IconName }[] = [
   { id: "middleware", label: i18nKey("中间件"), icon: "navSettings" },
 ]
 
-type Dialog =
-  | { kind: "confirm"; title: string; description: string; label: string; danger?: boolean; work: () => Promise<boolean | void> }
-  | null
-
-type PortModal = {
-  reason?: string | null
-  initialPort?: string | null
-  autoSuggest?: boolean
-  retryStart?: boolean
-} | null
+type Dialog = { kind: "confirm"; title: string; description: string; label: string; danger?: boolean; work: () => Promise<boolean | void> } | null
+type PortModal = { reason?: string | null; initialPort?: string | null; autoSuggest?: boolean; retryStart?: boolean } | null
 
 const RECENT_ROWS = 240
 /** 已经提示过的「发现新工具」（只提示一次） */
 const SEEN_KEY = "jolu:gateway:seen-tools"
+let lastGatewaySnap: { snap: GatewayPageSnapshotDto; updatedAt: number } | null = null
+let lastGatewayDiscovery: AgentDiscoveryDto[] = []
 
 function readJson<T>(key: string, fallback: T): T {
   try {
@@ -95,48 +92,42 @@ export interface MoreItem {
 }
 
 export function GatewayView({
-  target,
-  onTargetHandled,
-  onNavigate,
-  onOpenSettings,
-  onOpenConnection,
+  active = true, visible = true, target, onTargetHandled, onNavigate, onOpenSettings, onOpenConnection,
 }: {
-  target?: GatewayTarget | null
-  onTargetHandled?: () => void
-  onNavigate?: (page: MainPage) => void
-  onOpenSettings?: (section: string) => void
-  onOpenConnection?: (connectionId?: string) => void
+  active?: boolean; visible?: boolean; target?: GatewayTarget | null; onTargetHandled?: () => void
+  onNavigate?: (page: MainPage) => void; onOpenSettings?: (section: string) => void; onOpenConnection?: (connectionId?: string) => void
 }) {
   const { t, locale } = useI18n()
   const toast = useToast()
   const { connections, reload } = useConnections()
   const sessions = useGatewaySessions()
+  const warmSnap = lastGatewaySnap ?? queryCache.get<{ snap: GatewayPageSnapshotDto; updatedAt: number }>(SNAPSHOT_CACHE_KEYS.gateway)
   const [tab, setTab] = useState<GatewayTab>(target?.tab ?? "overview")
-  const [status, setStatus] = useState<GatewayStatusDto | null>(null)
-  const [routingGroups, setRoutingGroups] = useState<RoutingGroupDto[]>([])
-  const [pools, setPools] = useState<VendorPoolDto[]>([])
-  const [clientKeys, setClientKeys] = useState<ClientKeySummaryDto[]>([])
-  const [catalog, setCatalog] = useState<CatalogModelDto[]>([])
+  const [status, setStatus] = useState<GatewayStatusDto | null>(() => warmSnap?.snap.status ?? null)
+  const [routingGroups, setRoutingGroups] = useState<RoutingGroupDto[]>(() => warmSnap?.snap.routing_groups ?? [])
+  const [pools, setPools] = useState<VendorPoolDto[]>(() => warmSnap?.snap.pools ?? [])
+  const [clientKeys, setClientKeys] = useState<ClientKeySummaryDto[]>(() => warmSnap?.snap.client_keys ?? [])
+  const [catalog, setCatalog] = useState<CatalogModelDto[]>(() => warmSnap?.snap.catalog ?? [])
   const [poolEditing, setPoolEditing] = useState(false)
   const [focusPoolSlug, setFocusPoolSlug] = useState<string | null>(target?.poolSlug ?? null)
   const [focusGroupSlug, setFocusGroupSlug] = useState<string | null>(target?.groupSlug ?? null)
   const handledNonce = useRef<number | null>(null)
-  const [day, setDay] = useState<DayOverviewDto | null>(null)
-  const [todayStats, setTodayStats] = useState<StatsOverviewDto | null>(null)
-  const [activeMiddlewares, setActiveMiddlewares] = useState<number | null>(null)
-  const [logRows, setLogRows] = useState<RouteLogDto[]>([])
-  const [logTotal, setLogTotal] = useState<number | null>(null)
+  const [day, setDay] = useState<DayOverviewDto | null>(() => warmSnap?.snap.day ?? null)
+  const [todayStats, setTodayStats] = useState<StatsOverviewDto | null>(() => warmSnap?.snap.stats ?? null)
+  const [activeMiddlewares, setActiveMiddlewares] = useState<number | null>(() => (
+    warmSnap?.snap.middlewares ? warmSnap.snap.middlewares.filter((item) => item.enabled).length : null
+  ))
+  const [logRows, setLogRows] = useState<RouteLogDto[]>(() => warmSnap?.snap.route_log?.rows ?? [])
+  const [logTotal, setLogTotal] = useState<number | null>(() => warmSnap?.snap.route_log?.total ?? null)
   const [logResultFilter, setLogResultFilter] = useState<string>("all")
-  /** 每个会话最近一次上下文快照；读取失败为 null，与「还没有快照」的空数组分开 */
-  const [contexts, setContexts] = useState<ContextSessionRowDto[] | null>([])
-  /** 概览里正在观察的会话；null = 看运行概览 */
+  const [contexts, setContexts] = useState<ContextSessionRowDto[] | null>(() => warmSnap ? warmSnap.snap.contexts : [])
   const [observing, setObserving] = useState<{ platform: string; sessionId: string } | null>(null)
-  const [sharedLan, setSharedLan] = useState(false)
+  const [sharedLan, setSharedLan] = useState(() => warmSnap?.snap.shared_lan ?? false)
   const [busy, setBusy] = useState(false)
   const [tick, setTick] = useState(0)
-  const [updatedAt, setUpdatedAt] = useState<number | null>(null)
+  const [updatedAt, setUpdatedAt] = useState<number | null>(() => warmSnap?.updatedAt ?? null)
   const [seenTools, setSeenTools] = useState<string[]>(() => readJson<string[]>(SEEN_KEY, []))
-  const [discovery, setDiscovery] = useState<AgentDiscoveryDto[]>([])
+  const [discovery, setDiscovery] = useState<AgentDiscoveryDto[]>(() => lastGatewayDiscovery)
   const [dialog, setDialog] = useState<Dialog>(null)
   const [portModal, setPortModal] = useState<PortModal>(null)
   /** 中间件「添加规则」在页头；用序号通知面板打开新建表单 */
@@ -155,48 +146,43 @@ export function GatewayView({
     const range = dayRangeRef.current
     try {
       const statsWindow = rangeToMillis(statsRangeForOverview(range))
-      const [nextStatus, nextCatalog, nextSettings, nextDay, nextRows, nextContexts, nextRouting, nextMiddlewares, nextStats, nextPools, nextKeys] = await Promise.all([
-        gatewayApi.status(), gatewayApi.catalog(),
-        invoke<{ gateway_shared_lan?: boolean }>("get_settings").catch(() => null),
-        gatewayApi.dayOverview(range).catch(() => null),
-        gatewayApi.routeLogPage(1, RECENT_ROWS, null).catch(() => null),
-        gatewayApi.contextSessions().catch(() => null),
-        gatewayApi.groupList().catch(() => [] as RoutingGroupDto[]),
-        gatewayApi.middlewares().catch(() => null),
-        api.statsOverview({ ...statsWindow, platform: null, connections: [] }).catch(() => null),
-        gatewayApi.pools().catch(() => [] as VendorPoolDto[]),
-        gatewayApi.clientKeys().catch(() => [] as ClientKeySummaryDto[]),
-      ])
+      const snap = await pageSnapshotsApi.gatewayPage(range, RECENT_ROWS, statsWindow.start, statsWindow.end).catch(async () => {
+        const [nextStatus, nextCatalog, nextSettings, nextDay, nextRows, nextContexts, nextRouting, nextMiddlewares, nextStats, nextPools, nextKeys] = await Promise.all([
+          gatewayApi.status(), gatewayApi.catalog(), invoke<{ gateway_shared_lan?: boolean }>("get_settings").catch(() => null),
+          gatewayApi.dayOverview(range).catch(() => null), gatewayApi.routeLogPage(1, RECENT_ROWS, null).catch(() => null),
+          gatewayApi.contextSessions().catch(() => null), gatewayApi.groupList().catch(() => [] as RoutingGroupDto[]),
+          gatewayApi.middlewares().catch(() => null), api.statsOverview({ ...statsWindow, platform: null, connections: [] }).catch(() => null),
+          gatewayApi.pools().catch(() => [] as VendorPoolDto[]), gatewayApi.clientKeys().catch(() => [] as ClientKeySummaryDto[]),
+        ])
+        return {
+          status: nextStatus, catalog: nextCatalog, shared_lan: Boolean(nextSettings?.gateway_shared_lan),
+          day: nextDay, route_log: nextRows, contexts: nextContexts, routing_groups: nextRouting,
+          middlewares: nextMiddlewares, stats: nextStats, pools: nextPools, client_keys: nextKeys,
+        } satisfies GatewayPageSnapshotDto
+      })
       if (!isLatest()) return
-      if (nextSettings) setSharedLan(Boolean(nextSettings.gateway_shared_lan))
-      setStatus(nextStatus)
-      setCatalog(nextCatalog)
-      setDay(nextDay)
-      if (nextRows) {
-        setLogRows(nextRows.rows)
-        setLogTotal(nextRows.total)
-      }
-      setContexts(nextContexts)
-      setUpdatedAt(Date.now())
-      setRoutingGroups(nextRouting)
-      setPools(nextPools)
-      setClientKeys(nextKeys)
-      setActiveMiddlewares(nextMiddlewares ? nextMiddlewares.filter((item) => item.enabled).length : null)
-      setTodayStats(nextStats)
+      const now = Date.now()
+      lastGatewaySnap = { snap, updatedAt: now }
+      queryCache.set(SNAPSHOT_CACHE_KEYS.gateway, lastGatewaySnap)
+      setSharedLan(snap.shared_lan); setStatus(snap.status); setCatalog(snap.catalog); setDay(snap.day)
+      if (snap.route_log) { setLogRows(snap.route_log.rows); setLogTotal(snap.route_log.total) }
+      setContexts(snap.contexts); setUpdatedAt(now); setRoutingGroups(snap.routing_groups)
+      setPools(snap.pools); setClientKeys(snap.client_keys); setTodayStats(snap.stats)
+      setActiveMiddlewares(snap.middlewares ? snap.middlewares.filter((item) => item.enabled).length : null)
     } catch (error) {
       if (isLatest()) toast.danger(t("读取模型路由失败"), String(error))
     }
   }, [toast, refreshGate, t])
 
   useEffect(() => {
+    if (!active) return
     void refresh()
-    if (isTauri) void gatewayApi.agentDiscovery().then(setDiscovery).catch(() => setDiscovery([]))
+    if (isTauri) void gatewayApi.agentDiscovery().then((next) => { lastGatewayDiscovery = next; setDiscovery(next) }).catch(() => setDiscovery([]))
     const timer = window.setInterval(() => {
       if (!isTauri || document.hidden) return
       void refresh()
       setTick((value) => value + 1)
     }, 5_000)
-    // 模型目录、连接或路由请求变了立即重读；5 秒轮询保留作兜底
     let disposed = false
     let routeTimer: number | null = null
     const offs: Array<() => void> = []
@@ -204,23 +190,15 @@ export function GatewayView({
     const onReload = () => { void refresh() }
     const onRouteActivity = () => {
       if (routeTimer !== null) return
-      routeTimer = window.setTimeout(() => {
-        routeTimer = null
-        if (!disposed && !document.hidden) void refresh()
-      }, 400)
+      routeTimer = window.setTimeout(() => { routeTimer = null; if (!disposed && !document.hidden) void refresh() }, 400)
     }
     void listenEvent(EVENTS.GATEWAY_CATALOG_CHANGED, onReload).then(keep)
     void listenEvent(EVENTS.CONNECTIONS_CHANGED, onReload).then(keep)
     void listenEvent(EVENTS.GATEWAY_ROUTE_START, onRouteActivity).then(keep)
     void listenEvent(EVENTS.GATEWAY_ROUTE, onRouteActivity).then(keep)
-    return () => {
-      window.clearInterval(timer)
-      if (routeTimer !== null) window.clearTimeout(routeTimer)
-      disposed = true
-      offs.forEach((off) => off())
-    }
+    return () => { window.clearInterval(timer); if (routeTimer !== null) window.clearTimeout(routeTimer); disposed = true; offs.forEach((off) => off()) }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [active])
 
   const run = async (work: () => Promise<unknown>, ok?: string, throwOnFailure = false) => {
     if (operationLock.current) return false
@@ -252,6 +230,7 @@ export function GatewayView({
 
   const agents = status?.wiring ?? []
   const wired = wiredCount(status)
+  const directWired = directWiredCount(status)
   const running = Boolean(status?.enabled && status.mode === "relay")
   const serving = connections.filter((connection) => connection.serve_enabled)
   const servingSlugs = useMemo(() => {
@@ -277,10 +256,17 @@ export function GatewayView({
     const items: AttentionItem[] = []
     for (const entry of agents) {
       if (!entry.drift || entry.drift === "unreachable") continue
+      const directEntry = isDirectWired(entry)
       items.push({
         key: `agent:${entry.agent}`,
         kind: "agent",
-        title: entry.drift === "model_changed" ? t("{agent} 配置有变化", { agent: agentLabel(entry.agent) }) : t("{agent} 已不经过模型路由", { agent: agentLabel(entry.agent) }),
+        title: entry.drift === "model_changed"
+          ? t("{agent} 配置有变化", { agent: agentLabel(entry.agent) })
+          : directEntry
+            ? (entry.drift === "credential_outdated"
+                ? t("{agent} 直连凭据需同步", { agent: agentLabel(entry.agent) })
+                : t("{agent} 直连配置有变化", { agent: agentLabel(entry.agent) }))
+            : t("{agent} 已不经过模型路由", { agent: agentLabel(entry.agent) }),
         detail: entry.drift === "model_changed"
           ? t("本机模型设置与保存方案不一致（现在是 {model}）", { model: entry.current_model ?? t("未知") })
           : `${entry.config_path ?? t("配置文件")} · ${driftText(entry.drift)}`,
@@ -417,7 +403,7 @@ export function GatewayView({
 
   return (
     <>
-      <PageTabs wide>
+      <PageTabs wide active={visible}>
         <Tabs
           value={tab}
           onChange={(next) => {
@@ -429,12 +415,12 @@ export function GatewayView({
         />
       </PageTabs>
       {tab === "middleware" && (
-        <PageActions>
+        <PageActions active={visible}>
           <Button kind="primary" size="sm" icon="add" disabled={busy} onClick={() => setMiddlewareAdd((value) => value + 1)}>{t("添加规则")}</Button>
         </PageActions>
       )}
 
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3.5 overflow-y-auto px-0.5 pb-2 pt-0.5 [&>*]:shrink-0">
+      <div style={{ scrollbarGutter: "stable" }} className="flex min-h-0 min-w-0 flex-1 flex-col gap-3.5 overflow-y-auto px-0.5 pb-2 pt-0.5 [&>*]:shrink-0">
         {tab === "overview" && observing && (
           <SessionObservation
             key={`${observing.platform}:${observing.sessionId}`}
@@ -512,15 +498,7 @@ export function GatewayView({
           />
         )}
         {tab !== "overview" && !(tab === "pool" && poolEditing) && (
-          <GatewayStatusBar
-            port={status?.port ?? null}
-            running={running}
-            wired={wired}
-            busy={busy}
-            onToggleRunning={() => toggleRunning(!running)}
-            onOpenPortDialog={() => setPortModal({})}
-            moreItems={moreItems}
-          />
+          <GatewayStatusBar port={status?.port ?? null} running={running} wired={wired} directWired={directWired} busy={busy} onToggleRunning={() => toggleRunning(!running)} onOpenPortDialog={() => setPortModal({})} moreItems={moreItems} />
         )}
         {tab === "log" && <RouteLogPanel desktop={isTauri} connections={connections} tick={tick} initialResult={logResultFilter} />}
         {tab === "pool" && (
@@ -589,14 +567,8 @@ export function GatewayView({
 }
 
 /** 五页签共用的紧凑状态条（R1-18～22「路由状态条」：56 高、圆角 20）。 */
-function GatewayStatusBar({ port, running, wired, busy, onToggleRunning, onOpenPortDialog, moreItems }: {
-  port: number | null
-  running: boolean
-  wired: number
-  busy: boolean
-  onToggleRunning: () => void
-  onOpenPortDialog: () => void
-  moreItems: MoreItem[]
+function GatewayStatusBar({ port, running, wired, directWired, busy, onToggleRunning, onOpenPortDialog, moreItems }: {
+  port: number | null; running: boolean; wired: number; directWired: number; busy: boolean; onToggleRunning: () => void; onOpenPortDialog: () => void; moreItems: MoreItem[]
 }) {
   const { t } = useI18n()
   return (
@@ -616,7 +588,13 @@ function GatewayStatusBar({ port, running, wired, busy, onToggleRunning, onOpenP
       </button>
       <StatusPill tone={running ? "success" : "neutral"}>{running ? t("正在中转") : t("已停止")}</StatusPill>
       <span className="min-w-0 flex-1" />
-      <span className="shrink-0 text-[12px] text-jn-text-3">{t("{count} 个工具已接入", { count: wired })}</span>
+      <span className="shrink-0 text-[12px] text-jn-text-3">
+        {wired === 0 && directWired > 0
+          ? t("{count} 个工具直连中（无需开启中转）", { count: directWired })
+          : directWired > 0
+            ? t("{wired} 中转 · {direct} 直连", { wired, direct: directWired })
+            : t("{count} 个工具已接入", { count: wired })}
+      </span>
       <Button kind={running ? "ghost" : "primary"} icon={running ? "pause" : "play"} disabled={busy} onClick={onToggleRunning}>
         {running ? t("停止中转") : t("开启中转")}
       </Button>

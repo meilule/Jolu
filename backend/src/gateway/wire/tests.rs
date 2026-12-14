@@ -1923,3 +1923,74 @@
         eprintln!("E-3 second={status} body={text}");
         assert_ne!(status, 429, "第一次请求已结束，不应还占着在途额度：{text}");
     }
+
+    #[tokio::test]
+    async fn relay_multi_protocol_uses_protocol_url_and_protocol_auth_headers() {
+        let deps = crate::proxy::test_support::bare_deps();
+
+        let chat_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let chat_hits_c = chat_hits.clone();
+        let chat_listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let chat_base = format!("http://{}", chat_listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let app = axum::Router::new().fallback(move || {
+                let h = chat_hits_c.clone();
+                async move {
+                    h.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    (axum::http::StatusCode::BAD_REQUEST, "wrong endpoint hit (openai chat)")
+                }
+            });
+            let _ = axum::serve(chat_listener, app).await;
+        });
+
+        let anth_seen_key = Arc::new(std::sync::Mutex::new(None::<String>));
+        let anth_seen_key_c = anth_seen_key.clone();
+        let anth_listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let anth_base = format!("http://{}", anth_listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let app = axum::Router::new().fallback(move |req: axum::extract::Request| {
+                let key_slot = anth_seen_key_c.clone();
+                async move {
+                    let x_api_key = req
+                        .headers()
+                        .get("x-api-key")
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_string);
+                    *key_slot.lock().unwrap() = x_api_key;
+                    (
+                        [("content-type", "application/json")],
+                        r#"{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"text","text":"anth-ok"}]}"#,
+                    )
+                }
+            });
+            let _ = axum::serve(anth_listener, app).await;
+        });
+
+        {
+            let conn = deps.db.lock().unwrap();
+            let protocol_urls = serde_json::json!({ "anthropic": anth_base }).to_string();
+            conn.execute(
+                "INSERT INTO connections(id,platform,kind,name,secret,base_url,protocol,supported_protocols_json,protocol_urls_json,status,serve_enabled,created_ms,slug,models_json)
+                 VALUES('multi-1','custom','api','Multi','sk-multi-secret',?1,'openai','[\"openai\",\"anthropic\"]',?2,'connected',1,1,'multi','[\"claude-sonnet-4-6\"]')",
+                rusqlite::params![chat_base, protocol_urls],
+            )
+            .unwrap();
+        }
+        deps.runtime_state.warm(&deps.db);
+
+        let resp = handle(
+            CallerProtocol::Anthropic,
+            deps.clone(),
+            HeaderMap::new(),
+            axum::body::Bytes::from_static(
+                br#"{"model":"multi/claude-sonnet-4-6","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}"#,
+            ),
+            "/v1/messages",
+            None,
+        )
+        .await;
+
+        assert_eq!(resp.status(), StatusCode::OK, "Relay multi-protocol must route Anthropic request to protocol_urls['anthropic']");
+        assert_eq!(chat_hits.load(std::sync::atomic::Ordering::SeqCst), 0, "must NOT hit primary openai base_url");
+        assert_eq!(anth_seen_key.lock().unwrap().as_deref(), Some("sk-multi-secret"), "must send x-api-key for anthropic protocol");
+    }

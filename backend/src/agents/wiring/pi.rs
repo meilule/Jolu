@@ -111,8 +111,7 @@ pub(crate) fn selected_ours(settings_text: &str) -> bool {
 }
 
 /// 生成 `providers.jolu` 的完整对象（与 magpie `piModelJSON` 同形，缺档位/价格/缓存）。
-/// `base` 是网关根地址，Pi 的 `openai-completions` 走 `<base>/v1`。
-fn provider_block(base: &str, token: &str, catalog: &[ZcodeModel]) -> Value {
+fn provider_block(exact_base_url: &str, api: &str, token: &str, provider_name: &str, catalog: &[ZcodeModel]) -> Value {
     let models: Vec<Value> = catalog
         .iter()
         .map(|m| {
@@ -134,23 +133,21 @@ fn provider_block(base: &str, token: &str, catalog: &[ZcodeModel]) -> Value {
         })
         .collect();
     json!({
-        "name": "Jolu",
-        "baseUrl": format!("{}/v1", base.trim_end_matches('/')),
-        "api": "openai-completions",
+        "name": provider_name,
+        "baseUrl": exact_base_url,
+        "api": api,
         "apiKey": token,
         "models": models,
     })
 }
 
-/// 接线：写 models.json 的 `providers.jolu` + settings.json 的默认 provider / model。
-/// 返回（models.json 新内容, settings.json 新内容, 快照）。
-/// 快照只记 settings.json 里用户原来的 `defaultProvider` / `defaultModel` ——
-/// `providers.jolu` 不存（指向网关的就是我们或别人替我们写的，断开时直接删）。
-pub(crate) fn wire(
+fn wire_with(
     models_text: &str,
     settings_text: &str,
-    base: &str,
+    exact_base_url: &str,
+    api: &str,
     token: &str,
+    provider_name: &str,
     model: Option<&str>,
     catalog: &[ZcodeModel],
 ) -> Result<(String, String, Option<Value>), String> {
@@ -165,7 +162,10 @@ pub(crate) fn wire(
         .ok_or("没有可选的模型")?;
     // models.json：只动 providers.jolu，用户其它 provider 一行不动
     let mut models_root = parse_object(models_text, "models.json")?;
-    providers_at(&mut models_root)?.insert(PI_PROVIDER.into(), provider_block(base, token, catalog));
+    providers_at(&mut models_root)?.insert(
+        PI_PROVIDER.into(),
+        provider_block(exact_base_url, api, token, provider_name, catalog),
+    );
     let models_next = render(&models_root)?;
     // settings.json：快照用户原来的默认（是我们的就不存）
     let mut settings_root = parse_object(settings_text, "settings.json")?;
@@ -181,6 +181,46 @@ pub(crate) fn wire(
     }
     let settings_next = render(&settings_root)?;
     Ok((models_next, settings_next, snapshot))
+}
+
+/// 接线：写 models.json 的 `providers.jolu` + settings.json 的默认 provider / model。
+/// 返回（models.json 新内容, settings.json 新内容, 快照）。
+/// 快照只记 settings.json 里用户原来的 `defaultProvider` / `defaultModel` ——
+/// `providers.jolu` 不存（指向网关的就是我们或别人替我们写的，断开时直接删）。
+pub(crate) fn wire(
+    models_text: &str,
+    settings_text: &str,
+    base: &str,
+    token: &str,
+    model: Option<&str>,
+    catalog: &[ZcodeModel],
+) -> Result<(String, String, Option<Value>), String> {
+    let base_url = format!("{}/v1", base.trim_end_matches('/'));
+    wire_with(models_text, settings_text, &base_url, "openai-completions", token, "Jolu", model, catalog)
+}
+
+/// 直连接线：使用精确 `base_url`（不强制拼 `/v1`）与指定 `api` / `provider_name`。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn wire_direct(
+    models_text: &str,
+    settings_text: &str,
+    base_url: &str,
+    api: &str,
+    token: &str,
+    provider_name: &str,
+    model: Option<&str>,
+    catalog: &[ZcodeModel],
+) -> Result<(String, String, Option<Value>), String> {
+    wire_with(
+        models_text,
+        settings_text,
+        base_url.trim_end_matches('/'),
+        api,
+        token,
+        provider_name,
+        model,
+        catalog,
+    )
 }
 
 /// 断开：删 `providers.jolu`；`defaultProvider` 仍是 `jolu` 时才还原快照（否则用户改过，不动）。

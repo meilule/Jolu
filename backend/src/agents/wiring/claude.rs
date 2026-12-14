@@ -1,5 +1,5 @@
 use std::path::Path;
-use crate::gateway::wiring_store::{TierModels, CLAUDE_EFFORTS, split_tier_value, tier_efforts};
+use crate::agents::wiring::store::{TierModels, CLAUDE_EFFORTS, split_tier_value, tier_efforts};
 use super::{is_gateway_value, model_key};
 
 pub(crate) const CLAUDE_TIERS: [&str; 4] = ["opus", "sonnet", "haiku", "fable"];
@@ -54,13 +54,13 @@ pub(crate) struct ClaudeExtras {
 
 /// 主模型是不是 Claude 家族（剥掉来源前缀、`[1m]` 与 `:effort`）。
 pub(crate) fn is_claude_family(model: &str) -> bool {
-    let (bare, _) = crate::gateway::wiring_store::split_tier_value(model);
+    let (bare, _) = crate::agents::wiring::store::split_tier_value(model);
     bare.rsplit('/').next().unwrap_or(bare).to_ascii_lowercase().contains("claude")
 }
 
 /// 主模型是不是 Fable 档家族（B3：只有它才配写进 Fable 档）。
 pub(crate) fn is_fable_family(model: &str) -> bool {
-    let (bare, _) = crate::gateway::wiring_store::split_tier_value(model);
+    let (bare, _) = crate::agents::wiring::store::split_tier_value(model);
     bare.rsplit('/').next().unwrap_or(bare).to_ascii_lowercase().contains("fable")
 }
 
@@ -131,6 +131,7 @@ pub(crate) fn claude_env_keys() -> Vec<String> {
     let mut keys = vec![
         "ANTHROPIC_BASE_URL".to_string(),
         "ANTHROPIC_AUTH_TOKEN".to_string(),
+        "ANTHROPIC_API_KEY".to_string(),
         "ANTHROPIC_MODEL".to_string(),
         "ANTHROPIC_SMALL_FAST_MODEL".to_string(),
         "CLAUDE_CODE_SUBAGENT_MODEL".to_string(),
@@ -151,7 +152,7 @@ pub(crate) fn claude_env_keys() -> Vec<String> {
 
 /// 一个模型的 `_SUPPORTED_CAPABILITIES`：`effort`，收 xhigh / max 时再加对应项；不收 effort 为空串。
 pub(crate) fn claude_capabilities(model: &str) -> String {
-    let levels = crate::gateway::wiring_store::tier_efforts(model).unwrap_or(crate::gateway::wiring_store::CLAUDE_EFFORTS);
+    let levels = crate::agents::wiring::store::tier_efforts(model).unwrap_or(crate::agents::wiring::store::CLAUDE_EFFORTS);
     if levels.is_empty() {
         return String::new();
     }
@@ -169,7 +170,7 @@ pub(crate) fn claude_capabilities(model: &str) -> String {
 /// Some(Some(档)) = 换成不高于原值的最高一档（原值比所有可选都低时取最低一档）。
 pub(crate) fn fit_effort(model: &str, effort: &str) -> Option<Option<String>> {
     const ORDER: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
-    let levels = crate::gateway::wiring_store::tier_efforts(model).unwrap_or(crate::gateway::wiring_store::CLAUDE_EFFORTS);
+    let levels = crate::agents::wiring::store::tier_efforts(model).unwrap_or(crate::agents::wiring::store::CLAUDE_EFFORTS);
     let wanted = effort.trim().to_ascii_lowercase();
     if levels.contains(&wanted.as_str()) {
         return None;
@@ -192,6 +193,15 @@ pub(crate) fn fit_effort(model: &str, effort: &str) -> Option<Option<String>> {
 /// 与 `[1m]`），「关于」（`_NAME`/`_DESCRIPTION`）按**该档自己的模型**取——`/model` 菜单
 /// 里那行要显示档位实际用的模型；`tier_about` 给「档位写入值」返回它的显示名与描述。
 /// 没自选的档位照旧写主模型、用主模型的「关于」。
+fn sanitize_direct_model(raw: &str) -> String {
+    let (bare, _) = crate::agents::wiring::store::split_tier_value(raw.trim());
+    if !is_claude_family(bare) && (bare.ends_with("[1m]") || bare.ends_with("[1M]")) {
+        bare[..bare.len() - 4].trim().to_string()
+    } else {
+        bare.trim().to_string()
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn claude_wire(
     text: &str,
@@ -205,27 +215,153 @@ pub(crate) fn claude_wire(
     tier_about: &dyn Fn(&str) -> (Option<String>, Option<String>),
     extras: &ClaudeExtras,
 ) -> Result<String, String> {
-    let mut root: serde_json::Value =
-        serde_json::from_str(text).map_err(|error| format!("settings.json 不是有效 JSON：{error}"))?;
+    claude_wire_inner(
+        text,
+        Some(base),
+        token,
+        model,
+        label,
+        description,
+        subagent_model,
+        tiers,
+        tier_about,
+        extras,
+        false,
+    )
+}
+
+/// 直连单一供应商写 Claude Code `settings.json`：
+/// - `base == None`（官方 Anthropic）时移除 `ANTHROPIC_BASE_URL`，有值时写入上游地址；
+/// - 始终清理 `ANTHROPIC_API_KEY` 避免与 `ANTHROPIC_AUTH_TOKEN` 冲突；
+/// - 不对非 Claude 家族模型追加 `[1m]`，不写入 `:effort` 网关后缀。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn claude_wire_direct(
+    text: &str,
+    base: Option<&str>,
+    token: &str,
+    model: Option<&str>,
+    label: Option<&str>,
+    description: Option<&str>,
+    subagent_model: Option<&str>,
+    tiers: Option<&TierModels>,
+    tier_about: &dyn Fn(&str) -> (Option<String>, Option<String>),
+    extras: &ClaudeExtras,
+) -> Result<String, String> {
+    claude_wire_inner(
+        text,
+        base,
+        token,
+        model,
+        label,
+        description,
+        subagent_model,
+        tiers,
+        tier_about,
+        extras,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn claude_wire_inner(
+    text: &str,
+    base: Option<&str>,
+    token: &str,
+    model: Option<&str>,
+    label: Option<&str>,
+    description: Option<&str>,
+    subagent_model: Option<&str>,
+    tiers: Option<&TierModels>,
+    tier_about: &dyn Fn(&str) -> (Option<String>, Option<String>),
+    extras: &ClaudeExtras,
+    direct: bool,
+) -> Result<String, String> {
+    let mut root: serde_json::Value = if direct && text.trim().is_empty() {
+        serde_json::json!({})
+    } else {
+        serde_json::from_str(text).map_err(|error| format!("settings.json 不是有效 JSON：{error}"))?
+    };
     let object = root.as_object_mut().ok_or("settings.json 顶层不是对象")?;
     let env = object.entry("env").or_insert_with(|| serde_json::json!({}));
     let env = env.as_object_mut().ok_or("settings.json 的 env 段不是对象")?;
-    env.insert("ANTHROPIC_BASE_URL".into(), serde_json::Value::String(base.into()));
+    match base.map(str::trim).filter(|b| !b.is_empty()) {
+        Some(url) => {
+            env.insert("ANTHROPIC_BASE_URL".into(), serde_json::Value::String(url.into()));
+        }
+        None => {
+            env.remove("ANTHROPIC_BASE_URL");
+        }
+    }
     env.insert("ANTHROPIC_AUTH_TOKEN".into(), serde_json::Value::String(token.into()));
+    if direct {
+        env.remove("ANTHROPIC_API_KEY");
+    }
     // 云开关把请求引去 Bedrock/Vertex、绕过 ANTHROPIC_BASE_URL：接线期间移除（原值在快照里，断开还原）
     for switch in CLAUDE_CLOUD_SWITCHES {
         env.remove(switch);
     }
-    if let Some(model) = model.map(str::trim).filter(|m| !m.is_empty()) {
+    let model_owned = model
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .map(|m| if direct { sanitize_direct_model(m) } else { m.to_string() })
+        .filter(|m| !m.is_empty());
+    let subagent_owned = subagent_model
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .map(|m| if direct { sanitize_direct_model(m) } else { m.to_string() })
+        .filter(|m| !m.is_empty());
+    let sanitized_tiers = if direct {
+        tiers.map(|t| TierModels {
+            opus: t.opus.as_deref().map(sanitize_direct_model).filter(|s| !s.is_empty()),
+            sonnet: t.sonnet.as_deref().map(sanitize_direct_model).filter(|s| !s.is_empty()),
+            haiku: t.haiku.as_deref().map(sanitize_direct_model).filter(|s| !s.is_empty()),
+            fable: t.fable.as_deref().map(sanitize_direct_model).filter(|s| !s.is_empty()),
+            auto_mode: t.auto_mode.as_deref().map(sanitize_direct_model).filter(|s| !s.is_empty()),
+        })
+    } else {
+        tiers.cloned()
+    };
+    let tiers_ref = sanitized_tiers.as_ref();
+
+    if let Some(model) = model_owned.as_deref() {
+        apply_claude_model_and_tiers(
+            object,
+            model,
+            label,
+            description,
+            subagent_owned.as_deref(),
+            tiers_ref,
+            tier_about,
+            extras,
+        )?;
+    } else if let Some(desired) = extras.effort_level.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        object.insert("effortLevel".into(), serde_json::Value::String(desired.to_ascii_lowercase()));
+    } else if let Some(prev) = extras.previous_effort.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        if object.get("effortLevel").and_then(|v| v.as_str()).is_some_and(|cur| cur.eq_ignore_ascii_case(prev)) {
+            object.remove("effortLevel");
+        }
+    }
+    serde_json::to_string_pretty(&root).map_err(|error| format!("settings.json 序列化失败：{error}"))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_claude_model_and_tiers(
+    object: &mut serde_json::Map<String, serde_json::Value>,
+    model: &str,
+    label: Option<&str>,
+    description: Option<&str>,
+    subagent_model: Option<&str>,
+    tiers: Option<&TierModels>,
+    tier_about: &dyn Fn(&str) -> (Option<String>, Option<String>),
+    extras: &ClaudeExtras,
+) -> Result<(), String> {
+    {
+        let env = object.get_mut("env").and_then(|e| e.as_object_mut()).ok_or("settings.json 的 env 段不是对象")?;
         // 主模型的 env 覆盖必须移除：它压过 /model 的选择（magpie writeTiers 同款动作）
         env.remove("ANTHROPIC_MODEL");
-        // 显示名 / 描述：models.dev 的 label 优先，没有就退回模型 id 本身
         let name = label.map(str::trim).filter(|l| !l.is_empty()).unwrap_or(model);
         let description = description.map(str::trim).filter(|d| !d.is_empty());
         for tier in CLAUDE_TIERS {
-            // B3（magpie #2090）：Fable 档跟随主模型时**留空**。把别家主模型写进
-            // ANTHROPIC_DEFAULT_FABLE_MODEL，Claude Code 会把它当 Fable：Pro 账号先要 usage
-            // credits、Opus 掉回 Haiku、别家模型直接不跑。用户自选的 Fable 档照写。
             if tier == "fable" && tiers.and_then(|t| t.tier(tier)).is_none() && !is_fable_family(model) {
                 env.remove(&claude_tier_env(tier));
                 for about in CLAUDE_ABOUT {
@@ -233,7 +369,6 @@ pub(crate) fn claude_wire(
                 }
                 continue;
             }
-            // 批 4：档位自选优先，None 跟随主模型（tier_own 语义——自选值已在快照里，换主模型不重算）
             let (tier_value, tier_name, tier_desc) = match tiers.and_then(|t| t.tier(tier)) {
                 Some(own) => {
                     let (own_name, own_desc) = tier_about(own);
@@ -251,10 +386,8 @@ pub(crate) fn claude_wire(
             };
             env.insert(claude_tier_env(tier).into(), serde_json::Value::String(tier_value.clone()));
             for about in CLAUDE_ABOUT {
-                // 档位换模型后旧的「关于」值会指错模型，先清掉；断开时按快照还原用户的
                 env.remove(&format!("{}{about}", claude_tier_env(tier)));
             }
-            // /model 菜单的档位标签与描述（magpie claudeAbout 同款）；能力键不猜
             env.insert(
                 format!("{}{}", claude_tier_env(tier), "_NAME"),
                 serde_json::Value::String(tier_name.unwrap_or_else(|| tier_value.clone())),
@@ -262,102 +395,83 @@ pub(crate) fn claude_wire(
             if let Some(tier_description) = tier_desc {
                 env.insert(format!("{}{}", claude_tier_env(tier), "_DESCRIPTION"), serde_json::Value::String(tier_description));
             }
-            // D4：这一档模型能收的 effort 档告诉 Claude Code（magpie claudeCaps 同款），
-            // 否则 /model 里看不到 effort 选项；不收 effort 的模型不写
-            let (tier_model, _) = crate::gateway::wiring_store::split_tier_value(&tier_value);
+            let (tier_model, _) = crate::agents::wiring::store::split_tier_value(&tier_value);
             let capabilities = claude_capabilities(tier_model);
             if !capabilities.is_empty() {
                 env.insert(format!("{}{}", claude_tier_env(tier), "_SUPPORTED_CAPABILITIES"), serde_json::Value::String(capabilities));
             }
         }
-        // D2 与「新会话强度」设置：
-        // - 若用户在 Jolu 指定了新会话强度：按主模型支持范围裁剪后写入顶层 effortLevel；
-        // - 否则若改回默认且当前值等于 Jolu 上次写的：删掉我们写下的键；
-        // - 否则保留用户原设定的 effortLevel，并在新主模型不收该档时按 D2 向下对齐。
-        if let Some(desired) = extras.effort_level.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
-            match effective_effort(Some(model), Some(desired)) {
-                Some(level) => {
+    }
+    if let Some(desired) = extras.effort_level.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        match effective_effort(Some(model), Some(desired)) {
+            Some(level) => {
+                object.insert("effortLevel".into(), serde_json::Value::String(level));
+            }
+            None => {
+                object.remove("effortLevel");
+            }
+        }
+    } else {
+        let clear_ours = extras
+            .previous_effort
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .is_some_and(|prev| object.get("effortLevel").and_then(|v| v.as_str()).is_some_and(|cur| cur.eq_ignore_ascii_case(prev)));
+        if clear_ours {
+            object.remove("effortLevel");
+        } else {
+            let fitted = object.get("effortLevel").and_then(|v| v.as_str()).and_then(|effort| fit_effort(model, effort));
+            match fitted {
+                Some(Some(level)) => {
                     object.insert("effortLevel".into(), serde_json::Value::String(level));
                 }
-                None => {
+                Some(None) => {
                     object.remove("effortLevel");
                 }
+                None => {}
             }
-        } else {
-            let clear_ours = extras
-                .previous_effort
-                .as_deref()
-                .map(str::trim)
-                .filter(|v| !v.is_empty())
-                .is_some_and(|prev| object.get("effortLevel").and_then(|v| v.as_str()).is_some_and(|cur| cur.eq_ignore_ascii_case(prev)));
-            if clear_ours {
-                object.remove("effortLevel");
-            } else {
-                let fitted = object.get("effortLevel").and_then(|v| v.as_str()).and_then(|effort| fit_effort(model, effort));
-                match fitted {
-                    Some(Some(level)) => {
-                        object.insert("effortLevel".into(), serde_json::Value::String(level));
-                    }
-                    Some(None) => {
-                        object.remove("effortLevel");
-                    }
-                    None => {}
-                }
-            }
-        }
-        let env = object.get_mut("env").and_then(|e| e.as_object_mut()).ok_or("settings.json 的 env 段不是对象")?;
-        env.insert("ANTHROPIC_SMALL_FAST_MODEL".into(), serde_json::Value::String(model.into()));
-        // 派生 env（B1 / B2 / B5 / B6 / B7）：算得出才写；算不出时只删上次我们写的旧值，用户自己的值不动
-        let extra = claude_extra_env(model, extras);
-        for key in CLAUDE_EXTRA_KEYS {
-            match extra.get(key) {
-                Some(value) => {
-                    env.insert(key.into(), serde_json::Value::String(value.clone()));
-                }
-                None => {
-                    let stale = env
-                        .get(key)
-                        .and_then(|v| v.as_str())
-                        .is_some_and(|current| extras.previous.get(key).is_some_and(|prev| prev == current));
-                    if stale {
-                        env.remove(key);
-                    }
-                }
-            }
-        }
-        // 主模型放 settings.json 顶层：Claude Code 自己的 /model 也改这里
-        object.insert("model".into(), serde_json::Value::String(model.into()));
-        // subagent 独立模型（magpie `CLAUDE_CODE_SUBAGENT_MODEL` 同款）：给了才写，没给就删键
-        // ——删键等价于「跟随主模型」，那正是 Claude Code 的缺省行为。
-        if let Some(env) = object.get_mut("env").and_then(|e| e.as_object_mut()) {
-            match subagent_model.map(str::trim).filter(|m| !m.is_empty()) {
-                Some(subagent) => {
-                    env.insert("CLAUDE_CODE_SUBAGENT_MODEL".into(), serde_json::Value::String(subagent.into()));
-                }
-                None => {
-                    env.remove("CLAUDE_CODE_SUBAGENT_MODEL");
-                }
-            }
-            // Auto 判别模型（CLAUDE_CODE_AUTO_MODE_MODEL，magpie 2.1.302 同款）：
-            // Claude Code 每个动作先跑一遍分类器，高频轻调用。「跟随子代理」由前端
-            // 把子代理值填进 auto_mode——后端 None = 删键 = Claude Code 自己挑。
-            match tiers.and_then(|t| t.auto_mode.as_deref()).map(str::trim).filter(|m| !m.is_empty()) {
-                Some(auto) => {
-                    env.insert("CLAUDE_CODE_AUTO_MODE_MODEL".into(), serde_json::Value::String(auto.into()));
-                }
-                None => {
-                    env.remove("CLAUDE_CODE_AUTO_MODE_MODEL");
-                }
-            }
-        }
-    } else if let Some(desired) = extras.effort_level.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
-        object.insert("effortLevel".into(), serde_json::Value::String(desired.to_ascii_lowercase()));
-    } else if let Some(prev) = extras.previous_effort.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
-        if object.get("effortLevel").and_then(|v| v.as_str()).is_some_and(|cur| cur.eq_ignore_ascii_case(prev)) {
-            object.remove("effortLevel");
         }
     }
-    serde_json::to_string_pretty(&root).map_err(|error| format!("settings.json 序列化失败：{error}"))
+    let env = object.get_mut("env").and_then(|e| e.as_object_mut()).ok_or("settings.json 的 env 段不是对象")?;
+    env.insert("ANTHROPIC_SMALL_FAST_MODEL".into(), serde_json::Value::String(model.into()));
+    let extra = claude_extra_env(model, extras);
+    for key in CLAUDE_EXTRA_KEYS {
+        match extra.get(key) {
+            Some(value) => {
+                env.insert(key.into(), serde_json::Value::String(value.clone()));
+            }
+            None => {
+                let stale = env
+                    .get(key)
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|current| extras.previous.get(key).is_some_and(|prev| prev == current));
+                if stale {
+                    env.remove(key);
+                }
+            }
+        }
+    }
+    object.insert("model".into(), serde_json::Value::String(model.into()));
+    if let Some(env) = object.get_mut("env").and_then(|e| e.as_object_mut()) {
+        match subagent_model {
+            Some(subagent) => {
+                env.insert("CLAUDE_CODE_SUBAGENT_MODEL".into(), serde_json::Value::String(subagent.into()));
+            }
+            None => {
+                env.remove("CLAUDE_CODE_SUBAGENT_MODEL");
+            }
+        }
+        match tiers.and_then(|t| t.auto_mode.as_deref()).map(str::trim).filter(|m| !m.is_empty()) {
+            Some(auto) => {
+                env.insert("CLAUDE_CODE_AUTO_MODE_MODEL".into(), serde_json::Value::String(auto.into()));
+            }
+            None => {
+                env.remove("CLAUDE_CODE_AUTO_MODE_MODEL");
+            }
+        }
+    }
+    Ok(())
 }
 
 /// 这个值是不是上次接线写进去的。
@@ -411,6 +525,56 @@ pub(crate) fn claude_restore_with_effort(
     prior_effort: Option<&str>,
     prior_extra: Option<&std::collections::BTreeMap<String, String>>,
 ) -> Result<String, String> {
+    claude_restore_inner(
+        text,
+        saved,
+        prior_model,
+        prior_label,
+        prior_values,
+        prior_effort,
+        prior_extra,
+        None,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn claude_restore_direct(
+    text: &str,
+    saved: Option<&serde_json::Value>,
+    prior_model: Option<&str>,
+    prior_label: Option<&str>,
+    prior_values: &[String],
+    prior_effort: Option<&str>,
+    prior_extra: Option<&std::collections::BTreeMap<String, String>>,
+    direct_base: Option<&str>,
+    direct_token_hash: Option<&str>,
+) -> Result<String, String> {
+    claude_restore_inner(
+        text,
+        saved,
+        prior_model,
+        prior_label,
+        prior_values,
+        prior_effort,
+        prior_extra,
+        direct_base,
+        direct_token_hash,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn claude_restore_inner(
+    text: &str,
+    saved: Option<&serde_json::Value>,
+    prior_model: Option<&str>,
+    prior_label: Option<&str>,
+    prior_values: &[String],
+    prior_effort: Option<&str>,
+    prior_extra: Option<&std::collections::BTreeMap<String, String>>,
+    direct_base: Option<&str>,
+    direct_token_hash: Option<&str>,
+) -> Result<String, String> {
     let mut root: serde_json::Value =
         serde_json::from_str(text).map_err(|error| format!("settings.json 不是有效 JSON：{error}"))?;
     let Some(object) = root.as_object_mut() else { return Ok(text.to_string()) };
@@ -421,7 +585,18 @@ pub(crate) fn claude_restore_with_effort(
         .and_then(|s| s.get("env"))
         .or(legacy_env);
     let ours = |value: &str, key: &str| -> bool {
-        is_gateway_value(value) || written_by_us(value, key, prior_model, prior_label, prior_values)
+        let token_match = key == "ANTHROPIC_AUTH_TOKEN"
+            && direct_token_hash
+                .is_some_and(|h| crate::agents::wiring::store::token_fingerprint(value.trim()) == h);
+        let base_match = key == "ANTHROPIC_BASE_URL"
+            && direct_base
+                .map(str::trim)
+                .filter(|b| !b.is_empty())
+                .is_some_and(|b| value.trim().trim_end_matches('/') == b.trim_end_matches('/'));
+        token_match
+            || base_match
+            || is_gateway_value(value)
+            || written_by_us(value, key, prior_model, prior_label, prior_values)
     };
     let restore_env_key = |env: &mut serde_json::Map<String, serde_json::Value>, key: &str| {
         match env_saved.and_then(|s| s.get(key)).and_then(|v| v.as_str()) {
@@ -514,6 +689,28 @@ pub(crate) fn claude_snapshot(
     prior_label: Option<&str>,
     prior_values: &[String],
 ) -> Option<serde_json::Value> {
+    claude_snapshot_inner(text, prior_model, prior_label, prior_values, None, None)
+}
+
+pub(crate) fn claude_snapshot_direct(
+    text: &str,
+    prior_model: Option<&str>,
+    prior_label: Option<&str>,
+    prior_values: &[String],
+    prior_base: Option<&str>,
+    prior_token_hash: Option<&str>,
+) -> Option<serde_json::Value> {
+    claude_snapshot_inner(text, prior_model, prior_label, prior_values, prior_base, prior_token_hash)
+}
+
+fn claude_snapshot_inner(
+    text: &str,
+    prior_model: Option<&str>,
+    prior_label: Option<&str>,
+    prior_values: &[String],
+    prior_base: Option<&str>,
+    prior_token_hash: Option<&str>,
+) -> Option<serde_json::Value> {
     let root: serde_json::Value = serde_json::from_str(text).ok()?;
     let mut saved = serde_json::Map::new();
     let mut env_saved = serde_json::Map::new();
@@ -523,7 +720,11 @@ pub(crate) fn claude_snapshot(
         for key in claude_env_keys() {
             if let Some(value) = env.get(&key).and_then(|v| v.as_str()) {
                 // 上次接线写下的值不是用户原值（主模型、子代理、各档自选、Auto、「关于」键）
-                let ours = written_by_us(value, &key, prior_model, prior_label, prior_values);
+                let ours = written_by_us(value, &key, prior_model, prior_label, prior_values)
+                    || (key == "ANTHROPIC_AUTH_TOKEN"
+                        && prior_token_hash.is_some_and(|h| crate::agents::wiring::store::token_fingerprint(value.trim()) == h))
+                    || (key == "ANTHROPIC_BASE_URL"
+                        && prior_base.map(str::trim).filter(|b| !b.is_empty()).is_some_and(|b| value.trim().trim_end_matches('/') == b.trim_end_matches('/')));
                 if !super::gateway_written(value, token_is_ours) && !ours {
                     env_saved.insert(key, serde_json::Value::String(value.to_string()));
                 }

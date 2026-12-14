@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react"
-import { AGENT_FILTERS, agentGridRows, isCustomAgent, type AgentFilter, type AgentRow } from "@/lib/agentPage"
+import { AGENT_FILTERS, agentGridRows, isCustomAgent, isDirectWiredRow, relayListSections, relayOverviewCounts, type AgentFilter, type AgentRow } from "@/lib/agentPage"
 import { canRunAgentUpdate, formatVersionTag, isAgentUpdateAvailable } from "@/lib/opsSettings"
 import type { AgentVersionRow } from "@/lib/settingsApi"
 import { cn } from "@/lib/utils"
@@ -41,6 +41,7 @@ export function AgentDirectory({
   onSelect,
   onToggle,
   onRewire,
+  onOpenDirect,
   updatingAgent,
   onUpdateAgent,
 }: AgentSceneProps) {
@@ -61,17 +62,18 @@ export function AgentDirectory({
   )
 
   const grid = agentGridRows(rows, filter, search, hidden, showHidden)
+  const allGrid = useMemo(
+    () => (filter === "all" ? grid : agentGridRows(rows, "all", search, hidden, showHidden)),
+    [filter, grid, rows, search, hidden, showHidden],
+  )
+  const { relayCount, directCount, supportedTotal } = useMemo(() => relayOverviewCounts(rows), [rows])
   const counts: Record<AgentFilter, number> = {
-    all: grid.rows.length + grid.blocked.length,
-    wired: rows.filter((row) => row.group === "wired").length,
+    all: allGrid.rows.length + allGrid.blocked.length,
+    wired: relayCount,
     available: rows.filter((row) => row.group === "available").length,
   }
 
   const wiredAll = useMemo(() => rows.filter((row) => row.group === "wired"), [rows])
-  const supportedTotal = useMemo(
-    () => rows.filter((row) => row.group === "wired" || (row.group === "available" && row.supported)).length,
-    [rows],
-  )
   const driftRows = useMemo(
     () => wiredAll.filter((row) => row.tone === "danger" || Boolean(row.wiring?.drift && row.wiring.drift !== "model_changed")),
     [wiredAll],
@@ -81,11 +83,15 @@ export function AgentDirectory({
     return Object.values(routesByAgent).reduce((sum, n) => sum + (Number.isFinite(n) ? n : 0), 0)
   }, [routesByAgent])
 
-  const wiredCards = grid.rows.filter((row) => row.group === "wired")
-  const availableCards = grid.rows
-    .filter((row) => row.group === "available")
-    .sort((a, b) => (a.supported === b.supported ? 0 : a.supported ? -1 : 1))
-  const splitSections = filter === "all" && wiredCards.length > 0 && availableCards.length > 0
+  const { relayCards, directCards, availableCards } = useMemo(
+    () => relayListSections(grid.rows, filter),
+    [grid.rows, filter],
+  )
+  const isEmpty = filter === "wired"
+    ? relayCards.length === 0
+    : filter === "available"
+      ? availableCards.length === 0
+      : grid.rows.length === 0
 
   const renderGrid = (items: AgentRow[]) => (
     <div className="grid grid-cols-1 gap-3.5 @[640px]:grid-cols-2 @[940px]:grid-cols-3 @[1360px]:grid-cols-4">
@@ -102,6 +108,7 @@ export function AgentDirectory({
           updating={updatingAgent === row.agent}
           anyUpdating={Boolean(updatingAgent)}
           onSelect={() => onSelect(row.agent)}
+          onOpenDirect={onOpenDirect ? () => onOpenDirect(row.agent) : undefined}
           onToggle={() => onToggle(row)}
           onRewire={() => onRewire(row.agent)}
           onUpdate={onUpdateAgent ? () => onUpdateAgent(row.agent) : undefined}
@@ -117,7 +124,7 @@ export function AgentDirectory({
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[18px] border border-jn-line bg-jn-surface px-4 py-2.5 shadow-jn-surface">
         <div className="flex min-w-0 flex-wrap items-center gap-2.5">
           <span className="whitespace-nowrap text-[14px] font-bold text-jn-text">
-            {t("接入模型路由，为每个工具配置顺手的模型")}
+            {t("将各工具接入本机模型路由，统一使用模型池、轮替与多档位")}
           </span>
           <span className={cn(
             "inline-flex h-6 items-center gap-1.5 rounded-full px-2.5 text-[11px] font-semibold",
@@ -131,9 +138,19 @@ export function AgentDirectory({
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="inline-flex h-[26px] items-center gap-1 rounded-full border border-jn-line bg-jn-well px-2.5 text-[11px] text-jn-text-2">
             {t("已接入")}
-            <b className="tnum font-bold text-jn-text">{wiredAll.length}</b>
-            <span className="text-jn-text-3">/ {Math.max(supportedTotal, wiredAll.length)}</span>
+            <b className="tnum font-bold text-jn-text">{relayCount}</b>
+            <span className="text-jn-text-3">/ {Math.max(supportedTotal, relayCount)}</span>
           </span>
+          {directCount > 0 && (
+            <button
+              type="button"
+              onClick={() => onOpenDirect?.()}
+              className="jn-interactive inline-flex h-[26px] items-center gap-1 rounded-full border border-jn-mint-2 bg-jn-primary-wash px-2.5 text-[11px] font-semibold text-jn-primary-ink hover:bg-jn-primary-soft"
+            >
+              <Icon name="connect" size="xs" />
+              {t("另有 {count} 个在直连 →", { count: directCount })}
+            </button>
+          )}
           {totalTodayRoutes !== null && (
             <span className="inline-flex h-[26px] items-center gap-1 rounded-full border border-jn-line bg-jn-well px-2.5 text-[11px] text-jn-text-2">
               {t("今日路由")}
@@ -195,41 +212,63 @@ export function AgentDirectory({
         />
       </div>
 
-      {/* 3 · 分组卡片栅格（已接入 / 可接入） */}
-      {grid.rows.length === 0 ? (
+      {/* 3 · 分组卡片栅格（已接入 / 当前直连中 / 可接入） */}
+      {isEmpty ? (
         <div className="flex flex-col items-center gap-2 rounded-jn-card border border-dashed border-jn-line bg-jn-surface px-4 py-10 text-center">
           <span className="text-[13px] font-medium text-jn-text-2">
-            {search ? t("没有匹配「{search}」的工具", { search }) : filter === "wired" ? t("还没有已接入的工具") : t("这个筛选下没有工具")}
+            {search ? t("没有匹配「{search}」的工具", { search }) : filter === "wired" ? t("还没有接入模型路由的工具") : t("这个筛选下没有工具")}
           </span>
-          {(search || filter !== "all") && (
-            <Button kind="ghost" size="sm" onClick={() => { onSearch(""); onFilter("all") }}>
-              {t("显示全部工具")}
-            </Button>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            {!search && filter === "wired" && directCount > 0 && onOpenDirect && (
+              <Button kind="soft" size="sm" icon="connect" onClick={() => onOpenDirect()}>
+                {t("另有 {count} 个在直连 →", { count: directCount })}
+              </Button>
+            )}
+            {(search || filter !== "all") && (
+              <Button kind="ghost" size="sm" onClick={() => { onSearch(""); onFilter("all") }}>
+                {t("显示全部工具")}
+              </Button>
+            )}
+          </div>
+        </div>
+      ) : filter === "all" ? (
+        <div className="flex flex-col gap-4">
+          {relayCards.length > 0 && (
+            <section className="flex flex-col gap-2.5" aria-label={t("已接入工具")}>
+              <SectionHeader
+                title={t("已接入")}
+                count={relayCards.length}
+                tone="active"
+                note={t("配置实时受 Jolu 托管，断开时逐键还原")}
+              />
+              {renderGrid(relayCards)}
+            </section>
+          )}
+          {directCards.length > 0 && (
+            <section className="flex flex-col gap-2.5" aria-label={t("当前直连中")}>
+              <SectionHeader
+                title={t("当前直连中")}
+                count={directCards.length}
+                tone="neutral"
+                note={t("不经过本机模型路由；点开关可切换到路由转发，或前往直连页管理")}
+              />
+              {renderGrid(directCards)}
+            </section>
+          )}
+          {availableCards.length > 0 && (
+            <section className="flex flex-col gap-2.5" aria-label={t("可接入工具")}>
+              <SectionHeader
+                title={t("可接入")}
+                count={availableCards.length}
+                tone="neutral"
+                note={t("点开关直接接入本机模型路由，或点卡片预览改动")}
+              />
+              {renderGrid(availableCards)}
+            </section>
           )}
         </div>
-      ) : splitSections ? (
-        <div className="flex flex-col gap-4">
-          <section className="flex flex-col gap-2.5" aria-label={t("已接入工具")}>
-            <SectionHeader
-              title={t("已接入")}
-              count={wiredCards.length}
-              tone="active"
-              note={t("配置实时受 Jolu 托管，断开时逐键还原")}
-            />
-            {renderGrid(wiredCards)}
-          </section>
-          <section className="flex flex-col gap-2.5" aria-label={t("可接入工具")}>
-            <SectionHeader
-              title={t("可接入")}
-              count={availableCards.length}
-              tone="neutral"
-              note={t("点开关直接接入本机模型路由，或点卡片预览改动")}
-            />
-            {renderGrid(availableCards)}
-          </section>
-        </div>
       ) : (
-        renderGrid(filter === "wired" ? wiredCards : availableCards.length > 0 ? availableCards : grid.rows)
+        renderGrid(filter === "wired" ? relayCards : availableCards)
       )}
 
       {/* 4 · 暂不能接入折叠条 */}
@@ -316,6 +355,7 @@ function ToolCard({
   updating,
   anyUpdating,
   onSelect,
+  onOpenDirect,
   onToggle,
   onRewire,
   onUpdate,
@@ -330,12 +370,15 @@ function ToolCard({
   updating: boolean
   anyUpdating: boolean
   onSelect: () => void
+  onOpenDirect?: () => void
   onToggle: () => void
   onRewire: () => void
   onUpdate?: () => void
 }) {
   const { t } = useI18n()
   const wired = row.group === "wired"
+  const isDirect = isDirectWiredRow(row)
+  const isRelay = wired && !isDirect
   const claude = row.agent === "claude-code"
   const model = row.wiring?.current_resolved || row.wiring?.current_model || ""
   const configPath = row.configPath ?? row.wiring?.config_path ?? null
@@ -395,10 +438,14 @@ function ToolCard({
           ) : null}
         </TactileButton>
         <JnSwitch
-          checked={row.toggle === "on"}
+          checked={isRelay}
           disabled={busy || !row.toggle}
           label={row.toggle
-            ? (row.toggle === "on" ? t("断开 {name}", { name: row.name }) : t("接入 {name}", { name: row.name }))
+            ? (isDirect
+                ? t("切换 {name} 到模型路由", { name: row.name })
+                : isRelay
+                  ? t("断开 {name}", { name: row.name })
+                  : t("接入 {name}", { name: row.name }))
             : t("{name} 暂不支持接入", { name: row.name })}
           onChange={() => onToggle()}
         />
@@ -414,8 +461,19 @@ function ToolCard({
         {wired ? (
           <>
             <div className="flex w-full items-center justify-between gap-2 text-[10.5px] text-jn-text-3">
-              <span>{row.tone === "danger" ? t("接入状态异常") : t("新会话默认")}</span>
-              {todayRoutes !== null && (
+              <span className="flex items-center gap-1.5">
+                {row.tone === "danger" ? t("接入状态异常") : isDirect ? t("直连来源") : t("新会话默认")}
+                {isDirect && (
+                  <span className="rounded-full bg-jn-primary-wash px-1.5 py-[1px] text-[9.5px] font-semibold text-jn-primary-ink">
+                    {t("直连")}
+                  </span>
+                )}
+              </span>
+              {isDirect ? (
+                <span className="shrink-0 rounded-full border border-jn-line bg-jn-surface px-1.5 py-[1px] text-[10px] font-semibold text-jn-text-2">
+                  {row.directKind === "auth" ? t("订阅直连") : t("API 直连")}
+                </span>
+              ) : todayRoutes !== null && (
                 <span className={cn(
                   "tnum shrink-0 rounded-full px-1.5 py-[1px] text-[10px] font-semibold",
                   todayRoutes > 0 ? "bg-jn-primary-soft text-jn-primary-ink" : "border border-jn-line bg-jn-surface text-jn-text-3",
@@ -429,18 +487,22 @@ function ToolCard({
                 "max-w-full truncate font-mono text-[13.5px] font-bold",
                 row.tone === "danger" ? "text-jn-danger" : "text-jn-text",
               )}
-              title={row.tone === "danger" ? row.status : (model || undefined)}
+              title={row.tone === "danger" ? row.status : (model || (isDirect ? (row.directConnectionName ?? undefined) : undefined))}
             >
-              {row.tone === "danger" ? row.status : (model || t("工具自己上次的选择"))}
+              {row.tone === "danger" ? row.status : (model || (isDirect ? (row.directConnectionName || t("单来源直连")) : t("工具自己上次的选择")))}
             </span>
             <span className="max-w-full truncate text-[11px] text-jn-text-3">
               {row.tone === "danger"
                 ? t("请点「修复」重新对齐配置，或进详细查看差异")
-                : claude
-                  ? t("{tiers} 个档位 · {models} 个菜单模型", { tiers: tierCount, models: modelsCount })
-                  : row.wiring?.codex_mode === "oauth"
-                    ? t("保留 ChatGPT 登录")
-                    : t("{count} 个菜单模型", { count: modelsCount })}
+                : isDirect
+                  ? (row.directKind === "auth"
+                      ? t("直连 · 官方订阅（不经过网关）")
+                      : t("直连 · {name}（不经过网关）", { name: row.directConnectionName || t("单一供应商") }))
+                  : claude
+                    ? t("{tiers} 个档位 · {models} 个菜单模型", { tiers: tierCount, models: modelsCount })
+                    : row.wiring?.codex_mode === "oauth"
+                      ? t("保留 ChatGPT 登录")
+                      : t("{count} 个菜单模型", { count: modelsCount })}
             </span>
           </>
         ) : row.supported ? (
@@ -458,10 +520,19 @@ function ToolCard({
         )}
       </TactileButton>
 
-      {/* 3 · 底栏：状态胶囊 + 就地修复 + 详细 */}
+      {/* 3 · 底栏：状态胶囊 + 就地修复 + 去直连 + 详细 */}
       <div className="flex h-6 shrink-0 items-center gap-1.5">
-        <StatusPill tone={statusTone} className="max-w-[175px] overflow-hidden">{row.status}</StatusPill>
+        <StatusPill tone={statusTone} className="max-w-[140px] overflow-hidden">{isDirect ? t("直连中") : row.status}</StatusPill>
         <span className="min-w-0 flex-1" />
+        {isDirect && onOpenDirect && (
+          <button
+            type="button"
+            onClick={onOpenDirect}
+            className="jn-interactive inline-flex h-6 shrink-0 items-center rounded-full bg-jn-primary-wash px-2 text-[11px] font-semibold text-jn-primary-ink hover:bg-jn-primary-soft"
+          >
+            {t("去直连切换 →")}
+          </button>
+        )}
         {canAutoUpdate && (
           <button
             type="button"

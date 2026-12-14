@@ -215,7 +215,7 @@ pub fn models(reqs: &[Req]) -> Vec<ModelRow> {
                 model,
                 requests: group.len() as i64,
                 tokens: sum_known(group.iter().copied(), |r| r.total, Some(0)),
-                known_tokens,
+                known_tokens: known_tokens.unwrap_or(0),
                 known_requests: group.len() as i64 - unknown,
                 cache_hit_rate: hit_rate(cache_known.iter().copied()),
                 avg_duration_ms: (!durations.is_empty()).then(|| durations.iter().sum::<i64>() as f64 / durations.len() as f64),
@@ -245,7 +245,7 @@ pub fn providers(reqs: &[Req]) -> Vec<ProviderRow> {
                 platform: platform.to_string(),
                 requests: group.len() as i64,
                 tokens: sum_known(group.iter().copied(), |r| r.total, Some(0)),
-                known_tokens,
+                known_tokens: known_tokens.unwrap_or(0),
                 known_requests: group.len() as i64 - unknown,
                 cost: cost(group.iter().copied()),
             }
@@ -364,7 +364,7 @@ pub fn connection_costs(
                 price_multiplier: first.price_multiplier,
                 requests: group.len() as i64,
                 priced_requests: priced.priced_requests,
-                known_tokens,
+                known_tokens: known_tokens.unwrap_or(0),
                 cost: priced.amount,
                 credits: priced.credits,
                 official_cost_usd: off.map(|o| o.cost_usd),
@@ -830,7 +830,7 @@ fn build_token_parts(g: &GlobalAccum, empty: Option<i64>) -> (TokenSplit, TokenC
     let split_field = |sum: i64, known_cnt: i64| -> (Option<i64>, Option<i64>, i64) {
         let unknown = g.requests - known_cnt;
         let val = if g.requests == 0 { empty } else if unknown == 0 { Some(sum) } else { None };
-        let known_part = (unknown > 0).then_some(sum);
+        let known_part = (unknown > 0 && known_cnt > 0).then_some(sum);
         (val, known_part, unknown)
     };
     let (fresh_input, fresh_input_known, fresh_input_unknown) = split_field(g.fresh_input_sum, g.fresh_input_known_count);
@@ -1152,4 +1152,86 @@ pub fn count_attributed(conn: &Connection, f: &StatsFilter) -> rusqlite::Result<
         rusqlite::params_from_iter(args),
         |r| r.get(0),
     )
+}
+
+#[cfg(test)]
+mod token_split_tests {
+    use super::*;
+
+    fn req_record(key: &str, ts: i64, cache_write: Option<i64>) -> crate::db::RequestRecord {
+        crate::db::RequestRecord {
+            platform: "claude".into(),
+            source: "test-claude".into(),
+            dedup_key: key.into(),
+            session_id: None,
+            ts,
+            model: Some("claude-sonnet-4-5".into()),
+            input_tokens: Some(100),
+            output_tokens: Some(50),
+            cache_read_tokens: Some(0),
+            cache_write_tokens: cache_write,
+            total_tokens: Some(150 + cache_write.unwrap_or(0)),
+            effort: None,
+        }
+    }
+
+    #[test]
+    fn build_token_parts_distinguishes_all_unknown_from_partial_zero_and_positive() {
+        let all_unknown = GlobalAccum {
+            requests: 3,
+            cache_write_sum: 0,
+            cache_write_known_count: 0,
+            ..Default::default()
+        };
+        let (tok, _, _) = build_token_parts(&all_unknown, Some(0));
+        assert_eq!((tok.cache_write, tok.cache_write_known, tok.cache_write_unknown), (None, None, 3));
+
+        let partial_zero = GlobalAccum {
+            requests: 3,
+            cache_write_sum: 0,
+            cache_write_known_count: 1,
+            ..Default::default()
+        };
+        let (tok, _, _) = build_token_parts(&partial_zero, Some(0));
+        assert_eq!((tok.cache_write, tok.cache_write_known, tok.cache_write_unknown), (None, Some(0), 2));
+
+        let partial_positive = GlobalAccum {
+            requests: 4,
+            cache_write_sum: 250,
+            cache_write_known_count: 2,
+            ..Default::default()
+        };
+        let (tok, _, _) = build_token_parts(&partial_positive, Some(0));
+        assert_eq!((tok.cache_write, tok.cache_write_known, tok.cache_write_unknown), (None, Some(250), 2));
+    }
+
+    #[test]
+    fn overview_and_legacy_agree_on_all_unknown_and_partial_cache_write() {
+        let mut conn = crate::db::open(std::path::Path::new(":memory:")).unwrap();
+        let f = StatsFilter { start: 0, end: 100_000, ..Default::default() };
+
+        // (a) 全未知：exact=None, known=None, unknown=2
+        crate::db::insert_records(&mut conn, &[
+            req_record("u1", 1_000, None),
+            req_record("u2", 2_000, None),
+        ]).unwrap();
+        let ov = overview(&conn, &f).unwrap();
+        let legacy = overview_legacy(&conn, &f).unwrap();
+        assert_eq!((ov.tokens.cache_write, ov.tokens.cache_write_known, ov.tokens.cache_write_unknown), (None, None, 2));
+        assert_eq!(ov.tokens, legacy.tokens);
+
+        // (b) 部分已知且和为 0：exact=None, known=Some(0), unknown=2
+        crate::db::insert_records(&mut conn, &[req_record("z1", 3_000, Some(0))]).unwrap();
+        let ov = overview(&conn, &f).unwrap();
+        let legacy = overview_legacy(&conn, &f).unwrap();
+        assert_eq!((ov.tokens.cache_write, ov.tokens.cache_write_known, ov.tokens.cache_write_unknown), (None, Some(0), 2));
+        assert_eq!(ov.tokens, legacy.tokens);
+
+        // (c) 部分已知且和为正：exact=None, known=Some(400), unknown=2
+        crate::db::insert_records(&mut conn, &[req_record("p1", 4_000, Some(400))]).unwrap();
+        let ov = overview(&conn, &f).unwrap();
+        let legacy = overview_legacy(&conn, &f).unwrap();
+        assert_eq!((ov.tokens.cache_write, ov.tokens.cache_write_known, ov.tokens.cache_write_unknown), (None, Some(400), 2));
+        assert_eq!(ov.tokens, legacy.tokens);
+    }
 }

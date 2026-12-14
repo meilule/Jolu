@@ -852,6 +852,8 @@ mod tests {
             platform: "zcode".into(),
             kind: "auth".into(),
             protocol: "anthropic".into(),
+            supported_protocols: vec!["anthropic".into()],
+            protocol_urls: std::collections::HashMap::new(),
             base_url: None,
             secret: None,
             account_fp: None,

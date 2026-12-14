@@ -5,7 +5,10 @@ import { useI18n } from "@/i18n"
 import { Icon } from "@/icons"
 import { isTauri,listenEvent } from "@/lib/api"
 import { EVENTS } from "@/lib/events"
-import { canLiveFetchModels,gatewayApi,type CatalogModelDto,type GroupMemberDto,type SourceUsageDto,type VendorPoolDto } from "@/lib/gatewayApi"
+import { canLiveFetchModels, gatewayApi, type CatalogModelDto, type GroupMemberDto, type SourceUsageDto, type VendorPoolDto, type WiringStatusDto } from "@/lib/gatewayApi"
+import { pageSnapshotsApi, type ProvidersRoutingSnapshotDto } from "@/lib/pageSnapshotsApi"
+import { SNAPSHOT_CACHE_KEYS } from "@/lib/pagePrefetch"
+import { queryCache } from "@/lib/queryCache"
 import { connectionProviderEntry } from "@/lib/providerCatalog"
 import { providersApi } from "@/lib/providersApi"
 import { cn } from "@/lib/utils"
@@ -23,27 +26,47 @@ export interface RoutingIndex {
   groupsBySlug: Map<string, { slug: string; position: number }[]>
   poolsBySlug: Map<string, VendorPoolDto>
   defaultConnection: string | null
+  wiring: WiringStatusDto[]
   usage: SourceUsageDto[]
   reload: () => void
 }
 
-/** 模型池目录、厂商池与模型组合索引；账号卡与编辑弹窗共用一份。 */
+let lastProvidersRouting: ProvidersRoutingSnapshotDto | null = null
+
+/** 模型池目录、厂商池与模型组合索引；账号卡与编辑弹窗共用一份（单次 Rust WAL 快照 + 跨切页缓存）。 */
 export function useRoutingIndex(): RoutingIndex {
-  const [catalog, setCatalog] = useState<CatalogModelDto[]>([])
-  const [groups, setGroups] = useState<{ slug: string; members: GroupMemberDto[] }[]>([])
-  const [pools, setPools] = useState<VendorPoolDto[]>([])
-  const [defaultConnection, setDefault] = useState<string | null>(null)
-  const [usage, setUsage] = useState<SourceUsageDto[]>([])
+  const warm = lastProvidersRouting ?? queryCache.get<ProvidersRoutingSnapshotDto>(SNAPSHOT_CACHE_KEYS.providers)
+  const [catalog, setCatalog] = useState<CatalogModelDto[]>(() => warm?.catalog ?? [])
+  const [groups, setGroups] = useState<{ slug: string; members: GroupMemberDto[] }[]>(() => warm?.groups ?? [])
+  const [pools, setPools] = useState<VendorPoolDto[]>(() => warm?.pools ?? [])
+  const [defaultConnection, setDefault] = useState<string | null>(() => warm?.status.default_connection ?? null)
+  const [wiring, setWiring] = useState<WiringStatusDto[]>(() => warm?.status.wiring ?? [])
+  const [usage, setUsage] = useState<SourceUsageDto[]>(() => warm?.usage ?? [])
   const gate = useLatestGate()
   const reload = useCallback(() => {
     if (!isTauri) return
     const isLatest = gate.begin()
-    const take = <T,>(apply: (value: T) => void) => (value: T) => { if (isLatest()) apply(value) }
-    void gatewayApi.catalog().then(take(setCatalog)).catch(() => { if (isLatest()) setCatalog([]) })
-    void gatewayApi.groupList().then(take(setGroups)).catch(() => { if (isLatest()) setGroups([]) })
-    void gatewayApi.pools().then(take(setPools)).catch(() => { if (isLatest()) setPools([]) })
-    void gatewayApi.status().then(take((status) => setDefault(status.default_connection))).catch(() => undefined)
-    void gatewayApi.sourceUsage().then(take(setUsage)).catch(() => { if (isLatest()) setUsage([]) })
+    void pageSnapshotsApi
+      .providersRouting()
+      .then((snap) => {
+        if (!isLatest()) return
+        lastProvidersRouting = snap
+        queryCache.set(SNAPSHOT_CACHE_KEYS.providers, snap)
+        setCatalog(snap.catalog)
+        setGroups(snap.groups)
+        setPools(snap.pools)
+        setDefault(snap.status.default_connection)
+        setWiring(snap.status.wiring)
+        setUsage(snap.usage)
+      })
+      .catch(() => {
+        const take = <T,>(apply: (value: T) => void) => (value: T) => { if (isLatest()) apply(value) }
+        void gatewayApi.catalog().then(take(setCatalog)).catch(() => { if (isLatest()) setCatalog([]) })
+        void gatewayApi.groupList().then(take(setGroups)).catch(() => { if (isLatest()) setGroups([]) })
+        void gatewayApi.pools().then(take(setPools)).catch(() => { if (isLatest()) setPools([]) })
+        void gatewayApi.status().then(take((status) => { setDefault(status.default_connection); setWiring(status.wiring) })).catch(() => undefined)
+        void gatewayApi.sourceUsage().then(take(setUsage)).catch(() => { if (isLatest()) setUsage([]) })
+      })
   }, [gate])
   useEffect(() => { reload() }, [reload])
   useEffect(() => {
@@ -52,6 +75,7 @@ export function useRoutingIndex(): RoutingIndex {
     const keep = (off: () => void) => { if (disposed) off(); else offs.push(off) }
     void listenEvent(EVENTS.GATEWAY_CATALOG_CHANGED, reload).then(keep)
     void listenEvent(EVENTS.CONNECTIONS_CHANGED, reload).then(keep)
+    void listenEvent(EVENTS.GATEWAY_WIRING_CHANGED, reload).then(keep)
     return () => { disposed = true; offs.forEach((off) => off()) }
   }, [reload])
 
@@ -97,7 +121,7 @@ export function useRoutingIndex(): RoutingIndex {
       poolsBySlug: nextPoolsBySlug,
     }
   }, [catalog, groups, pools])
-  return { modelsBySlug, labelsBySlug, groupsBySlug, poolsBySlug, defaultConnection, usage, reload }
+  return { modelsBySlug, labelsBySlug, groupsBySlug, poolsBySlug, defaultConnection, wiring, usage, reload }
 }
 
 function useServeToggle(account: Connection, onChanged: () => void, hasModels: () => boolean) {

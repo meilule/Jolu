@@ -72,6 +72,7 @@ pub struct ConnectionRef {
     /// `auth`（订阅 / 账号）或 `api`（自带 Key）。只有 `account:*` 规则看它。
     pub kind: String,
     pub base_url: Option<String>,
+    pub protocol_urls: Vec<String>,
     pub models: Vec<String>,
 }
 
@@ -120,11 +121,11 @@ pub fn attribute_connection(input: &AttributionInput<'_>, connections: &[Connect
     }
     let model = input.model.map(normalize_model).filter(|m| !m.is_empty());
 
-    // 2) baseUrl 规范化后比对（host + path，见 normalize_base_url）。
+    // 2) baseUrl 规范化后比对（host + path，见 normalize_base_url；含 protocol_urls 覆盖地址）。
     if let Some(key) = input.base_url.and_then(normalize_base_url) {
         let hits: Vec<&ConnectionRef> = connections
             .iter()
-            .filter(|c| c.base_url.as_deref().and_then(normalize_base_url).as_deref() == Some(key.as_str()))
+            .filter(|c| connection_matches_base_url(c, key.as_str()))
             .collect();
         match hits.len() {
             1 => return view(hits[0], Confidence::Mapped),
@@ -396,17 +397,20 @@ pub struct Snapshot {
 impl Snapshot {
     /// 取连接清单与 provider 规则。连接表很小（个位到几十行），按需读一次即可。
     pub fn load(conn: &Connection) -> rusqlite::Result<Self> {
-        let mut stmt =
-            conn.prepare_cached("SELECT id, name, platform, kind, base_url, models_json FROM connections")?;
+        let mut stmt = conn.prepare_cached(
+            "SELECT id, name, platform, kind, base_url, models_json, protocol_urls_json FROM connections",
+        )?;
         let connections = stmt
             .query_map([], |r| {
                 let models_json: Option<String> = r.get(5)?;
+                let protocol_urls_json: Option<String> = r.get(6)?;
                 Ok(ConnectionRef {
                     id: r.get(0)?,
                     name: r.get(1)?,
                     platform: r.get(2)?,
                     kind: r.get(3)?,
                     base_url: r.get(4)?,
+                    protocol_urls: parse_protocol_urls(protocol_urls_json.as_deref()),
                     models: parse_models(models_json.as_deref()),
                 })
             })?
@@ -514,10 +518,38 @@ fn signature_of(connections: &[ConnectionRef]) -> u64 {
         // kind 影响 `account:*` 规则的结论，必须进签名
         connection.kind.hash(&mut hasher);
         connection.base_url.as_deref().unwrap_or_default().hash(&mut hasher);
+        connection.protocol_urls.hash(&mut hasher);
         connection.models.hash(&mut hasher);
     }
     connections.len().hash(&mut hasher);
     hasher.finish()
+}
+
+fn parse_protocol_urls(raw: Option<&str>) -> Vec<String> {
+    let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Vec::new();
+    };
+    serde_json::from_str::<std::collections::BTreeMap<String, String>>(raw)
+        .map(|map| {
+            map.into_values()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn connection_matches_base_url(conn: &ConnectionRef, key: &str) -> bool {
+    conn.base_url
+        .as_deref()
+        .and_then(normalize_base_url)
+        .as_deref()
+        == Some(key)
+        || conn
+            .protocol_urls
+            .iter()
+            .filter_map(|u| normalize_base_url(u))
+            .any(|u| u == key)
 }
 
 /// 会话级归因窗口：最近 **3 分钟**内有请求的会话才算「在跑」，避免把已经结束的那条连接
@@ -625,6 +657,7 @@ mod tests {
             platform: platform.into(),
             kind: "auth".into(),
             base_url: base_url.map(str::to_owned),
+            protocol_urls: Vec::new(),
             models: models.iter().map(|m| (*m).to_string()).collect(),
         }
     }
@@ -1070,7 +1103,7 @@ mod tests {
                 let hits: Vec<&ConnectionRef> = snapshot
                     .connections
                     .iter()
-                    .filter(|c| c.base_url.as_deref().and_then(normalize_base_url).as_deref() == Some(key.as_str()))
+                    .filter(|c| connection_matches_base_url(c, key.as_str()))
                     .collect();
                 if hits.is_empty() {
                     notes.push("已存连接里没有一条 base_url 与它一致".to_string());
@@ -1089,5 +1122,22 @@ mod tests {
         });
         notes.push(format!("模型落在 {model_hits} 条连接的清单里"));
         notes.join("；")
+    }
+
+    #[test]
+    fn protocol_urls_attribute_connection_and_invalidate_signature() {
+        let mut conn_ref = api_connection("c1", "MultiProto", "custom", Some("https://api.example.com/v1"), &[]);
+        let sig_before = signature_of(&[conn_ref.clone()]);
+        conn_ref.protocol_urls = vec!["https://anth.example.com/anthropic".into()];
+        let sig_after = signature_of(&[conn_ref.clone()]);
+        assert_ne!(sig_before, sig_after, "protocol_urls 变化应使快照签名失效");
+
+        let snap = snapshot(
+            vec![conn_ref],
+            providers(&[("custom_anth", Some("https://anth.example.com/anthropic"))]),
+        );
+        let view = snap.resolve("claude", None, Some("custom_anth"), None);
+        assert_eq!(view.connection_id.as_deref(), Some("c1"));
+        assert_eq!(view.confidence, Confidence::Mapped);
     }
 }

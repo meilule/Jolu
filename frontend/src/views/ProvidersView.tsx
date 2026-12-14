@@ -42,9 +42,11 @@ export function ProvidersView({
   initialTab = "connect",
   accountTarget,
   onAccountTargetHandled,
+  visible = true,
   onOpenPool,
 }: {
   initialTab?: ProvidersTab
+  visible?: boolean
   accountTarget?: { connectionId: string | null; providerId?: ProviderId | null; nonce: number } | null
   onAccountTargetHandled?: () => void
   onOpenPool?: (poolSlug: string | null) => void
@@ -68,7 +70,7 @@ export function ProvidersView({
 
   return (
     <div className="flex h-full min-h-0 w-full flex-1 flex-col gap-3.5 overflow-hidden px-0.5 pb-2 pt-0.5">
-      <PageTabs>
+      <PageTabs active={visible}>
         <Tabs
           value={tab}
           onChange={setTab}

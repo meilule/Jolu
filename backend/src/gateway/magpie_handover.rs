@@ -178,6 +178,8 @@ pub(crate) fn commit(conn: &Connection, ready: HandoverReady, serve: bool) -> Re
                 effort: None,
                 context_1m: None,
                 protocol: Some(protocol.into()),
+                supported_protocols: None,
+                protocol_urls: None,
                 slug_base: Some(slug_base),
                 edition: None,
             })?;

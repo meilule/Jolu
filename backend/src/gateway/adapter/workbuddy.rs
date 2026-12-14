@@ -720,6 +720,8 @@ mod tests {
             platform: "workbuddy".into(),
             kind: "auth".into(),
             protocol: "openai".into(),
+            supported_protocols: vec!["openai".into()],
+            protocol_urls: std::collections::HashMap::new(),
             base_url: None,
             secret: None,
             account_fp: None,
@@ -790,6 +792,8 @@ data: {\"choices\":[],\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":3}}\n
             platform: "workbuddy".into(),
             kind: "auth".into(),
             protocol: "openai".into(),
+            supported_protocols: vec!["openai".into()],
+            protocol_urls: std::collections::HashMap::new(),
             base_url: None,
             secret: None,
             account_fp: None,
@@ -846,7 +850,7 @@ data: {\"choices\":[],\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":3}}\n
         assert_eq!(before["code"].as_i64(), Some(11128));
         let entry = PoolEntry {
             connection_id:id, slug:slug.clone(), name:"probe".into(), platform:"workbuddy".into(),
-            kind:"auth".into(), protocol:"openai".into(), base_url:None, secret:None,
+            kind:"auth".into(), protocol:"openai".into(), supported_protocols:vec!["openai".into()], protocol_urls:std::collections::HashMap::new(), base_url:None, secret:None,
             account_fp:None, model:None, status:"connected".into(), unredacted:false,
         };
         let mut body = baseline;

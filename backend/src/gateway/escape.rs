@@ -175,10 +175,13 @@ fn plan_agent(
     tiers: Option<&crate::gateway::wiring_store::TierModels>,
     settings: &crate::settings::Settings,
     record: Option<&WiringRecord>,
+    preserved_snapshot: Option<String>,
 ) -> Result<crate::gateway::wiring::WirePlan, String> {
     let applied = record.and_then(WiringRecord::applied);
     // 深测 F6：只有文件仍是我们写的才沿用旧快照；被外部改走（漂移）就按当前文件重新取快照
-    let prior_snapshot = crate::gateway::wiring::reusable_snapshot(agent, port, record).map(str::to_string);
+    let prior_snapshot = preserved_snapshot.or_else(|| {
+        crate::gateway::wiring::reusable_snapshot(agent, port, record).map(str::to_string)
+    });
     let prior_model = applied.as_ref().and_then(|a| a.model.clone());
     let prior_label = applied.as_ref().and_then(|a| a.label.clone());
     let prior_values = applied.as_ref().map(crate::gateway::wiring_store::Applied::written_values).unwrap_or_default();
@@ -277,12 +280,12 @@ pub fn preview_agent(
         let conn = state.0.lock().map_err(|_| "数据库不可用".to_string())?;
         wiring_store::load(&conn, agent)
     };
-    let wired = record.as_ref().is_some_and(|r| r.state == "wired" && crate::gateway::wiring::status_with(agent, port, Some(r)).wired);
+    let wired = record.as_ref().is_some_and(|r| r.state == "wired" && crate::gateway::wiring::status_with(agent, port, Some(r)).is_relay_wired);
     if wired && model.is_none() && tiers.is_none() {
         return Ok(WiringPreview { mode: "wired", files: crate::gateway::wiring::preview_wired(agent, port, record.as_ref())? });
     }
     let model = mark_1m(app, model);
-    let plan = plan_agent(app, agent, port, &instance_short, model.as_deref(), subagent_model, tiers, &settings, record.as_ref())?;
+    let plan = plan_agent(app, agent, port, &instance_short, model.as_deref(), subagent_model, tiers, &settings, record.as_ref(), None)?;
     Ok(WiringPreview { mode: "wire", files: crate::gateway::wiring::preview_plan(&plan) })
 }
 
@@ -330,13 +333,18 @@ fn record_for(app: &tauri::AppHandle, agent: &str) -> Option<WiringRecord> {
 
 /// 第一层：手动切回直连。还原全部接线 → 停监听 → 关闭开关（保留 proxy_mode）。
 pub fn manual(app: &tauri::AppHandle) -> EscapeOutcome {
-    let outcome = crate::cli_switch::with_switch(|| Ok::<_, String>(restore_all(app)))
-        .unwrap_or_else(|error| EscapeOutcome { failed: vec![error], ..empty_outcome() });
-    crate::proxy::stop();
-    app.state::<crate::Cfg>().0.update(|settings| {
-        settings.proxy_enabled = false;
-        // 保留 proxy_mode 与接线快照：再次开启时按已有意图恢复
-    });
+    let port = app.state::<crate::Cfg>().0.get().proxy_port;
+    let outcome = crate::cli_switch::with_switch(|| {
+        let outcome = restore_all(app);
+        crate::proxy::stop();
+        app.state::<crate::Cfg>().0.update(|settings| {
+            settings.proxy_enabled = false;
+            // 保留 proxy_mode 与接线快照：再次开启时按已有意图恢复
+        });
+        crate::proxy::bridge_host::sync_after_proxy_disabled(app, port);
+        Ok::<_, String>(outcome)
+    })
+    .unwrap_or_else(|error| EscapeOutcome { failed: vec![error], ..empty_outcome() });
     crate::events::settings_changed(app);
     EscapeOutcome { stopped: true, ..outcome }
 }
@@ -358,9 +366,12 @@ pub(crate) fn wired_tool_names(app: &tauri::AppHandle) -> Vec<String> {
     let mut names = Vec::new();
     for agent in crate::gateway::wiring::agents() {
         let record = record_for(app, agent);
+        if record.as_ref().is_some_and(|r| r.is_direct()) {
+            continue;
+        }
         let status = crate::gateway::wiring::status_with(agent, port, record.as_ref());
         let pending = record.as_ref().is_some_and(|r| r.state == "pending");
-        if status.wired || pending || crate::gateway::wiring::token_still_ours(agent, record.as_ref()) {
+        if status.is_relay_wired || pending || crate::gateway::wiring::token_still_ours(agent, record.as_ref()) {
             names.push(agent.to_string());
         }
     }
@@ -384,10 +395,13 @@ pub(crate) fn restore_all(app: &tauri::AppHandle) -> EscapeOutcome {
     let mut outcome = empty_outcome();
     for agent in crate::gateway::wiring::agents() {
         let record = record_for(app, agent);
+        if record.as_ref().is_some_and(|r| r.is_direct()) {
+            continue;
+        }
         let status = crate::gateway::wiring::status_with(agent, port, record.as_ref());
         let pending = record.as_ref().is_some_and(|r| r.state == "pending");
         // 端口改过、但文件里仍是我们的令牌（深测 F2）：也要还原，不能留着指向旧端口的配置
-        if !status.wired && !pending && !crate::gateway::wiring::token_still_ours(agent, record.as_ref()) {
+        if !status.is_relay_wired && !pending && !crate::gateway::wiring::token_still_ours(agent, record.as_ref()) {
             // 未接线：无需动作（也可能外部已改，正是想要的结果）
             continue;
         }
@@ -427,7 +441,7 @@ pub(crate) fn restore_all(app: &tauri::AppHandle) -> EscapeOutcome {
         });
     }
     if let Ok(conn) = app.state::<crate::Db>().0.lock() {
-        let _ = wiring_store::set_owner_all(&conn, "none");
+        let _ = wiring_store::set_owner_for_relay(&conn, "none");
     }
     outcome
 }
@@ -476,8 +490,11 @@ pub fn startup(app: &tauri::AppHandle) {
     let mut drifted: Vec<String> = Vec::new();
     for agent in crate::gateway::wiring::agents() {
         let record = record_for(app, agent);
+        if record.as_ref().is_some_and(|r| r.is_direct()) {
+            continue;
+        }
         let status = crate::gateway::wiring::status_with(agent, port, record.as_ref());
-        if status.wired {
+        if status.is_relay_wired {
             wired_any = true;
             continue;
         }
@@ -551,13 +568,28 @@ pub fn wire_agents(
             }
             // 已经接线且文件仍是我们的值：幂等跳过，不重复快照。
             // 需要重新应用时沿用上一次保存的原值（A4：重新应用不重新快照）。
-            let record = {
+            let mut record = {
                 let state = app.state::<crate::Db>();
                 let conn = state.0.lock().map_err(|_| "数据库不可用".to_string())?;
                 wiring_store::load(&conn, agent)
             };
+            let mut preserved_snapshot: Option<String> = None;
+            // Direct / DirectBridge -> Relay 跨模式切换：先清理直连配置并保留原始快照（A4），避免直连参数污染中转配置
+            if record.as_ref().is_some_and(|r| r.is_direct() && r.state != "idle") {
+                let check_port = crate::proxy::active_bridge_port().unwrap_or(port);
+                preserved_snapshot = record
+                    .as_ref()
+                    .and_then(|r| crate::gateway::wiring::reusable_snapshot(agent, check_port, Some(r)))
+                    .map(str::to_string);
+                let _ = crate::gateway::direct_ops::unwire_locked(app, agent)?;
+                crate::gateway::direct_ops::stop_idle_bridge_listener(app);
+                crate::gateway::runtime_state::invalidate_global();
+                let state = app.state::<crate::Db>();
+                let conn = state.0.lock().map_err(|_| "数据库不可用".to_string())?;
+                record = wiring_store::load(&conn, agent);
+            }
             // 先读原值、算好要写的值（快照已过滤所有网关值），写 pending 后再落盘
-            let plan = plan_agent(app, agent, port, &instance_short, model.as_deref(), subagent_model, tiers, &settings, record.as_ref())?;
+            let plan = plan_agent(app, agent, port, &instance_short, model.as_deref(), subagent_model, tiers, &settings, record.as_ref(), preserved_snapshot)?;
             if let Some(record) = &record {
                 let prev_applied = record.applied();
                 // 派生 env（窗口 / 输出 / 长对话 / 能力声明）变了也要重写
@@ -579,7 +611,7 @@ pub fn wire_agents(
                     && effort_unchanged
                     && extras_unchanged
                     && files_unchanged
-                    && crate::gateway::wiring::status_with(agent, port, Some(record)).wired
+                    && crate::gateway::wiring::status_with(agent, port, Some(record)).is_relay_wired
                 {
                     wired.push(agent.clone());
                     continue;
@@ -673,6 +705,18 @@ mod tests {
         let dir = std::path::Path::new("C:/data").join("gateway-backups");
         assert!(dir.ends_with("gateway-backups"));
     }
+}
+
+/// 本实例网关端口：正在监听的优先，没在监听时取设置里的端口。
+pub(crate) fn own_gateway_port() -> u16 {
+    if cfg!(test) {
+        return 12731;
+    }
+    crate::proxy::running_port().unwrap_or_else(|| {
+        crate::infra::paths::config_directory()
+            .map(|dir| crate::settings::read_readonly(&dir).proxy_port)
+            .unwrap_or(12731)
+    })
 }
 
 /// 接 ZCode 时放进它模型选择器的模型：模型目录里的全部条目（含路由分组），上下文与输出上限取

@@ -2,7 +2,7 @@
 
 use tauri::{Emitter, Manager};
 
-use crate::app::state::{Cfg, Db};
+use crate::app::state::{with_app_reader, Cfg, Db};
 use crate::{library, settings};
 
 /// 隐私脱敏快捷开关：同时对齐 `privacy_secrets` / `privacy_personal` 与旧版 `privacy_masking`。
@@ -62,11 +62,13 @@ pub(crate) fn privacy_config_set(
 
 /// 试跑预览（Try it）：无副作用、不落盘、不写入内存映射表。
 #[tauri::command]
-pub(crate) fn privacy_preview(
+pub(crate) async fn privacy_preview(
     text: String,
     config: Option<crate::gateway::mask::PrivacyConfigInput>,
 ) -> Result<crate::gateway::mask::PreviewResult, String> {
-    crate::gateway::mask::preview_text(&text, config.as_ref())
+    tauri::async_runtime::spawn_blocking(move || crate::gateway::mask::preview_text(&text, config.as_ref()))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// 隐私脱敏的处理方式与豁免清单（兼容旧入口）：校验、保存并立即生效。
@@ -148,18 +150,22 @@ pub(crate) async fn search_try(app: tauri::AppHandle, query: String) -> Result<V
 /// 不传（或传空）时只接地址和令牌，用户的模型配置原样保留。
 /// Library（批 5）：把「Jolu 搜索」以 MCP server 装进指定 agent。
 #[tauri::command]
-pub(crate) fn library_install(app: tauri::AppHandle, agent: String) -> Result<library::InstallOutcome, String> {
-    // 桌面端场景：current_exe 就是主程序 jolu.exe（自带 --mcp-search 分支）
-    let item = library::search_item_with(&std::env::current_exe().map_err(|error| error.to_string())?);
-    let outcome = crate::cli_switch::with_switch(|| {
-        backup_library_config(&app, &agent)?;
-        let db = app.state::<Db>();
-        let conn = db.0.lock().map_err(|_| "数据库不可用".to_string())?;
-        library::install(&conn, &agent, &item).map_err(|error| error.to_string())
+pub(crate) async fn library_install(app: tauri::AppHandle, agent: String) -> Result<library::InstallOutcome, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        // 桌面端场景：current_exe 就是主程序 jolu.exe（自带 --mcp-search 分支）
+        let item = library::search_item_with(&std::env::current_exe().map_err(|error| error.to_string())?);
+        let outcome = crate::cli_switch::with_switch(|| {
+            backup_library_config(&app, &agent)?;
+            let db = app.state::<Db>();
+            let conn = db.0.lock().map_err(|_| "数据库不可用".to_string())?;
+            library::install(&conn, &agent, &item).map_err(|error| error.to_string())
+        })
+        .map_err(|error| format!("另一实例正在修改工具配置：{error}"))?;
+        let _ = app.emit(crate::events::LIBRARY_CHANGED, ());
+        Ok(outcome)
     })
-    .map_err(|error| format!("另一实例正在修改工具配置：{error}"))?;
-    let _ = app.emit(crate::events::LIBRARY_CHANGED, ());
-    Ok(outcome)
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// 改 agent 的 MCP 配置前先备份到 `gateway-backups/`（与接线同一目录、同一纪律：备份失败就不写）。
@@ -172,16 +178,20 @@ fn backup_library_config(app: &tauri::AppHandle, agent: &str) -> Result<(), Stri
 
 /// Library：卸载指定 agent 里的一个库项（只删 Jolu 自己装的）。
 #[tauri::command]
-pub(crate) fn library_remove(app: tauri::AppHandle, agent: String, name: String) -> Result<bool, String> {
-    let removed = crate::cli_switch::with_switch(|| {
-        backup_library_config(&app, &agent)?;
-        let db = app.state::<Db>();
-        let conn = db.0.lock().map_err(|_| "数据库不可用".to_string())?;
-        library::remove(&conn, &agent, &name).map_err(|error| error.to_string())
+pub(crate) async fn library_remove(app: tauri::AppHandle, agent: String, name: String) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let removed = crate::cli_switch::with_switch(|| {
+            backup_library_config(&app, &agent)?;
+            let db = app.state::<Db>();
+            let conn = db.0.lock().map_err(|_| "数据库不可用".to_string())?;
+            library::remove(&conn, &agent, &name).map_err(|error| error.to_string())
+        })
+        .map_err(|error| format!("另一实例正在修改工具配置：{error}"))?;
+        let _ = app.emit(crate::events::LIBRARY_CHANGED, ());
+        Ok(removed)
     })
-    .map_err(|error| format!("另一实例正在修改工具配置：{error}"))?;
-    let _ = app.emit(crate::events::LIBRARY_CHANGED, ());
-    Ok(removed)
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Library 5.1：共享指令与子代理的定义和各 agent 的写入现状（无画板，待确认）。
@@ -214,48 +224,58 @@ fn shared_state(conn: &rusqlite::Connection) -> LibrarySharedState {
 }
 
 #[tauri::command]
-pub(crate) fn library_shared_state(app: tauri::AppHandle) -> Result<LibrarySharedState, String> {
-    let db = app.state::<Db>();
-    let conn = db.0.lock().map_err(|_| "数据库不可用".to_string())?;
-    Ok(shared_state(&conn))
+pub(crate) async fn library_shared_state(app: tauri::AppHandle) -> Result<LibrarySharedState, String> {
+    with_app_reader(&app, |conn| Ok(shared_state(conn))).await
 }
 
 /// 保存共享指令并同步到勾选的工具（没勾选但写过的移除）；返回每处的结果。
 #[tauri::command]
-pub(crate) fn library_instructions_save(app: tauri::AppHandle, text: String, agents: Vec<String>) -> Result<Vec<library::shared::FileOutcome>, String> {
-    let def = library::shared::InstructionsDef { text, agents };
-    let out = crate::cli_switch::with_switch(|| {
-        let db = app.state::<Db>();
-        let conn = db.0.lock().map_err(|_| "数据库不可用".to_string())?;
-        library::shared::save_instructions(&conn, &def, chrono::Utc::now().timestamp_millis(), &library::shared::instruction_path)
+pub(crate) async fn library_instructions_save(app: tauri::AppHandle, text: String, agents: Vec<String>) -> Result<Vec<library::shared::FileOutcome>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let def = library::shared::InstructionsDef { text, agents };
+        let out = crate::cli_switch::with_switch(|| {
+            let db = app.state::<Db>();
+            let conn = db.0.lock().map_err(|_| "数据库不可用".to_string())?;
+            library::shared::save_instructions(&conn, &def, chrono::Utc::now().timestamp_millis(), &library::shared::instruction_path)
+        })
+        .map_err(|error| format!("另一实例正在修改工具配置：{error}"))?;
+        let _ = app.emit(crate::events::LIBRARY_CHANGED, ());
+        Ok(out)
     })
-    .map_err(|error| format!("另一实例正在修改工具配置：{error}"))?;
-    let _ = app.emit(crate::events::LIBRARY_CHANGED, ());
-    Ok(out)
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub(crate) fn library_subagent_save(app: tauri::AppHandle, def: library::shared::SubagentDef) -> Result<Vec<library::shared::FileOutcome>, String> {
-    let out = crate::cli_switch::with_switch(|| {
-        let db = app.state::<Db>();
-        let conn = db.0.lock().map_err(|_| "数据库不可用".to_string())?;
-        library::shared::save_subagent(&conn, &def, chrono::Utc::now().timestamp_millis(), &library::shared::subagent_path)
+pub(crate) async fn library_subagent_save(app: tauri::AppHandle, def: library::shared::SubagentDef) -> Result<Vec<library::shared::FileOutcome>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let out = crate::cli_switch::with_switch(|| {
+            let db = app.state::<Db>();
+            let conn = db.0.lock().map_err(|_| "数据库不可用".to_string())?;
+            library::shared::save_subagent(&conn, &def, chrono::Utc::now().timestamp_millis(), &library::shared::subagent_path)
+        })
+        .map_err(|error| format!("另一实例正在修改工具配置：{error}"))?;
+        let _ = app.emit(crate::events::LIBRARY_CHANGED, ());
+        Ok(out)
     })
-    .map_err(|error| format!("另一实例正在修改工具配置：{error}"))?;
-    let _ = app.emit(crate::events::LIBRARY_CHANGED, ());
-    Ok(out)
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub(crate) fn library_subagent_remove(app: tauri::AppHandle, name: String) -> Result<Vec<library::shared::FileOutcome>, String> {
-    let out = crate::cli_switch::with_switch(|| {
-        let db = app.state::<Db>();
-        let conn = db.0.lock().map_err(|_| "数据库不可用".to_string())?;
-        Ok::<_, String>(library::shared::remove_subagent(&conn, &name, chrono::Utc::now().timestamp_millis(), &library::shared::subagent_path))
+pub(crate) async fn library_subagent_remove(app: tauri::AppHandle, name: String) -> Result<Vec<library::shared::FileOutcome>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let out = crate::cli_switch::with_switch(|| {
+            let db = app.state::<Db>();
+            let conn = db.0.lock().map_err(|_| "数据库不可用".to_string())?;
+            Ok::<_, String>(library::shared::remove_subagent(&conn, &name, chrono::Utc::now().timestamp_millis(), &library::shared::subagent_path))
+        })
+        .map_err(|error| format!("另一实例正在修改工具配置：{error}"))?;
+        let _ = app.emit(crate::events::LIBRARY_CHANGED, ());
+        Ok(out)
     })
-    .map_err(|error| format!("另一实例正在修改工具配置：{error}"))?;
-    let _ = app.emit(crate::events::LIBRARY_CHANGED, ());
-    Ok(out)
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Library：每个 agent 的安装状态（装了什么 + 配置里现状），供 UI 列表用。
@@ -274,27 +294,26 @@ pub(crate) struct LibraryAgentStatus {
 /// MCP 导入预览（MCP 配置管理第 1 期，只读）：列出各 agent 用户级配置里已有的条目、归属与同名冲突。
 /// 不改任何文件；环境变量与请求头只给名字。界面无画板，待确认。
 #[tauri::command]
-pub(crate) fn library_import_preview(app: tauri::AppHandle) -> Result<library::ImportPreview, String> {
-    let db = app.state::<Db>();
-    let conn = db.0.lock().map_err(|_| "数据库不可用".to_string())?;
-    Ok(library::import_preview(&conn))
+pub(crate) async fn library_import_preview(app: tauri::AppHandle) -> Result<library::ImportPreview, String> {
+    with_app_reader(&app, |conn| Ok(library::import_preview(conn))).await
 }
 
 #[tauri::command]
-pub(crate) fn library_list(app: tauri::AppHandle) -> Result<Vec<LibraryAgentStatus>, String> {
-    let db = app.state::<Db>();
-    let conn = db.0.lock().map_err(|_| "数据库不可用".to_string())?;
-    let mut statuses = Vec::new();
-    for agent in library::LIBRARY_AGENTS {
-        let unsupported = library::unsupported_reason(agent);
-        let config_present = library::mcp_config_path(agent).is_some_and(|path| crate::steady::exists(&path));
-        statuses.push(LibraryAgentStatus {
-            agent: agent.to_string(),
-            installed: library::applied_names(&conn, agent),
-            config_present,
-            supported: unsupported.is_none(),
-            note: unsupported.or_else(|| library::install_note(agent)).map(str::to_string),
-        });
-    }
-    Ok(statuses)
+pub(crate) async fn library_list(app: tauri::AppHandle) -> Result<Vec<LibraryAgentStatus>, String> {
+    with_app_reader(&app, |conn| {
+        let mut statuses = Vec::new();
+        for agent in library::LIBRARY_AGENTS {
+            let unsupported = library::unsupported_reason(agent);
+            let config_present = library::mcp_config_path(agent).is_some_and(|path| crate::steady::exists(&path));
+            statuses.push(LibraryAgentStatus {
+                agent: agent.to_string(),
+                installed: library::applied_names(conn, agent),
+                config_present,
+                supported: unsupported.is_none(),
+                note: unsupported.or_else(|| library::install_note(agent)).map(str::to_string),
+            });
+        }
+        Ok(statuses)
+    })
+    .await
 }

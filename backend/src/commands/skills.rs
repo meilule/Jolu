@@ -14,6 +14,33 @@ use crate::skills::{
     ImportResult, ImportScan, Overview, SaveInput, SaveResult, ScanError, Scope,
 };
 
+struct CachedSkillsOverview {
+    config_stamp: Option<(u128, u64)>,
+    cached_at: std::time::Instant,
+    overview: Overview,
+}
+
+static SKILLS_OVERVIEW_CACHE: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, CachedSkillsOverview>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+fn invalidate_skills_overview_cache() {
+    if let Ok(mut guard) = SKILLS_OVERVIEW_CACHE.lock() {
+        guard.clear();
+    }
+}
+
+fn skills_config_stamp(dir: &std::path::Path) -> Option<(u128, u64)> {
+    let meta = std::fs::metadata(dir.join("skills.json")).ok()?;
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    Some((mtime, meta.len()))
+}
+
 #[tauri::command]
 pub async fn skills_overview(
     app: tauri::AppHandle,
@@ -21,8 +48,21 @@ pub async fn skills_overview(
     platform: String,
     force: bool,
 ) -> Result<Overview, String> {
+    if force {
+        invalidate_skills_overview_cache();
+    } else if let Ok(dir) = data_dir(&app) {
+        let stamp = skills_config_stamp(&dir);
+        if let Ok(guard) = SKILLS_OVERVIEW_CACHE.lock() {
+            if let Some(entry) = guard.get(&platform) {
+                if entry.config_stamp == stamp && entry.cached_at.elapsed() < std::time::Duration::from_secs(8) {
+                    return Ok(entry.overview.clone());
+                }
+            }
+        }
+    }
     let (dir, cfg) = context(&app, &db, force).await?;
-    blocking(move || {
+    let key = platform.clone();
+    let overview = blocking(move || {
         let mut overview = overview_with(&homes()?, &cfg, &platform)?;
         if let Err(reason) = config_guard(&dir) {
             overview.errors.insert(
@@ -33,9 +73,21 @@ pub async fn skills_overview(
                 },
             );
         }
-        Ok(overview)
+        Ok((skills_config_stamp(&dir), overview))
     })
-    .await
+    .await?;
+    let (config_stamp, overview) = overview;
+    if let Ok(mut guard) = SKILLS_OVERVIEW_CACHE.lock() {
+        guard.insert(
+            key,
+            CachedSkillsOverview {
+                config_stamp,
+                cached_at: std::time::Instant::now(),
+                overview: overview.clone(),
+            },
+        );
+    }
+    Ok(overview)
 }
 
 #[tauri::command]
@@ -72,6 +124,7 @@ pub async fn skill_set_enabled(
     let (dir, stale) = context_mut(&app, &db).await?;
     blocking(move || {
         with_config(&dir, stale, |cfg| {
+            invalidate_skills_overview_cache();
             let h = homes()?;
             let (root, skill_dir) = locate_for(&h, cfg, &platform, &path)?;
             let name = skill_name(&skill_dir);
@@ -88,7 +141,11 @@ pub async fn skill_save(
     input: SaveInput,
 ) -> Result<SaveResult, String> {
     let (dir, stale) = context_mut(&app, &db).await?;
-    blocking(move || with_config(&dir, stale, |cfg| save_with(&homes()?, cfg, input, &dir))).await
+    blocking(move || {
+        invalidate_skills_overview_cache();
+        with_config(&dir, stale, |cfg| save_with(&homes()?, cfg, input, &dir))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -162,6 +219,7 @@ pub async fn skills_import(
     let (dir, stale) = context_mut(&app, &db).await?;
     blocking(move || {
         with_config(&dir, stale, |cfg| {
+            invalidate_skills_overview_cache();
             let result = import_with(
                 &homes()?,
                 cfg,
@@ -221,6 +279,7 @@ pub async fn skills_set_projects(
     let dir = data_dir(&app)?;
     blocking(move || {
         with_config(&dir, Config::default(), |cfg| {
+            invalidate_skills_overview_cache();
             let list = set_projects_with(cfg, projects)?;
             save_config(&dir, cfg)?;
             Ok(list)
@@ -238,6 +297,7 @@ pub async fn skills_ignore_project(
     let dir = data_dir(&app)?;
     blocking(move || {
         with_config(&dir, Config::default(), |cfg| {
+            invalidate_skills_overview_cache();
             ignore_project_with(cfg, &path, ignored);
             save_config(&dir, cfg)
         })
@@ -255,6 +315,7 @@ pub async fn skills_set_global_dir(
     let (dir, stale) = context_mut(&app, &db).await?;
     blocking(move || {
         with_config(&dir, stale, |cfg| {
+            invalidate_skills_overview_cache();
             let h = homes()?;
             set_global_dir_with(&h, cfg, &platform, path.as_deref())?;
             save_config(&dir, cfg)?;
@@ -273,6 +334,7 @@ pub async fn skills_save_dir_settings(
     let (dir, stale) = context_mut(&app, &db).await?;
     blocking(move || {
         with_config(&dir, stale, |cfg| {
+            invalidate_skills_overview_cache();
             save_dir_settings_with(&homes()?, cfg, input)?;
             save_config(&dir, cfg)
         })

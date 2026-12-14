@@ -178,6 +178,30 @@ pub(crate) fn wire_opencode(ctx: &WireContext, original: &str) -> Result<WireEdi
     })
 }
 
+pub(crate) fn wire_openclaw(ctx: &WireContext, original: &str) -> Result<WireEdits, String> {
+    let base_url = format!("{}/v1", ctx.base.trim_end_matches('/'));
+    let next = crate::agents::wiring::openclaw::wire(
+        original,
+        &base_url,
+        "openai-completions",
+        &ctx.token,
+        ctx.chosen.model,
+        ctx.catalog,
+    )?;
+    let snapshot = crate::agents::wiring::openclaw::snapshot(original);
+    let applied = Applied {
+        base: ctx.base.clone(),
+        token: Some(ctx.token.clone()),
+        ..Default::default()
+    };
+    Ok(WireEdits {
+        next,
+        snapshot,
+        extra_files: Vec::new(),
+        applied,
+    })
+}
+
 pub(crate) fn wire_zcode(ctx: &WireContext, original: &str) -> Result<WireEdits, String> {
     let original = original.to_string();
     let base: &str = &ctx.base;
@@ -259,8 +283,8 @@ pub(crate) fn wire_qwen(ctx: &WireContext, original: &str) -> Result<WireEdits, 
     let model = ctx.chosen.model;
     let catalog_models = ctx.catalog;
     let (next, snapshot) = (
-        crate::gateway::wiring_qwen::wire(&original, &base, &token, model, catalog_models)?,
-        crate::gateway::wiring_qwen::snapshot(&original),
+        crate::agents::wiring::qwen::wire(&original, &base, &token, model, catalog_models)?,
+        crate::agents::wiring::qwen::snapshot(&original),
     );
     let applied = Applied {
         base: ctx.base.clone(),
@@ -281,8 +305,8 @@ pub(crate) fn wire_workbuddy(ctx: &WireContext, original: &str) -> Result<WireEd
     let token = ctx.token.clone();
     let catalog_models = ctx.catalog;
     let (next, snapshot) = (
-        crate::gateway::wiring_workbuddy::wire(&original, &base, &token, catalog_models)?,
-        crate::gateway::wiring_workbuddy::snapshot(&original),
+        crate::agents::wiring::workbuddy::wire(&original, &base, &token, catalog_models)?,
+        crate::agents::wiring::workbuddy::snapshot(&original),
     );
     let applied = Applied {
         base: ctx.base.clone(),
@@ -307,11 +331,11 @@ pub(crate) fn wire_pi(ctx: &WireContext, original: &str) -> Result<WireEdits, St
     let (next, snapshot) = {
         // 双文件：models.json（provider + 模型清单）+ settings.json（默认 provider/model）
         let home = crate::creds::home().ok_or("未找到用户目录")?;
-        let settings_path = crate::gateway::wiring_pi::settings_path(&home);
+        let settings_path = crate::agents::wiring::pi::settings_path(&home);
         let settings_text = crate::steady::read_optional(&settings_path)
             .map_err(|e| format!("读取 {} 失败：{e}", settings_path.display()))?
             .unwrap_or_default();
-        let (models_next, settings_next, snapshot) = crate::gateway::wiring_pi::wire(
+        let (models_next, settings_next, snapshot) = crate::agents::wiring::pi::wire(
             &original,
             &settings_text,
             &base,
@@ -344,7 +368,7 @@ pub(crate) fn wire_dsh(ctx: &WireContext, _original: &str) -> Result<WireEdits, 
     let (next, snapshot) = {
         // 多文件：每个 profile 的 patch + .env + credentials refs（wiring_dsh 组装）
         let home = crate::creds::home().ok_or("未找到用户目录")?;
-        let plan = crate::gateway::wiring_dsh::plan_wire_files(
+        let plan = crate::agents::wiring::dsh::plan_wire_files(
             &home,
             &base,
             &token,
@@ -378,8 +402,8 @@ pub(crate) fn wire_extra(ctx: &WireContext, original: &str) -> Result<WireEdits,
     let catalog_models = ctx.catalog;
     let other = ctx.agent;
     let (next, snapshot) = (
-        crate::gateway::wiring_extra::wire(other, &original, &base, &token, model, catalog_models)?,
-        crate::gateway::wiring_extra::snapshot(other, &original),
+        crate::agents::wiring::extra::wire(other, &original, &base, &token, model, catalog_models)?,
+        crate::agents::wiring::extra::snapshot(other, &original),
     );
     let applied = Applied {
         base: ctx.base.clone(),
@@ -474,6 +498,22 @@ pub(crate) fn unwire_opencode(
     Ok(Some(vec![(input.path.clone(), next.into_bytes())]))
 }
 
+pub(crate) fn unwire_openclaw(
+    _agent: &str,
+    input: &UnwireInput<'_>,
+) -> Result<Option<Vec<(PathBuf, Vec<u8>)>>, String> {
+    let original = &input.original;
+    let base_ours =
+        crate::agents::wiring::openclaw::current_base(original).is_some_and(|b| is_gateway_value(&b));
+    let token_ours =
+        crate::agents::wiring::openclaw::current_token(original).is_some_and(|t| t.starts_with("jolu-"));
+    if !base_ours && !token_ours {
+        return Ok(None);
+    }
+    let next = crate::agents::wiring::openclaw::restore(original, input.saved.as_ref())?;
+    Ok(Some(vec![(input.path.clone(), next.into_bytes())]))
+}
+
 pub(crate) fn unwire_kimi(
     _agent: &str,
     input: &UnwireInput<'_>,
@@ -502,19 +542,19 @@ pub(crate) fn unwire_pi(
     {
         // 双文件还原：models.json 删 provider；settings.json 还原默认（用户改过就不动）
         let home = crate::creds::home().ok_or("未找到用户目录")?;
-        let settings_path = crate::gateway::wiring_pi::settings_path(&home);
+        let settings_path = crate::agents::wiring::pi::settings_path(&home);
         let settings_text = crate::steady::read_optional(&settings_path)
             .map_err(|e| format!("读取 {} 失败：{e}", settings_path.display()))?
             .unwrap_or_default();
-        let base_ours = crate::gateway::wiring_pi::current_base(&original)
+        let base_ours = crate::agents::wiring::pi::current_base(&original)
             .is_some_and(|base| is_gateway_value(&base));
-        let token_ours = crate::gateway::wiring_pi::current_token(&original)
+        let token_ours = crate::agents::wiring::pi::current_token(&original)
             .is_some_and(|token| token.starts_with("jolu-"));
         if !base_ours && !token_ours {
             return Ok(None);
         }
         let (models_next, settings_next) =
-            crate::gateway::wiring_pi::restore(&original, &settings_text, saved.as_ref())?;
+            crate::agents::wiring::pi::restore(&original, &settings_text, saved.as_ref())?;
         let mut files = vec![(path.clone(), models_next.into_bytes())];
         if settings_next != settings_text {
             files.push((settings_path, settings_next.into_bytes()));
@@ -529,12 +569,12 @@ pub(crate) fn unwire_qwen(
 ) -> Result<Option<Vec<(PathBuf, Vec<u8>)>>, String> {
     let original = &input.original;
     let saved = &input.saved;
-    let base_ours = crate::gateway::wiring_qwen::current_base(original).is_some_and(|base| is_gateway_value(&base));
-    let token_ours = crate::gateway::wiring_qwen::current_token(original).is_some_and(|token| token.starts_with("jolu-"));
+    let base_ours = crate::agents::wiring::qwen::current_base(original).is_some_and(|base| is_gateway_value(&base));
+    let token_ours = crate::agents::wiring::qwen::current_token(original).is_some_and(|token| token.starts_with("jolu-"));
     if !base_ours && !token_ours {
         return Ok(None);
     }
-    let next = crate::gateway::wiring_qwen::restore(original, saved.as_ref())?;
+    let next = crate::agents::wiring::qwen::restore(original, saved.as_ref())?;
     Ok(Some(vec![(input.path.clone(), next.into_bytes())]))
 }
 
@@ -549,13 +589,13 @@ pub(crate) fn unwire_workbuddy(
         .record
         .map(|record| record.instance_id.chars().take(8).collect())
         .unwrap_or_default();
-    let token = crate::gateway::wiring::token_for(agent, &instance);
-    let base_ours = crate::gateway::wiring_workbuddy::current_base(original).is_some_and(|base| is_gateway_value(&base));
-    let token_ours = crate::gateway::wiring_workbuddy::current_token(original).is_some_and(|found| found.starts_with("jolu-"));
+    let token = crate::agents::wiring::token_for(agent, &instance);
+    let base_ours = crate::agents::wiring::workbuddy::current_base(original).is_some_and(|base| is_gateway_value(&base));
+    let token_ours = crate::agents::wiring::workbuddy::current_token(original).is_some_and(|found| found.starts_with("jolu-"));
     if !base_ours && !token_ours {
         return Ok(None);
     }
-    let next = crate::gateway::wiring_workbuddy::restore(original, &token, saved.as_ref())?;
+    let next = crate::agents::wiring::workbuddy::restore(original, &token, saved.as_ref())?;
     Ok(Some(vec![(input.path.clone(), next.into_bytes())]))
 }
 
@@ -570,15 +610,15 @@ pub(crate) fn unwire_dsh(
         // 多文件还原：每个 profile 的 patch + .env + credentials（快照按文件分组）。
         // 主文件（第一个 profile）放列表末尾，与 plan_wire 的主文件保持同路径。
         let home = crate::creds::home().ok_or("未找到用户目录")?;
-        let base_ours = crate::gateway::wiring_dsh::current_base(&original)
+        let base_ours = crate::agents::wiring::dsh::current_base(&original)
             .is_some_and(|base| is_gateway_value(&base));
         let token_ours = crate::creds::home()
-            .and_then(|home| crate::gateway::wiring_dsh::current_token(&home))
+            .and_then(|home| crate::agents::wiring::dsh::current_token(&home))
             .is_some_and(|token| token.starts_with("jolu-"));
         if !base_ours && !token_ours {
             return Ok(None);
         }
-        let mut files = crate::gateway::wiring_dsh::plan_unwire_files(&home, saved.as_ref())?;
+        let mut files = crate::agents::wiring::dsh::plan_unwire_files(&home, saved.as_ref())?;
         if let Some(at) = files.iter().position(|(p, _)| p == path) {
             let (main_path, main_text) = files.remove(at);
             files.push((main_path, main_text));
@@ -600,14 +640,14 @@ pub(crate) fn unwire_extra(
     let saved = &input.saved;
     let other = agent;
     let next = {
-        let base_ours = crate::gateway::wiring_extra::current_base(other, &original)
+        let base_ours = crate::agents::wiring::extra::current_base(other, &original)
             .is_some_and(|base| is_gateway_value(&base));
-        let token_ours = crate::gateway::wiring_extra::current_token(other, &original)
+        let token_ours = crate::agents::wiring::extra::current_token(other, &original)
             .is_some_and(|token| token.starts_with("jolu-"));
         if !base_ours && !token_ours {
             return Ok(None);
         }
-        crate::gateway::wiring_extra::restore(other, &original, saved.as_ref())?
+        crate::agents::wiring::extra::restore(other, &original, saved.as_ref())?
     };
     Ok(Some(vec![(input.path.clone(), next.into_bytes())]))
 }

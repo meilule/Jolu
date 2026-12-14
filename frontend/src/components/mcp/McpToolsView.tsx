@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react"
 import { useI18n } from "@/i18n"
 import { cn } from "@/lib/utils"
 import { isTauri, listenEvent } from "@/lib/api"
+import { queryCache } from "@/lib/queryCache"
 import { EVENTS } from "@/lib/events"
 import { mcpApi, type McpOverviewDto, type McpServerViewDto } from "@/lib/mcpApi"
 import {
@@ -39,11 +40,11 @@ function rowIcon(server: McpServerViewDto): { name: IconName; tone: string } {
  * 扩展与工具 · MCP 工具主视图（M-01 / M-04 / M-05 / M-07）：
  * 1 行筛选 + 克制的网关汇聚控制条 + 3 张汇总卡 + 1 张清爽列表。
  */
-export function McpToolsView({ active }: { active: boolean }) {
+export function McpToolsView({ active, visible: pageVisible = active }: { active: boolean; visible?: boolean }) {
   const { t } = useI18n()
   const toast = useToast()
-  const [data, setData] = useState<McpOverviewDto | null>(null)
-  const [loading, setLoading] = useState(true)
+  const [data, setData] = useState<McpOverviewDto | null>(() => queryCache.get<McpOverviewDto>("mcp:overview"))
+  const [loading, setLoading] = useState(() => !queryCache.get<McpOverviewDto>("mcp:overview"))
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [filters, setFilters] = useState<McpFilters>(EMPTY_MCP_FILTERS)
@@ -60,19 +61,10 @@ export function McpToolsView({ active }: { active: boolean }) {
 
   const load = useCallback((silent = false) => {
     if (!silent) setRefreshing(true)
-    mcpApi
-      .overview()
-      .then((res) => {
-        setData(res)
-        setError(null)
-      })
-      .catch((err: unknown) => {
-        setError(err instanceof Error ? err.message : String(err))
-      })
-      .finally(() => {
-        setLoading(false)
-        setRefreshing(false)
-      })
+    mcpApi.overview()
+      .then((res) => { queryCache.set("mcp:overview", res); setData(res); setError(null) })
+      .catch((err: unknown) => { setError(err instanceof Error ? err.message : String(err)) })
+      .finally(() => { setLoading(false); setRefreshing(false) })
   }, [])
 
   useEffect(() => {
@@ -192,7 +184,7 @@ export function McpToolsView({ active }: { active: boolean }) {
 
   return (
     <div className="flex w-full flex-col gap-3">
-      <PageActions active={active}>
+      <PageActions active={pageVisible}>
         <Button kind="ghost" size="sm" icon="download" onClick={() => setImportOpen(true)}>
           {t("从本机导入")}
         </Button>

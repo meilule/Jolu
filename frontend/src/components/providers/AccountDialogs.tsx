@@ -1,11 +1,14 @@
 import { PlatformLogo } from "@/components/brand/PlatformLogo"
 import { ModelPicker } from "@/components/providers/ConnectDialog"
+import { ProtocolUrlsField, SupportedProtocolsField } from "@/components/providers/ConnectionFields"
+import { cleanProtocolUrls } from "@/components/providers/useConnectionDraft"
 import { JoluButton } from "@/components/ui/JoluButton"
 import { SelectField } from "@/components/ui/SelectField"
 import { useI18n } from "@/i18n"
 import { Icon, UI_ICONS } from "@/icons"
 import { isTauri } from "@/lib/api"
 import {
+  API_PROTOCOLS,
   canStartVerify,
   connectionLogoId,
   connectionProviderEntry,
@@ -16,12 +19,13 @@ import {
   modelFetchErrorText,
   requestGate,
   validateConnectionName,
+  type ApiProtocol,
   type ModelBusy
 } from "@/lib/providerCatalog"
 import { providersApi } from "@/lib/providersApi"
 import { cn } from "@/lib/utils"
 import type { Connection } from "@/types"
-import { Dialog as UiDialog } from "@/ui"
+import { Checkbox, Dialog as UiDialog } from "@/ui"
 import { useEffect, useRef, useState, type ReactNode } from "react"
 import { BillingEditSection, parseBillingMultiplier, type BillingMode } from "./BillingEditSection"
 import { QuotaExtrasSection } from "./QuotaExtrasSection"
@@ -74,6 +78,7 @@ export function RemoveDialog({
   alternatives,
   poolRemainingCount,
   islandUsers,
+  directAgents = [],
   onClose,
   onConfirm,
 }: {
@@ -82,6 +87,7 @@ export function RemoveDialog({
   alternatives: Connection[]
   poolRemainingCount: number | null
   islandUsers: string[]
+  directAgents?: readonly string[]
   onClose: () => void
   onConfirm: (replacement: string | null) => Promise<void>
 }) {
@@ -145,6 +151,15 @@ export function RemoveDialog({
         )
       )}
 
+      {directAgents.length > 0 && (
+        <div className="flex items-start gap-2 rounded-[11px] bg-jn-warning-soft px-3 py-2 text-[11.5px] leading-relaxed text-jn-text">
+          <Icon name="warning" size="sm" className="mt-0.5 shrink-0 text-jn-warning" />
+          <span>
+            {t("以下工具正在直连此连接：{agents}。删除后将自动还原它们的原生配置（订阅账号则会解除托管）。", { agents: directAgents.join(t("、")) })}
+          </span>
+        </div>
+      )}
+
       {islandUsers.length > 0 && (
         <p className="rounded-lg bg-jn-well px-3 py-2 text-[12px] text-jn-text-3">
           {t("受影响：{users}正在显示此账号，删除后需重新选择连接。", { users: islandUsers.join(t("、")) })}
@@ -155,31 +170,82 @@ export function RemoveDialog({
   )
 }
 
-export function EditDialog({ account, others, onClose, onSave, routing, onBillingOverridesChanged }: {
+export interface EditSavePayload {
+  name: string
+  baseUrl: string | null
+  secret: string | null
+  model: string | null
+  protocol: ApiProtocol | null
+  supportedProtocols: ApiProtocol[] | null
+  protocolUrls: Partial<Record<ApiProtocol, string>> | null
+  models: string[] | null
+  billing: { mode: BillingMode; multiplier: number } | null
+  syncDirect: boolean
+  coreChanged: boolean
+}
+
+function sameProtocols(a: readonly ApiProtocol[], b: readonly ApiProtocol[]): boolean {
+  return a.length === b.length && a.every((v, i) => v === b[i])
+}
+
+function sameProtocolUrls(
+  a: Partial<Record<ApiProtocol, string>>,
+  b: Partial<Record<ApiProtocol, string>>,
+  selected: readonly ApiProtocol[],
+): boolean {
+  const cleanA = cleanProtocolUrls(a, selected) ?? {}
+  const cleanB = cleanProtocolUrls(b, selected) ?? {}
+  const keysA = Object.keys(cleanA) as ApiProtocol[]
+  const keysB = Object.keys(cleanB) as ApiProtocol[]
+  return keysA.length === keysB.length && keysA.every((k) => cleanA[k] === cleanB[k])
+}
+
+export function EditDialog({ account, others, directAgents = [], onClose, onSave, routing, onBillingOverridesChanged }: {
   account: Connection
   routing: ReactNode
   onBillingOverridesChanged: () => void
   others: Connection[]
+  directAgents?: readonly string[]
   onClose: () => void
-  onSave: (
-    name: string,
-    secret: string | null,
-    model: string | null,
-    billing: { mode: BillingMode; multiplier: number } | null,
-  ) => Promise<void>
+  onSave: (payload: EditSavePayload) => Promise<void>
 }) {
   const { t } = useI18n()
   const entry = connectionProviderEntry(account)
+  const isApi = account.kind === "api"
+  const isCustom = account.platformId === "custom"
+  const isMultiProtoApi = isApi && (
+    isCustom
+    || ["mimo", "minimax", "codearts", "ollama"].includes(account.platformId)
+    || (account.supportedProtocols?.length ?? 0) > 1
+    || Object.keys(account.protocolUrls ?? {}).length > 0
+  )
+  const baseLocked = Boolean(entry.baseUrl?.locked && !isCustom)
+  const initialProto: ApiProtocol = account.protocol ?? "openai"
+  const initialSupported: ApiProtocol[] = account.supportedProtocols?.length ? [...account.supportedProtocols] : [initialProto]
+
   const [name, setName] = useState(account.baseName)
+  const [baseUrl, setBaseUrl] = useState(account.baseUrl ?? "")
   const [replacing, setReplacing] = useState(false)
   const [secret, setSecret] = useState("")
   const [model, setModel] = useState(account.model ?? "")
   const [modelReady, setModelReady] = useState(false)
+  const [fetchedModels, setFetchedModels] = useState<string[] | null>(null)
+  const [protocol, setProtocol] = useState<ApiProtocol>(initialProto)
+  const [supportedProtocols, setSupportedProtocols] = useState<ApiProtocol[]>(initialSupported)
+  const [protocolUrls, setProtocolUrls] = useState<Partial<Record<ApiProtocol, string>>>(() => ({ ...(account.protocolUrls ?? {}) }))
+  const [syncDirect, setSyncDirect] = useState(true)
   const [billingMode, setBillingMode] = useState<BillingMode>(account.billingMode ?? "auto")
   const [multDraft, setMultDraft] = useState(String(account.priceMultiplier ?? 1))
 
   const nameError = validateConnectionName(name, others, connectionProviderId(account) ?? account.platformId, account.kind)
   const newSecret = replacing ? secret.trim() : ""
+  const trimmedBase = baseUrl.trim().replace(/\/+$/, "")
+  const initialBase = (account.baseUrl ?? "").trim().replace(/\/+$/, "")
+  const urlError = isApi && baseUrl.trim() && !/^https?:\/\/[^\s/]+/i.test(baseUrl.trim()) ? t("请输入完整地址，例如 https://api.example.com/v1") : null
+  const protoUrlError = isMultiProtoApi && supportedProtocols.some((p) => {
+    const v = protocolUrls[p]?.trim()
+    return Boolean(v) && !/^https?:\/\/[^\s/]+/i.test(v!)
+  })
   const save = editSaveState({
     platformId: account.platformId, kind: account.kind, nameChanged: name.trim() !== account.baseName,
     nameValid: !nameError, newSecret, model, modelReady,
@@ -190,16 +256,30 @@ export function EditDialog({ account, others, onClose, onSave, routing, onBillin
   const billingDirty =
     billingMode !== (account.billingMode ?? "auto") ||
     (billingMode !== "free" && parsedMult.valid && Math.abs(parsedMult.value - (account.priceMultiplier ?? 1)) > 1e-6)
-  const coreDirty = name.trim() !== account.baseName || Boolean(newSecret)
-  const canSubmit = billingValid && (coreDirty ? save.canSave : billingDirty)
+  const baseDirty = isApi && !baseLocked && trimmedBase !== initialBase
+  const protoDirty = isMultiProtoApi && (protocol !== initialProto || !sameProtocols(supportedProtocols, initialSupported))
+  const urlsDirty = isMultiProtoApi && !sameProtocolUrls(protocolUrls, account.protocolUrls ?? {}, supportedProtocols)
+  const modelDirty = isApi && model.trim() !== (account.model ?? "").trim()
+  const coreDirty = name.trim() !== account.baseName || Boolean(newSecret) || baseDirty || protoDirty || urlsDirty || modelDirty
+  const customBaseNeedsModel = isCustom && isApi && baseDirty && !newSecret && !model.trim()
+  const coreValid = !nameError && !urlError && !protoUrlError && !(isCustom && isApi && !trimmedBase) && !customBaseNeedsModel && (!newSecret || save.canSave)
+  const canSubmit = billingValid && (coreDirty ? coreValid : billingDirty)
+  const effectiveUrl = (protocolUrls[protocol]?.trim() || trimmedBase || initialBase)
 
   const confirm = useConfirm(() =>
-    onSave(
-      name.trim(),
-      newSecret || null,
-      save.needsModel ? model.trim() : null,
-      billingDirty ? { mode: billingMode, multiplier: effectiveMult } : null,
-    ),
+    onSave({
+      name: name.trim(),
+      baseUrl: isApi ? (trimmedBase || null) : null,
+      secret: newSecret || null,
+      model: isApi ? (model.trim() || null) : null,
+      protocol: isMultiProtoApi ? protocol : account.protocol,
+      supportedProtocols: isMultiProtoApi ? supportedProtocols : null,
+      protocolUrls: isMultiProtoApi ? (cleanProtocolUrls(protocolUrls, supportedProtocols) ?? {}) : null,
+      models: fetchedModels,
+      billing: billingDirty ? { mode: billingMode, multiplier: effectiveMult } : null,
+      syncDirect,
+      coreChanged: coreDirty,
+    }),
   )
   return (
     <ConfirmShell
@@ -222,28 +302,60 @@ export function EditDialog({ account, others, onClose, onSave, routing, onBillin
         <input value={name} onChange={(event) => setName(event.target.value)} spellCheck={false} autoComplete="off" className="jn-interactive h-10 rounded-lg border border-jn-line bg-jn-well px-3 text-[13px] text-jn-text outline-none focus:border-jn-primary" />
         {nameError && name !== account.baseName && <span className="text-[12px] text-jn-danger">{nameError}</span>}
       </label>
-      {account.kind === "api" && (
-        <div className="flex flex-col gap-[7px]">
-          <span className="text-xs font-medium text-jn-text">API Key</span>
-          {replacing ? (
-            <input type="password" value={secret} onChange={(event) => { setSecret(event.target.value); setModelReady(false) }} placeholder={t("粘贴新的 API Key")} spellCheck={false} autoComplete="off" className="jn-interactive h-10 rounded-lg border border-jn-line bg-jn-well px-3 font-mono text-[13px] text-jn-text outline-none focus:border-jn-primary" />
-          ) : (
-            <div className="jn-interactive flex h-10 items-center justify-between rounded-lg border border-jn-line bg-jn-well px-3 text-[13px] text-jn-text-3">
-              <span className="font-mono">{t("已保存 · {masked}", { masked: account.masked || "••••" })}</span>
-              <JoluButton size="sm" variant="soft" className="h-7" onClick={() => setReplacing(true)}>{t("更换密钥")}</JoluButton>
-            </div>
+      {isApi && (
+        <>
+          {isMultiProtoApi && (
+            <SupportedProtocolsField
+              primary={protocol}
+              selected={supportedProtocols}
+              protocols={isCustom ? API_PROTOCOLS : ["openai", "anthropic"]}
+              showAllPreset={isCustom}
+              onChange={(nextSelected, nextPrimary) => {
+                setSupportedProtocols(nextSelected)
+                setProtocol(nextPrimary)
+              }}
+            />
           )}
-        </div>
+          <label className="flex flex-col gap-[7px]">
+            <span className="text-xs font-medium text-jn-text">{isCustom ? "Base URL *" : "Base URL"}</span>
+            <input value={baseUrl} readOnly={baseLocked} onChange={(event) => setBaseUrl(event.target.value)} placeholder="https://api.example.com/v1" spellCheck={false} autoComplete="off" className={cn("jn-interactive h-10 rounded-lg border border-jn-line px-3 font-mono text-[13px] outline-none focus:border-jn-primary", baseLocked ? "bg-jn-surface text-jn-text-3" : "bg-jn-well text-jn-text")} />
+            {urlError && <span className="text-[12px] text-jn-danger">{urlError}</span>}
+          </label>
+          {isMultiProtoApi && (
+            <ProtocolUrlsField
+              protocols={supportedProtocols}
+              urls={protocolUrls}
+              onChange={setProtocolUrls}
+              defaultOpen={Object.keys(account.protocolUrls ?? {}).length > 0}
+            />
+          )}
+          <div className="flex flex-col gap-[7px]">
+            <span className="text-xs font-medium text-jn-text">API Key</span>
+            {replacing ? (
+              <input type="password" value={secret} onChange={(event) => { setSecret(event.target.value); setModelReady(false) }} placeholder={t("粘贴新的 API Key")} spellCheck={false} autoComplete="off" className="jn-interactive h-10 rounded-lg border border-jn-line bg-jn-well px-3 font-mono text-[13px] text-jn-text outline-none focus:border-jn-primary" />
+            ) : (
+              <div className="jn-interactive flex h-10 items-center justify-between rounded-lg border border-jn-line bg-jn-well px-3 text-[13px] text-jn-text-3">
+                <span className="font-mono">{t("已保存 · {masked}", { masked: account.masked || "••••" })}</span>
+                <JoluButton size="sm" variant="soft" className="h-7" onClick={() => setReplacing(true)}>{t("更换密钥")}</JoluButton>
+              </div>
+            )}
+          </div>
+        </>
       )}
-      {save.needsModel && account.baseUrl && (
+      {save.needsModel && effectiveUrl ? (
         <CustomModelSection
-          key={newSecret}
-          baseUrl={account.baseUrl}
+          key={`${newSecret}:${protocol}:${effectiveUrl}`}
+          baseUrl={effectiveUrl}
           secret={newSecret}
-          protocol={account.protocol ?? "openai"}
+          protocol={protocol}
           model={model}
-          onModel={(next, ready) => { setModel(next); setModelReady(ready) }}
+          onModel={(next, ready, list) => { setModel(next); setModelReady(ready); if (list) setFetchedModels(list) }}
         />
+      ) : isApi && (
+        <label className="flex flex-col gap-[7px]">
+          <span className="text-xs font-medium text-jn-text">{t("默认模型")}</span>
+          <input value={model} onChange={(event) => setModel(event.target.value)} placeholder={t("输入默认模型 ID（留空保持不变）")} spellCheck={false} autoComplete="off" className="jn-interactive h-10 rounded-lg border border-jn-line bg-jn-well px-3 font-mono text-[13px] text-jn-text outline-none focus:border-jn-primary" />
+        </label>
       )}
       <BillingEditSection
         account={account}
@@ -259,6 +371,27 @@ export function EditDialog({ account, others, onClose, onSave, routing, onBillin
         onChanged={onBillingOverridesChanged}
         defaultExpanded={!account.hasQuotaExtras}
       />
+      {directAgents.length > 0 && account.kind === "api" && (
+        <div
+          onClick={() => { if (!confirm.busy) setSyncDirect((v) => !v) }}
+          className="jn-interactive flex cursor-pointer items-start gap-2.5 rounded-[12px] bg-jn-primary-wash px-3 py-2.5"
+        >
+          <span className="mt-0.5" onClick={(e) => e.stopPropagation()}>
+            <Checkbox
+              checked={syncDirect}
+              disabled={confirm.busy}
+              aria-label={t("保存后同步更新直连工具的配置")}
+              onChange={setSyncDirect}
+            />
+          </span>
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span className="text-[12px] font-semibold text-jn-primary-ink">{t("保存后同步更新直连工具的配置")}</span>
+            <span className="text-[11px] text-jn-text-2">
+              {t("已直连：{agents}（若已在外部手动修改，将跳过并标出需同步提示）", { agents: directAgents.join(t("、")) })}
+            </span>
+          </div>
+        </div>
+      )}
       {routing}
       {coreDirty && save.reason && <p className="text-[12px] text-jn-text-3">{save.reason}</p>}
       {confirm.error && <p role="alert" className="text-xs text-jn-danger">{confirm.error}</p>}
@@ -269,9 +402,9 @@ export function EditDialog({ account, others, onClose, onSave, routing, onBillin
 export function CustomModelSection({ baseUrl, secret, protocol, model, onModel }: {
   baseUrl: string
   secret: string
-  protocol: "openai" | "anthropic"
+  protocol: ApiProtocol
   model: string
-  onModel: (model: string, ready: boolean) => void
+  onModel: (model: string, ready: boolean, list?: string[]) => void
 }) {
   const { t } = useI18n()
   const [models, setModels] = useState<string[]>([])
@@ -301,7 +434,7 @@ export function CustomModelSection({ baseUrl, secret, protocol, model, onModel }
       if (!gate.isCurrent(id)) return
       setModels(list)
       setManual(false)
-      onModel(list.includes(model) ? model : "", list.includes(model))
+      onModel(list.includes(model) ? model : "", list.includes(model), list)
     } catch (reason) {
       if (!gate.isCurrent(id)) return
       setFetchError(String(reason))
@@ -354,7 +487,7 @@ export function CustomModelSection({ baseUrl, secret, protocol, model, onModel }
             className="jn-interactive h-10 min-w-0 flex-1 rounded-lg border border-jn-line bg-jn-well px-3 font-mono text-[13px] text-jn-text outline-none placeholder:text-jn-text-3 focus:border-jn-primary disabled:opacity-60"
           />
         ) : (
-          <ModelPicker models={models} value={models.length ? model : ""} onChange={(next) => onModel(next, true)} />
+          <ModelPicker models={models} value={models.length ? model : ""} onChange={(next) => onModel(next, true, models)} />
         )}
         {manual && (
           <JoluButton variant="outline" className="h-10 px-3" disabled={!model.trim() || !canStartVerify(busy) || !isTauri} onClick={() => setAskVerify(true)}>

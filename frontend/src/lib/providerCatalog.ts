@@ -191,17 +191,21 @@ export function singleModeReason(entry: ProviderEntry): string | null {
 
 /** 自定义供应商的接口协议（D-11）：决定获取模型时的鉴权头 */
 
-export const API_PROTOCOLS: readonly ApiProtocol[] = ["openai", "anthropic"]
+export const API_PROTOCOLS: readonly ApiProtocol[] = ["openai", "openai_responses", "anthropic", "gemini"]
 
 export function protocolLabel(protocol: ApiProtocol | null): string {
   if (protocol === "openai") return t("OpenAI 兼容")
+  if (protocol === "openai_responses") return "OpenAI Responses"
   if (protocol === "anthropic") return t("Anthropic 兼容")
+  if (protocol === "gemini") return t("Gemini 兼容")
   return t("未记录协议")
 }
 
-/** Base URL 输入框示例：OpenAI 兼容服务通常带 /v1，Anthropic 兼容服务填根地址 */
+/** Base URL 输入框示例 */
 export function protocolBaseUrlHint(protocol: ApiProtocol): string {
-  return protocol === "anthropic" ? "https://api.example.com" : "https://api.example.com/v1"
+  if (protocol === "gemini") return "https://generativelanguage.googleapis.com/v1beta"
+  if (protocol === "anthropic") return "https://api.example.com"
+  return "https://api.example.com/v1"
 }
 
 /**
@@ -409,7 +413,7 @@ function directoryCardKey(entry: ProviderEntry): string {
 
 function summarizeDirectoryCard(entries: readonly ProviderEntry[], editionLabels: readonly string[]): string {
   const first = entries[0]
-  if (first.id === "custom") return t("任意 OpenAI / Anthropic 兼容中转或自建网关")
+  if (first.id === "custom") return t("任意 OpenAI / Anthropic / Gemini 兼容中转或自建网关")
   if (entries.length > 1) {
     const caps: string[] = []
     if (entries.some((e) => e.subscription === "ready")) caps.push(t("账号登录"))

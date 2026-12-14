@@ -1,6 +1,29 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { AGENT_PLATFORM, agentRow as makeAgentRow, buildAgentRows, agentRows, agentGridRows, customAgentRow, customPresetFor, isCustomAgent, CUSTOM_AGENT_PRESETS, longContextMode, longContextText, parseTokens, readHidden, sessionRecordCapability, sessionRecordNote, writeHidden, wireExplanation } from "./agentPage.ts"
+import {
+  AGENT_PLATFORM,
+  agentRow as makeAgentRow,
+  buildAgentRows,
+  agentRows,
+  agentGridRows,
+  canDirectWireRow,
+  customAgentRow,
+  customPresetFor,
+  isCustomAgent,
+  isDirectWiredRow,
+  isRelayWiredRow,
+  CUSTOM_AGENT_PRESETS,
+  longContextMode,
+  longContextText,
+  parseTokens,
+  readHidden,
+  relayListSections,
+  relayOverviewCounts,
+  sessionRecordCapability,
+  sessionRecordNote,
+  writeHidden,
+  wireExplanation,
+} from "./agentPage.ts"
 
 const agentRow = (agent, wiring, discovery, model = null, supported = true) => makeAgentRow(agent, wiring, discovery, model, supported)
 
@@ -74,7 +97,7 @@ test("长对话三态与大小解析（与后端 parse_tokens 同口径）", () 
 
 test("接入说明每家都写清还原方式；隐藏列表存取失败不抛错", () => {
   for (const agent of [
-    "claude-code", "codex", "gemini", "antigravity", "opencode", "zcode",
+    "claude-code", "codex", "gemini", "antigravity", "opencode", "openclaw", "zcode",
     "kimi", "dsh", "pi", "pencil", "qoder", "qoder-cn", "qwen", "workbuddy",
   ]) {
     const items = wireExplanation(agent)
@@ -191,8 +214,8 @@ test("后端 status.wiring 必须覆盖接线注册表的全部 id", async () =>
   const { dirname, resolve } = await import("node:path")
   const repo = resolve(dirname(fileURLToPath(import.meta.url)), "../../..")
 
-  // 注册表的 11 条 AgentSpec → id
-  const specs = readFileSync(resolve(repo, "backend/src/gateway/wiring/specs.rs"), "utf8")
+  // 注册表的 14 条 AgentSpec → id
+  const specs = readFileSync(resolve(repo, "backend/src/agents/wiring/specs.rs"), "utf8")
   const registered = [...specs.matchAll(/AgentSpec\s*\{([\s\S]*?)\n\s*\},/g)]
     .map((block) => block[1].match(/id:\s*"([^"]+)"/)?.[1])
     .filter((id) => typeof id === "string")
@@ -224,6 +247,7 @@ test("后端 status.wiring 必须覆盖接线注册表的全部 id", async () =>
 test("会话记录能力：不支持的要明说，能观测的不占位置", () => {
   assert.equal(sessionRecordCapability("pencil"), "no-record", "Pencil 只有模型配置，没有会话存储")
   assert.equal(sessionRecordCapability("workbuddy"), "not-yet")
+  assert.equal(sessionRecordCapability("openclaw"), "not-yet")
   // 能读到会话的 11 家都不该有说明（不占位置）
   for (const agent of ["claude-code", "codex", "zcode", "gemini", "antigravity", "opencode", "kimi", "pi", "dsh", "qoder", "qwen"]) {
     assert.equal(sessionRecordCapability(agent), "observable", agent)
@@ -245,8 +269,187 @@ test("详情页的平台 id 与后端产出的 platform 一致", () => {
   assert.equal(AGENT_PLATFORM.pi, "pi")
   assert.equal(AGENT_PLATFORM.antigravity, "antigravity")
   // 不能出现只有图标表才认识、后端不产出的 id
-  const backendPlatforms = new Set(["claude", "codex", "gemini", "opencode", "zcode", "kimi", "dsh", "pi", "pencil", "qoder", "qoder-cn", "qwen", "workbuddy", "antigravity"])
+  const backendPlatforms = new Set(["claude", "codex", "gemini", "opencode", "openclaw", "zcode", "kimi", "dsh", "pi", "pencil", "qoder", "qoder-cn", "qwen", "workbuddy", "antigravity"])
   for (const [agent, platform] of Object.entries(AGENT_PLATFORM)) {
     assert.ok(backendPlatforms.has(platform), `${agent} 映射到 ${platform}，但后端不会产出这个 platform`)
   }
+})
+
+test("直连状态与关联连接变更漂移在列表行正确反映", () => {
+  const direct = agentRow("claude-code", wiring({
+    wired: true,
+    state: "wired",
+    wiring_mode: "direct",
+    is_direct_wired: true,
+    is_relay_wired: false,
+    direct_connection_id: "c1",
+    direct_connection_name: "官方账号",
+    direct_kind: "api",
+    supports_direct: true,
+  }), found(), null)
+  assert.equal(direct.group, "wired")
+  assert.equal(direct.wiringMode, "direct")
+  assert.equal(direct.supportsDirect, true)
+  assert.equal(direct.status, "直连 · 官方账号")
+  assert.equal(direct.tone, "normal")
+
+  const outdated = agentRow("codex", wiring({
+    agent: "codex",
+    wired: true,
+    state: "wired",
+    wiring_mode: "direct",
+    is_direct_wired: true,
+    is_relay_wired: false,
+    drift: "credential_outdated",
+    direct_connection_name: "旧 Key",
+    supports_direct: true,
+  }), null)
+  assert.equal(outdated.group, "wired")
+  assert.equal(outdated.tone, "danger")
+  assert.equal(outdated.status, "关联连接已变更，需同步直连配置")
+
+  for (const agent of ["openclaw", "kimi", "pi", "dsh", "qwen"]) {
+    const row = agentRow(agent, null, null, null)
+    assert.equal(row.supportsDirect, true, `${agent} 默认兜底应支持直连`)
+  }
+})
+
+test("R3：已安装 CLI 但缺少配置文件时可直连，真实报错/未安装/不支持仍阻塞", () => {
+  const installedNoReason = agentRow(
+    "codex",
+    wiring({ agent: "codex", reason: null, supports_direct: true }),
+    { ...found("installed"), agent: "codex", name: "Codex" },
+  )
+  assert.equal(installedNoReason.group, "available")
+  assert.equal(canDirectWireRow(installedNoReason), true)
+
+  const installedNoConfig = agentRow(
+    "kimi",
+    wiring({ agent: "kimi", reason: "尚未安装或未生成配置文件", supports_direct: true }),
+    { ...found("installed"), agent: "kimi", name: "Kimi CLI" },
+  )
+  assert.equal(installedNoConfig.group, "available")
+  assert.equal(installedNoConfig.subtitle, "已检测到 CLI · 首次启用将生成配置")
+  assert.equal(installedNoConfig.toggle, "off")
+  assert.equal(canDirectWireRow(installedNoConfig), true)
+
+  const corrupted = agentRow(
+    "codex",
+    wiring({ agent: "codex", reason: "配置格式损坏", supports_direct: true }),
+    { ...found("installed"), agent: "codex", name: "Codex" },
+  )
+  assert.equal(corrupted.group, "blocked")
+  assert.equal(canDirectWireRow(corrupted), false)
+
+  const notFound = agentRow(
+    "codex",
+    wiring({ agent: "codex", reason: "尚未安装或未生成配置文件", supports_direct: true }),
+    { ...found("not_found"), agent: "codex", name: "Codex" },
+  )
+  assert.equal(notFound.group, "blocked")
+  assert.equal(canDirectWireRow(notFound), false)
+
+  const unsupported = agentRow(
+    "cline",
+    wiring({ agent: "cline", supports_direct: false }),
+    { ...found("installed"), agent: "cline", name: "Cline" },
+    null,
+    false,
+  )
+  assert.equal(unsupported.supportsDirect, false)
+  assert.equal(unsupported.toggle, null)
+  assert.equal(canDirectWireRow(unsupported), false)
+})
+
+test("R5：路由接入与直连计数分离、漂移直连识别及分区归类", () => {
+  const relayWired = agentRow(
+    "claude-code",
+    wiring({ agent: "claude-code", wired: true, state: "wired", wiring_mode: "relay", is_relay_wired: true, is_direct_wired: false }),
+    found("installed"),
+    "zcode/glm-5.3",
+  )
+  const directWired = agentRow(
+    "codex",
+    wiring({
+      agent: "codex",
+      wired: true,
+      state: "wired",
+      wiring_mode: "direct",
+      is_direct_wired: true,
+      is_relay_wired: false,
+      direct_connection_id: "c1",
+      direct_kind: "api",
+    }),
+    { ...found("installed"), agent: "codex", name: "Codex" },
+  )
+  const driftedDirect = agentRow(
+    "gemini",
+    wiring({
+      agent: "gemini",
+      wired: false,
+      state: "wired",
+      drift: "changed",
+      wiring_mode: null,
+      is_direct_wired: undefined,
+      direct_connection_id: "c2",
+      direct_kind: "api",
+    }),
+    { ...found("installed"), agent: "gemini", name: "Gemini CLI" },
+  )
+  const available = agentRow(
+    "opencode",
+    wiring({ agent: "opencode" }),
+    { ...found("installed"), agent: "opencode", name: "OpenCode" },
+  )
+
+  assert.equal(isDirectWiredRow(relayWired), false)
+  assert.equal(isRelayWiredRow(relayWired), true)
+  assert.equal(isDirectWiredRow(directWired), true)
+  assert.equal(isRelayWiredRow(directWired), false)
+  assert.equal(isDirectWiredRow(driftedDirect), true, "wiring_mode 缺失但带 direct_connection_id 的漂移行应识别为直连")
+  assert.equal(isRelayWiredRow(driftedDirect), false)
+
+  const rows = [relayWired, directWired, driftedDirect, available]
+  const overview = relayOverviewCounts(rows)
+  assert.equal(overview.relayCount, 1, "已接入路由数量不应重复计入直连工具")
+  assert.equal(overview.directCount, 2)
+  assert.equal(overview.supportedTotal, 4)
+
+  const allGrid = agentGridRows(rows, "all", "", [], false)
+  const allSections = relayListSections(allGrid.rows, "all")
+  assert.deepEqual(allSections.relayCards.map((r) => r.agent), ["claude-code"])
+  assert.deepEqual(allSections.directCards.map((r) => r.agent), ["codex", "gemini"])
+  assert.deepEqual(allSections.availableCards.map((r) => r.agent), ["opencode"])
+
+  const wiredGrid = agentGridRows(rows, "wired", "", [], false)
+  const wiredSections = relayListSections(wiredGrid.rows, "wired")
+  assert.deepEqual(wiredSections.relayCards.map((r) => r.agent), ["claude-code"])
+  assert.deepEqual(wiredSections.directCards, [])
+})
+
+test("R5 回归：后端真实漂移态（is_direct_wired: false）的直连行不得被误归类为路由已接入", () => {
+  const realDriftedDirect = agentRow(
+    "gemini",
+    wiring({
+      agent: "gemini",
+      wired: false,
+      state: "wired",
+      drift: "changed",
+      wiring_mode: null,
+      is_direct_wired: false,
+      is_relay_wired: false,
+      direct_connection_id: "c2",
+      direct_connection_name: "My Gemini",
+      direct_kind: "api",
+    }),
+    { ...found("installed"), agent: "gemini", name: "Gemini CLI" },
+  )
+  assert.equal(isDirectWiredRow(realDriftedDirect), true)
+  assert.equal(isRelayWiredRow(realDriftedDirect), false)
+  const overview = relayOverviewCounts([realDriftedDirect])
+  assert.equal(overview.relayCount, 0)
+  assert.equal(overview.directCount, 1)
+  const sections = relayListSections(agentGridRows([realDriftedDirect], "all", "", [], false).rows, "all")
+  assert.deepEqual(sections.relayCards, [])
+  assert.deepEqual(sections.directCards.map((r) => r.agent), ["gemini"])
 })

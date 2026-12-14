@@ -183,6 +183,7 @@ pub(crate) struct TranscriptStep {
     pub(crate) input_tokens: Option<i64>,
     pub(crate) output_tokens: Option<i64>,
     pub(crate) cache_read_tokens: Option<i64>,
+    pub(crate) cache_write_tokens: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -207,19 +208,11 @@ pub(crate) fn iso_to_ms(raw: &str) -> Option<i64> {
 }
 
 pub(crate) fn transcript_path(root: &Path, conv_id: &str) -> PathBuf {
-    root.join("brain")
-        .join(conv_id)
-        .join(".system_generated")
-        .join("logs")
-        .join("transcript.jsonl")
+    root.join("brain").join(conv_id).join(".system_generated").join("logs").join("transcript.jsonl")
 }
 
 pub(crate) fn transcript_full_path(root: &Path, conv_id: &str) -> PathBuf {
-    root.join("brain")
-        .join(conv_id)
-        .join(".system_generated")
-        .join("logs")
-        .join("transcript_full.jsonl")
+    root.join("brain").join(conv_id).join(".system_generated").join("logs").join("transcript_full.jsonl")
 }
 
 pub(crate) fn safe_conv_id(id: &str) -> bool {
@@ -425,6 +418,7 @@ pub(crate) fn read_transcript_with_activity(path: &Path) -> (Vec<TranscriptStep>
             input_tokens: num("input_tokens"),
             output_tokens: num("output_tokens"),
             cache_read_tokens: num("cache_read_tokens"),
+            cache_write_tokens: num("cache_write_tokens"),
         });
     }
     let act = state.zip(updated_ms).map(|(state, updated_ms)| TranscriptActivity {
@@ -449,6 +443,15 @@ pub(crate) fn map_outcome(status: Option<&str>) -> Option<&'static str> {
 pub(crate) struct ParsedStep {
     pub(crate) record: Record,
     pub(crate) outcome: Option<&'static str>,
+}
+
+fn ag_record(request: RequestRecord, duration_ms: Option<i64>, first_token_ms: Option<i64>) -> Record {
+    Record {
+        request,
+        input_semantics: "excludes_cache",
+        credits: None, original_credits: None, billable: None, context_ratio: None,
+        reasoning: None, tool: None, duration_ms, first_token_ms, cache_write_1h: None,
+    }
 }
 
 pub(crate) fn read_conversation_db(
@@ -505,9 +508,11 @@ pub(crate) fn read_conversation_db(
     for (idx, meta) in parsed_meta {
         let Some(usage) = meta.usage else { continue };
         let tr = transcript_by_idx.get(&idx).copied();
+        let cache_write = tr.and_then(|t| t.cache_write_tokens);
         let has_any_token = usage.input_tokens.is_some_and(|v| v > 0)
             || usage.output_tokens.is_some_and(|v| v > 0)
-            || usage.cache_read_tokens.is_some_and(|v| v > 0);
+            || usage.cache_read_tokens.is_some_and(|v| v > 0)
+            || cache_write.is_some_and(|v| v > 0);
         if !has_any_token {
             continue;
         }
@@ -519,7 +524,7 @@ pub(crate) fn read_conversation_db(
         let input = usage.input_tokens.unwrap_or(0);
         let output = usage.output_tokens.unwrap_or(0);
         let cache_read = usage.cache_read_tokens.unwrap_or(0);
-        let total = input.saturating_add(output).saturating_add(cache_read);
+        let total = input.saturating_add(output).saturating_add(cache_read).saturating_add(cache_write.unwrap_or(0));
 
         let first_token_ms = meta
             .first_token_at_ms
@@ -541,8 +546,8 @@ pub(crate) fn read_conversation_db(
             .unwrap_or_else(|| format!("{conv_id}:step:{idx}"));
 
         out.push(ParsedStep {
-            record: Record {
-                request: RequestRecord {
+            record: ag_record(
+                RequestRecord {
                     platform: "antigravity".into(),
                     source: source_id.into(),
                     dedup_key,
@@ -552,20 +557,13 @@ pub(crate) fn read_conversation_db(
                     input_tokens: Some(input),
                     output_tokens: Some(output),
                     cache_read_tokens: Some(cache_read),
-                    cache_write_tokens: None,
+                    cache_write_tokens: cache_write,
                     total_tokens: Some(total),
                     effort,
                 },
-                input_semantics: "excludes_cache",
-                credits: None,
-                original_credits: None,
-                billable: None,
-                context_ratio: None,
-                reasoning: None,
-                tool: None,
                 duration_ms,
                 first_token_ms,
-            },
+            ),
             outcome: map_outcome(tr.and_then(|t| t.status.as_deref())),
         });
     }
@@ -580,9 +578,11 @@ pub(crate) fn read_transcript_fallback(
     let session_id = format!("{source_id}:{conv_id}");
     let mut out = Vec::new();
     for tr in steps {
+        let cache_write = tr.cache_write_tokens;
         let has_any = tr.input_tokens.is_some_and(|v| v > 0)
             || tr.output_tokens.is_some_and(|v| v > 0)
-            || tr.cache_read_tokens.is_some_and(|v| v > 0);
+            || tr.cache_read_tokens.is_some_and(|v| v > 0)
+            || cache_write.is_some_and(|v| v > 0);
         if !has_any {
             continue;
         }
@@ -590,14 +590,14 @@ pub(crate) fn read_transcript_fallback(
         let input = tr.input_tokens.unwrap_or(0);
         let output = tr.output_tokens.unwrap_or(0);
         let cache_read = tr.cache_read_tokens.unwrap_or(0);
-        let total = input.saturating_add(output).saturating_add(cache_read);
+        let total = input.saturating_add(output).saturating_add(cache_read).saturating_add(cache_write.unwrap_or(0));
         let effort = tr
             .effort
             .clone()
             .or_else(|| tr.model.as_deref().and_then(effort::extract_effort_from_model));
         out.push(ParsedStep {
-            record: Record {
-                request: RequestRecord {
+            record: ag_record(
+                RequestRecord {
                     platform: "antigravity".into(),
                     source: source_id.into(),
                     dedup_key: format!("{conv_id}:step:{}", tr.step_index),
@@ -607,20 +607,13 @@ pub(crate) fn read_transcript_fallback(
                     input_tokens: Some(input),
                     output_tokens: Some(output),
                     cache_read_tokens: Some(cache_read),
-                    cache_write_tokens: None,
+                    cache_write_tokens: cache_write,
                     total_tokens: Some(total),
                     effort,
                 },
-                input_semantics: "excludes_cache",
-                credits: None,
-                original_credits: None,
-                billable: None,
-                context_ratio: None,
-                reasoning: None,
-                tool: None,
-                duration_ms: None,
-                first_token_ms: None,
-            },
+                None,
+                None,
+            ),
             outcome: map_outcome(tr.status.as_deref()),
         });
     }
@@ -854,9 +847,9 @@ pub fn scan_root(db: &mut impl Store, root: &Root) -> Result<(usize, Vec<String>
 
         for (conv_id, db_path) in db_files {
             handled_convs.insert(conv_id.clone());
-            let tr_path = transcript_path(&root.path, &conv_id);
+            let tr_path = existing_transcript(&root.path, &conv_id);
             let stamps = db_stamps(&db_path);
-            let tr_stamp = if tr_path.is_file() { file_stamp(&tr_path) } else { (0, 0) };
+            let tr_stamp = tr_path.as_deref().map(file_stamp).unwrap_or((0, 0));
             let key = db_path.to_string_lossy().to_string();
             let wal_key = format!("{key}-wal");
             let tr_key = format!("{key}#tr");
@@ -868,11 +861,10 @@ pub fn scan_root(db: &mut impl Store, root: &Root) -> Result<(usize, Vec<String>
                 continue;
             }
 
-            let (tr_steps, tr_act) = if tr_path.is_file() {
-                read_transcript_with_activity(&tr_path)
-            } else {
-                (Vec::new(), None)
-            };
+            let (tr_steps, tr_act) = tr_path
+                .as_deref()
+                .map(read_transcript_with_activity)
+                .unwrap_or_else(|| (Vec::new(), None));
             let parsed = match read_conversation_db(&db_path, &tr_steps, &root.source_id, &conv_id) {
                 Ok(rows) => rows,
                 Err(err) => {
@@ -938,10 +930,9 @@ pub fn scan_root(db: &mut impl Store, root: &Root) -> Result<(usize, Vec<String>
                 if handled_convs.contains(&conv_id) {
                     continue;
                 }
-                let tr_path = transcript_path(&root.path, &conv_id);
-                if !tr_path.is_file() {
+                let Some(tr_path) = existing_transcript(&root.path, &conv_id) else {
                     continue;
-                }
+                };
                 let tr_stamp = file_stamp(&tr_path);
                 let key = tr_path.to_string_lossy().to_string();
                 if existing_stamps.get(&key).map(|s| (s.offset, s.mtime)) == Some(tr_stamp) {

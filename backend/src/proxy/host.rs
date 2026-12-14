@@ -135,6 +135,9 @@ fn set_gateway_port_locked(
             cfg.proxy_enabled = false;
             cfg.proxy_port = port;
         })?;
+        super::bridge_host::sync_after_proxy_disabled(app, port);
+        let actual_bridge_port = super::bridge_host::running_port().unwrap_or(port);
+        let _ = crate::gateway::direct_ops::sync_direct_bridge_ports_locked(app, actual_bridge_port);
         crate::events::settings_changed(app);
         let _ = app.emit(crate::events::GATEWAY_WIRING_CHANGED, ());
         return Ok(GatewayPortOutcome {
@@ -146,42 +149,72 @@ fn set_gateway_port_locked(
         });
     }
 
-    let (mode, _) = crate::gateway::mode_from(&settings);
-    let was_relay_running = settings.proxy_enabled && mode == crate::gateway::Mode::Relay;
-    if was_relay_running {
-        stop();
-        app.state::<crate::Cfg>()
-            .0
-            .try_update(|cfg| cfg.proxy_port = port)?;
-        if let Err(error) = start(app) {
+    match plan_port_change_action(&settings) {
+        PortChangeAction::RestartProxy(mode) => {
+            stop();
             app.state::<crate::Cfg>()
                 .0
-                .update(|cfg| cfg.proxy_port = old_port);
-            let _ = start(app);
+                .try_update(|cfg| cfg.proxy_port = port)?;
+            if let Err(error) = start(app) {
+                app.state::<crate::Cfg>()
+                    .0
+                    .update(|cfg| cfg.proxy_port = old_port);
+                let _ = start(app);
+                crate::events::settings_changed(app);
+                return Err(error);
+            }
+            let actual_port = super::deps::running_port().unwrap_or(port);
+            if mode == crate::gateway::Mode::Observe {
+                let proxy_base = format!("http://127.0.0.1:{actual_port}");
+                if let Err(error) = crate::proxy_config::apply_takeover(app, &proxy_base) {
+                    eprintln!("[代理] 修改端口后更新 CLI 接管配置失败：{error}");
+                }
+            }
+            let _ = crate::gateway::direct_ops::sync_direct_bridge_ports_locked(app, actual_port);
             crate::events::settings_changed(app);
-            return Err(error);
+            return Ok(GatewayPortOutcome {
+                port: actual_port,
+                restored: Vec::new(),
+                skipped: Vec::new(),
+                failed: Vec::new(),
+                stopped: false,
+            });
         }
-        crate::events::settings_changed(app);
-        return Ok(GatewayPortOutcome {
-            port,
-            restored: Vec::new(),
-            skipped: Vec::new(),
-            failed: Vec::new(),
-            stopped: false,
-        });
+        PortChangeAction::SyncBridgeOnly => {
+            app.state::<crate::Cfg>()
+                .0
+                .try_update(|cfg| cfg.proxy_port = port)?;
+            super::bridge_host::sync_after_proxy_disabled(app, port);
+            let actual_bridge_port = super::bridge_host::running_port().unwrap_or(port);
+            let _ = crate::gateway::direct_ops::sync_direct_bridge_ports_locked(
+                app,
+                actual_bridge_port,
+            );
+            crate::events::settings_changed(app);
+            Ok(GatewayPortOutcome {
+                port,
+                restored: Vec::new(),
+                skipped: Vec::new(),
+                failed: Vec::new(),
+                stopped: false,
+            })
+        }
     }
+}
 
-    app.state::<crate::Cfg>()
-        .0
-        .try_update(|cfg| cfg.proxy_port = port)?;
-    crate::events::settings_changed(app);
-    Ok(GatewayPortOutcome {
-        port,
-        restored: Vec::new(),
-        skipped: Vec::new(),
-        failed: Vec::new(),
-        stopped: false,
-    })
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PortChangeAction {
+    RestartProxy(crate::gateway::Mode),
+    SyncBridgeOnly,
+}
+
+fn plan_port_change_action(settings: &crate::settings::Settings) -> PortChangeAction {
+    let (mode, _) = crate::gateway::mode_from(settings);
+    if settings.proxy_enabled {
+        PortChangeAction::RestartProxy(mode)
+    } else {
+        PortChangeAction::SyncBridgeOnly
+    }
 }
 
 pub(crate) async fn bind_listener(
@@ -243,6 +276,7 @@ fn set_proxy_locked(
                 settings.proxy_port = port;
                 settings.proxy_fallback_direct = fallback_direct;
             })?;
+            super::bridge_host::sync_after_proxy_disabled(app, port);
             crate::events::settings_changed(app);
             if !outcome.failed.is_empty() {
                 eprintln!("[模型入口] 关闭时部分工具还原失败：{}", outcome.summary());
@@ -272,9 +306,11 @@ fn set_proxy_locked(
             app.state::<crate::Cfg>()
                 .0
                 .update(|settings| settings.proxy_enabled = false);
+            super::bridge_host::sync_after_proxy_disabled(app, port);
             crate::events::settings_changed(app);
             return Err(error);
         }
+        let _ = crate::gateway::direct_ops::sync_direct_bridge_ports_locked(app, port);
         crate::events::settings_changed(app);
         return Ok(next);
     }
@@ -289,6 +325,9 @@ fn set_proxy_locked(
             settings.proxy_port = port;
             settings.proxy_fallback_direct = fallback_direct;
         })?;
+        super::bridge_host::sync_after_proxy_disabled(app, port);
+        let actual_bridge_port = super::bridge_host::running_port().unwrap_or(port);
+        let _ = crate::gateway::direct_ops::sync_direct_bridge_ports_locked(app, actual_bridge_port);
         crate::events::settings_changed(app);
         return Ok(next);
     }
@@ -300,7 +339,12 @@ fn set_proxy_locked(
 
     let mut originals = HashMap::new();
     let mut skipped = Vec::new();
+    let db = &*app.state::<crate::Db>().0;
     for platform in [ProxyPlatform::Claude, ProxyPlatform::Codex] {
+        if is_direct_wired(Some(db), platform) {
+            skipped.push(format!("{}：当前为直连单一供应商模式", platform.display_name()));
+            continue;
+        }
         match crate::proxy_config::probe_original(platform) {
             Ok(original) => {
                 originals.insert(platform, original);
@@ -337,6 +381,7 @@ fn set_proxy_locked(
         rollback(app);
         return Err(error);
     }
+    let _ = crate::gateway::direct_ops::sync_direct_bridge_ports_locked(app, actual_port);
 
     let next = app.state::<crate::Cfg>().0.get();
     crate::events::settings_changed(app);
@@ -359,10 +404,12 @@ fn rollback(app: &tauri::AppHandle) {
         settings.proxy_claude_upstream = None;
         settings.proxy_codex_upstream = None;
     });
+    let port = app.state::<crate::Cfg>().0.get().proxy_port;
+    super::bridge_host::sync_after_proxy_disabled(app, port);
     crate::events::settings_changed(app);
 }
 
-fn build_proxy_deps(
+pub(super) fn build_proxy_deps(
     app: &tauri::AppHandle,
     settings: &crate::settings::Settings,
     mode: crate::gateway::Mode,
@@ -544,6 +591,7 @@ pub fn start(app: &tauri::AppHandle) -> Result<(), String> {
         );
     }
 
+    super::bridge_host::stop();
     let (listener, port) = tauri::async_runtime::block_on(bind_listener(bind_host, port, mode))?;
 
     let signal = async move {
@@ -580,10 +628,13 @@ pub fn start(app: &tauri::AppHandle) -> Result<(), String> {
 
 pub(crate) fn build_router(mode: crate::gateway::Mode, deps: Arc<ProxyDeps>) -> Router {
     match mode {
-        crate::gateway::Mode::Observe => Router::new()
-            .fallback(forward)
-            .layer(DefaultBodyLimit::max(REQUEST_BODY_LIMIT))
-            .with_state(deps),
+        crate::gateway::Mode::Observe => {
+            let observe = Router::new()
+                .fallback(forward)
+                .layer(DefaultBodyLimit::max(REQUEST_BODY_LIMIT))
+                .with_state(deps.clone());
+            crate::gateway::direct_bridge::router(deps).merge(observe)
+        }
         crate::gateway::Mode::Relay => crate::gateway::server::router(deps),
     }
 }
@@ -604,6 +655,7 @@ pub fn startup(app: &tauri::AppHandle) {
         }
     }
     heal_orphans(app);
+    super::bridge_host::sync_on_startup(app);
 }
 
 pub(crate) fn heal_orphans(app: &tauri::AppHandle) {
@@ -687,14 +739,38 @@ fn on_config_changed_locked(app: &tauri::AppHandle) {
     let Some(runtime) = PROXY.lock().expect("代理状态锁").clone() else {
         return;
     };
-    if follow_external_configs(&app.state::<crate::Cfg>().0, &runtime) {
+    if follow_external_configs_checked(
+        &app.state::<crate::Cfg>().0,
+        &runtime,
+        Some(&*app.state::<crate::Db>().0),
+    ) {
         crate::events::settings_changed(app);
     }
 }
 
+#[cfg(test)]
 pub(crate) fn follow_external_configs(
     store: &crate::settings::Store,
     runtime: &ProxyRuntime,
+) -> bool {
+    follow_external_configs_checked(store, runtime, None)
+}
+
+fn is_direct_wired(db: Option<&Mutex<rusqlite::Connection>>, platform: ProxyPlatform) -> bool {
+    let Some(db) = db else { return false };
+    let agent = match platform {
+        ProxyPlatform::Claude => "claude-code",
+        ProxyPlatform::Codex => "codex",
+    };
+    let Ok(conn) = db.lock() else { return false };
+    crate::gateway::wiring_store::load(&conn, agent)
+        .is_some_and(|record| record.state != "idle" && record.is_direct())
+}
+
+pub(crate) fn follow_external_configs_checked(
+    store: &crate::settings::Store,
+    runtime: &ProxyRuntime,
+    db: Option<&Mutex<rusqlite::Connection>>,
 ) -> bool {
     if runtime.mode == crate::gateway::Mode::Relay {
         return false;
@@ -702,6 +778,9 @@ pub(crate) fn follow_external_configs(
     let proxy_base = format!("http://127.0.0.1:{}", runtime.port);
     let mut changed = false;
     for platform in [ProxyPlatform::Claude, ProxyPlatform::Codex] {
+        if is_direct_wired(db, platform) {
+            continue;
+        }
         if !runtime.deps.upstreams.contains_key(&platform) {
             continue;
         }
@@ -767,6 +846,7 @@ fn set_upstream(
 pub fn shutdown_and_restore(app: &tauri::AppHandle) {
     let Some(store) = app.try_state::<crate::Cfg>() else {
         stop();
+        super::bridge_host::stop();
         return;
     };
     let settings = store.0.get();
@@ -788,9 +868,11 @@ pub fn shutdown_and_restore(app: &tauri::AppHandle) {
             eprintln!("[模型入口] 退出还原失败：{error}");
         }
         stop();
+        super::bridge_host::stop();
         return;
     }
     stop();
+    super::bridge_host::stop();
     if settings.proxy_claude_upstream.is_some() || settings.proxy_codex_upstream.is_some() {
         if let Err(error) = crate::proxy_config::restore_all_saved(app) {
             eprintln!("[代理] 退出还原失败：{error}");
@@ -825,5 +907,199 @@ pub fn status(app: &tauri::AppHandle) -> ProxyStatus {
         codex_upstream: settings.proxy_codex_upstream.clone(),
         claude_taken_over: observing && settings.proxy_claude_upstream.is_some(),
         codex_taken_over: observing && settings.proxy_codex_upstream.is_some(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn is_direct_wired_reads_agent_id_column_and_skips_observe_takeover() {
+        const ROOT: &str = "JOLU_HOST_DIRECT_TEST_ROOT";
+        let dir = match std::env::var_os(ROOT) {
+            Some(v) => std::path::PathBuf::from(v),
+            None => {
+                let dir = std::env::temp_dir().join(format!(
+                    "jolu-host-direct-{}-{}",
+                    std::process::id(),
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap()
+                        .as_nanos()
+                ));
+                std::fs::create_dir_all(dir.join("claude")).unwrap();
+                std::fs::create_dir_all(dir.join("codex")).unwrap();
+                let test_name = format!(
+                    "{}::is_direct_wired_reads_agent_id_column_and_skips_observe_takeover",
+                    module_path!().trim_start_matches("jolu_lib::")
+                );
+                let output = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", &test_name, "--nocapture"])
+                    .env(ROOT, &dir)
+                    .env("CLAUDE_CONFIG_DIR", dir.join("claude"))
+                    .env("CODEX_HOME", dir.join("codex"))
+                    .output()
+                    .unwrap();
+                let _ = std::fs::remove_dir_all(&dir);
+                assert!(
+                    output.status.success(),
+                    "{}\n{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                return;
+            }
+        };
+
+        let conn = crate::db::open(&dir.join("jolu.db")).unwrap();
+        conn.execute(
+            "INSERT INTO agent_wiring(agent_id, instance_id, owner, state, original_json, applied_json, token, wired_ms)
+             VALUES('claude-code', 'inst-1', 'direct', 'wired', NULL, NULL, NULL, 100)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO agent_wiring(agent_id, instance_id, owner, state, original_json, applied_json, token, wired_ms)
+             VALUES('codex', 'inst-1', 'none', 'wired', NULL, '{\"base\":\"https://direct-codex.example/v1\",\"wiring_mode\":\"direct\"}', NULL, 100)",
+            [],
+        )
+        .unwrap();
+
+        let db = Arc::new(Mutex::new(conn));
+        assert!(!is_direct_wired(None, ProxyPlatform::Claude));
+        assert!(is_direct_wired(Some(&db), ProxyPlatform::Claude));
+        assert!(is_direct_wired(Some(&db), ProxyPlatform::Codex));
+
+        std::fs::write(
+            dir.join("claude/settings.json"),
+            serde_json::json!({
+                "env": {
+                    "ANTHROPIC_BASE_URL": "https://direct-claude.example",
+                    "ANTHROPIC_AUTH_TOKEN": "sk-direct-claude"
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("codex/config.toml"),
+            "model_provider = \"jolu\"\n[model_providers.jolu]\nbase_url = \"https://direct-codex.example/v1\"\n",
+        )
+        .unwrap();
+
+        let store = crate::settings::Store::load(&dir.join("settings"));
+        store
+            .try_update(|s| {
+                s.proxy_mode = "observe".into();
+                s.proxy_port = 12731;
+                s.proxy_claude_upstream = Some("https://old-claude.example".into());
+                s.proxy_codex_upstream = Some("https://old-codex.example/v1".into());
+            })
+            .unwrap();
+
+        let mut deps = Arc::try_unwrap(super::super::deps::detached_deps(db.clone()))
+            .ok()
+            .expect("detached_deps has single ref");
+        deps.upstreams = HashMap::from([
+            (ProxyPlatform::Claude, "https://old-claude.example".into()),
+            (ProxyPlatform::Codex, "https://old-codex.example/v1".into()),
+        ]);
+        let runtime = ProxyRuntime {
+            port: 12731,
+            mode: crate::gateway::Mode::Observe,
+            shutdown: deps.shutdown.clone(),
+            deps: Arc::new(deps),
+        };
+
+        let changed = follow_external_configs_checked(&store, &runtime, Some(&db));
+        assert!(!changed, "直连中的 Claude Code 与 Codex 必须跳过观测模式接管");
+        assert_eq!(
+            crate::proxy_config::read_current_base(ProxyPlatform::Claude)
+                .unwrap()
+                .as_deref(),
+            Some("https://direct-claude.example")
+        );
+        assert_eq!(
+            crate::proxy_config::read_current_base(ProxyPlatform::Codex)
+                .unwrap()
+                .as_deref(),
+            Some("https://direct-codex.example/v1")
+        );
+        assert_eq!(
+            store.get().proxy_claude_upstream.as_deref(),
+            Some("https://old-claude.example")
+        );
+        assert_eq!(
+            store.get().proxy_codex_upstream.as_deref(),
+            Some("https://old-codex.example/v1")
+        );
+
+        {
+            let conn = db.lock().unwrap();
+            crate::gateway::wiring_store::mark_idle(&conn, "claude-code").unwrap();
+            let relay_applied = crate::gateway::wiring_store::Applied {
+                base: "http://127.0.0.1:12731".into(),
+                wiring_mode: Some(crate::gateway::wiring_store::WiringMode::Relay),
+                ..Default::default()
+            };
+            crate::gateway::wiring_store::mark_pending(
+                &conn,
+                "codex",
+                "inst-1",
+                "relay",
+                None,
+                &relay_applied,
+                Some("jolu-codex.inst-1"),
+            )
+            .unwrap();
+            crate::gateway::wiring_store::mark_wired(&conn, "codex", 200).unwrap();
+        }
+        assert!(!is_direct_wired(Some(&db), ProxyPlatform::Claude));
+        assert!(!is_direct_wired(Some(&db), ProxyPlatform::Codex));
+
+        let changed = follow_external_configs_checked(&store, &runtime, Some(&db));
+        assert!(changed, "idle 与 relay 记录不再跳过观测模式接管");
+        assert_eq!(
+            crate::proxy_config::read_current_base(ProxyPlatform::Claude)
+                .unwrap()
+                .as_deref(),
+            Some("http://127.0.0.1:12731")
+        );
+        assert_eq!(
+            crate::proxy_config::read_current_base(ProxyPlatform::Codex)
+                .unwrap()
+                .as_deref(),
+            Some("http://127.0.0.1:12731")
+        );
+        assert_eq!(
+            store.get().proxy_claude_upstream.as_deref(),
+            Some("https://direct-claude.example")
+        );
+        assert_eq!(
+            store.get().proxy_codex_upstream.as_deref(),
+            Some("https://direct-codex.example/v1")
+        );
+    }
+
+    #[test]
+    fn port_change_action_restarts_both_relay_and_observe_when_proxy_enabled() {
+        let mut settings = crate::settings::Settings::default();
+        settings.proxy_enabled = false;
+        settings.proxy_mode = "observe".into();
+        assert_eq!(plan_port_change_action(&settings), PortChangeAction::SyncBridgeOnly);
+
+        settings.proxy_enabled = true;
+        settings.proxy_mode = "observe".into();
+        assert_eq!(
+            plan_port_change_action(&settings),
+            PortChangeAction::RestartProxy(crate::gateway::Mode::Observe)
+        );
+
+        settings.proxy_mode = "relay".into();
+        assert_eq!(
+            plan_port_change_action(&settings),
+            PortChangeAction::RestartProxy(crate::gateway::Mode::Relay)
+        );
     }
 }

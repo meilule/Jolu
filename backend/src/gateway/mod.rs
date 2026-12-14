@@ -13,6 +13,7 @@
 
 pub mod activity;
 pub mod adapter;
+pub(crate) mod antigravity_models;
 pub mod access;
 pub mod allow;
 pub mod base64_input;
@@ -26,6 +27,8 @@ pub mod catalog;
 pub mod pools;
 /// Agent 上下文观察（V10）：请求体 → 八类上下文组成与 token 估算。
 pub mod context;
+pub mod direct_bridge;
+pub mod direct_ops;
 pub mod escape;
 pub mod groups;
 pub mod mcp_hub;
@@ -68,11 +71,13 @@ pub(crate) mod translate;
 pub mod wire;
 pub(crate) mod header_probe;
 pub(crate) mod yaml_lines;
-pub mod wiring;
+#[path = "wiring/wsl.rs"]
+pub(crate) mod wiring_wsl;
+pub use crate::agents::wiring;
 pub use wiring::{diff as wiring_diff, store as wiring_store};
 pub(crate) use wiring::{
-    antigravity as wiring_antigravity, dsh as wiring_dsh, extra as wiring_extra, pi as wiring_pi,
-    qwen as wiring_qwen, specs as wiring_specs, workbuddy as wiring_workbuddy, wsl as wiring_wsl,
+    antigravity as wiring_antigravity, dsh as wiring_dsh, pi as wiring_pi,
+    qwen as wiring_qwen, specs as wiring_specs,
 };
 
 /// 本地代理的工作模式。默认 `Observe`，行为与历史版本完全一致。

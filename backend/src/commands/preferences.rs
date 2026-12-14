@@ -13,16 +13,20 @@ use crate::{
 };
 
 #[tauri::command]
-pub(crate) fn data_info(app: tauri::AppHandle) -> Result<DataInfo, String> {
+pub(crate) async fn data_info(app: tauri::AppHandle) -> Result<DataInfo, String> {
     let (_, database) = data_paths(&app)?;
-    let size_bytes = [database.clone(), database.with_extension("db-wal"), database.with_extension("db-shm")]
-        .into_iter()
-        .filter_map(|path| std::fs::metadata(path).ok().map(|metadata| metadata.len()))
-        .sum();
-    Ok(DataInfo {
-        path: database.to_string_lossy().into_owned(),
-        size_bytes,
+    tauri::async_runtime::spawn_blocking(move || {
+        let size_bytes = [database.clone(), database.with_extension("db-wal"), database.with_extension("db-shm")]
+            .into_iter()
+            .filter_map(|path| std::fs::metadata(path).ok().map(|metadata| metadata.len()))
+            .sum();
+        Ok(DataInfo {
+            path: database.to_string_lossy().into_owned(),
+            size_bytes,
+        })
     })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -64,48 +68,54 @@ pub(crate) fn windows_autostart_status() -> Result<bool, String> {
 }
 
 #[tauri::command]
-pub(crate) fn autostart_status() -> Result<bool, String> {
-    windows_autostart_status()
+pub(crate) async fn autostart_status() -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(windows_autostart_status)
+        .await
+        .map_err(|error| format!("读取开机启动状态失败：{error}"))?
 }
 
 #[tauri::command]
-pub(crate) fn set_autostart(on: bool) -> Result<bool, String> {
+pub(crate) async fn set_autostart(on: bool) -> Result<bool, String> {
     if validation::isolated() { return Err("隔离验收不修改开机启动".into()); }
-    #[cfg(target_os = "windows")]
-    {
-        let status = if on {
-            let executable = std::env::current_exe()
-                .map_err(|error| format!("无法获取程序路径：{error}"))?;
-            let command = startup::command(&executable);
-            windows_command("reg.exe")
-                .args([
-                    "ADD",
-                    AUTOSTART_REGISTRY_KEY,
-                    "/v",
-                    AUTOSTART_VALUE_NAME,
-                    "/t",
-                    "REG_SZ",
-                    "/d",
-                    &command,
-                    "/f",
-                ])
-                .status()
-        } else {
-            windows_command("reg.exe")
-                .args(["DELETE", AUTOSTART_REGISTRY_KEY, "/v", AUTOSTART_VALUE_NAME, "/f"])
-                .status()
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(target_os = "windows")]
+        {
+            let status = if on {
+                let executable = std::env::current_exe()
+                    .map_err(|error| format!("无法获取程序路径：{error}"))?;
+                let command = startup::command(&executable);
+                windows_command("reg.exe")
+                    .args([
+                        "ADD",
+                        AUTOSTART_REGISTRY_KEY,
+                        "/v",
+                        AUTOSTART_VALUE_NAME,
+                        "/t",
+                        "REG_SZ",
+                        "/d",
+                        &command,
+                        "/f",
+                    ])
+                    .status()
+            } else {
+                windows_command("reg.exe")
+                    .args(["DELETE", AUTOSTART_REGISTRY_KEY, "/v", AUTOSTART_VALUE_NAME, "/f"])
+                    .status()
+            }
+            .map_err(|error| format!("无法更新开机启动：{error}"))?;
+            if !status.success() && (on || windows_autostart_status()?) {
+                return Err("系统拒绝更新开机启动注册项".into());
+            }
+            return windows_autostart_status();
         }
-        .map_err(|error| format!("无法更新开机启动：{error}"))?;
-        if !status.success() && (on || windows_autostart_status()?) {
-            return Err("系统拒绝更新开机启动注册项".into());
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = on;
+            Err("当前系统暂不支持开机启动配置".into())
         }
-        return windows_autostart_status();
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = on;
-        Err("当前系统暂不支持开机启动配置".into())
-    }
+    })
+    .await
+    .map_err(|error| format!("更新开机启动失败：{error}"))?
 }
 
 /// 每日 warm-up 设置（批次 G §3.12）：开关与触发小时。
@@ -178,10 +188,10 @@ pub(crate) fn set_island_horizontal_dock_full(app: tauri::AppHandle, on: bool) -
 }
 
 #[tauri::command]
-pub(crate) fn set_silent_startup(app: tauri::AppHandle, on: bool) -> Result<settings::Settings, String> {
+pub(crate) async fn set_silent_startup(app: tauri::AppHandle, on: bool) -> Result<settings::Settings, String> {
     // 已启用的旧版注册项也在用户保存选择时补齐启动标记。
-    if !validation::isolated() && windows_autostart_status()? {
-        set_autostart(true)?;
+    if !validation::isolated() && autostart_status().await? {
+        set_autostart(true).await?;
     }
     let next = app.state::<Cfg>().0.try_update(|settings| settings.silent_startup = on)?;
     crate::events::settings_changed(&app);

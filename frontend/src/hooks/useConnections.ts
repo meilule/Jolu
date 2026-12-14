@@ -4,7 +4,7 @@ import { EVENTS } from "@/lib/events"
 import { createLatestGate } from "@/lib/latestGate"
 import { providersApi } from "@/lib/providersApi"
 import { queryCache } from "@/lib/queryCache"
-import type { Connection,ConnectionKind,PlatformId } from "@/types"
+import type { ApiProtocol,Connection,ConnectionKind,PlatformId } from "@/types"
 import { useMemo,useSyncExternalStore } from "react"
 
 /**
@@ -55,6 +55,8 @@ function toConnection(d: ConnectionDto, t: typeof translateFn): Connection {
     effort: d.effort,
     context1m: d.context_1m,
     protocol: d.protocol ?? null,
+    supportedProtocols: d.supported_protocols,
+    protocolUrls: d.protocol_urls,
     serve_enabled: d.serve_enabled ?? false,
     slug: d.slug ?? null,
     poolSlug: d.pool_slug ?? d.slug ?? null,
@@ -225,7 +227,9 @@ async function fetchCreds(id: string): Promise<FetchOutcome> {
 
 async function add(input: {
   service?: string | null
-  protocol?: "openai" | "anthropic" | null
+  protocol?: ApiProtocol | null
+  supported_protocols?: ApiProtocol[] | null
+  protocol_urls?: Partial<Record<ApiProtocol, string>> | null
   edition?: string | null
   platform: string
   kind: "auth" | "api"
@@ -249,9 +253,10 @@ async function remove(id: string) {
   await reload()
 }
 
-async function replaceApiKey(id: string, secret: string) {
-  await providersApi.replaceApiKey(id, secret)
+async function replaceApiKey(id: string, secret: string, syncDirect?: boolean | null): Promise<string[]> {
+  const synced = await providersApi.replaceApiKey(id, secret, syncDirect)
   await reload()
+  return synced
 }
 
 /** 改名只动显示名称；后端会同步刷新灵动岛的名称快照 */

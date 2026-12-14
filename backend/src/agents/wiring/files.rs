@@ -233,3 +233,111 @@ pub(crate) fn write_all_with_rollback(files: &[(PathBuf, Vec<u8>)]) -> Result<()
     }
     Ok(())
 }
+
+/// 加密前缀：直连原值快照整段以本机 DPAPI / AES-256-GCM 加密后存储，不留明文密钥或 OAuth token。
+pub(crate) const SNAPSHOT_ENC_PREFIX: &str = "enc:v1:";
+const SNAPSHOT_ENTROPY: &[u8] = b"jolu-wiring-snapshot-v1";
+const BACKUP_ENTROPY: &[u8] = b"jolu-wiring-backup-v1";
+
+pub(crate) fn encrypt_snapshot_value(value: &serde_json::Value) -> Result<serde_json::Value, String> {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    let raw = serde_json::to_vec(value).map_err(|error| format!("序列化快照失败：{error}"))?;
+    let cipher = crate::auth_snapshot::protect(&raw, SNAPSHOT_ENTROPY, true)?;
+    Ok(serde_json::Value::String(format!("{SNAPSHOT_ENC_PREFIX}{}", STANDARD.encode(cipher))))
+}
+
+pub(crate) fn decrypt_snapshot_value(value: &serde_json::Value) -> Result<serde_json::Value, String> {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    let Some(encoded) = value.as_str().and_then(|s| s.strip_prefix(SNAPSHOT_ENC_PREFIX)) else {
+        return Ok(value.clone());
+    };
+    let cipher = STANDARD
+        .decode(encoded.as_bytes())
+        .map_err(|error| format!("解码加密快照失败：{error}"))?;
+    let raw = crate::auth_snapshot::protect(&cipher, SNAPSHOT_ENTROPY, false)?;
+    serde_json::from_slice(&raw).map_err(|error| format!("解析解密快照失败：{error}"))
+}
+
+/// 加密落盘备份：Direct 模式配置文件可能包含原供应商密钥或 OAuth 令牌，绝不留明文 `.bak`。
+pub(crate) fn backup_encrypted(path: &Path, backup_dir: &Path) -> Result<(), String> {
+    if !crate::steady::exists(path) {
+        return Ok(());
+    }
+    std::fs::create_dir_all(backup_dir).map_err(|error| format!("创建备份目录失败：{error}"))?;
+    let bytes = crate::steady::read(path).map_err(|error| format!("备份 {path:?} 失败：{error}"))?;
+    let cipher = crate::auth_snapshot::protect(&bytes, BACKUP_ENTROPY, true)?;
+    let stem = format!(
+        "{}-{}-{}",
+        path.file_name().and_then(|n| n.to_str()).unwrap_or("config"),
+        path_tag(path),
+        chrono::Local::now().format("%Y%m%d%H%M%S%3f")
+    );
+    for attempt in 0..1000u32 {
+        let name = if attempt == 0 {
+            format!("{stem}.bak.enc")
+        } else {
+            format!("{stem}-{attempt}.bak.enc")
+        };
+        let target = backup_dir.join(&name);
+        let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&target);
+        match file {
+            Ok(mut file) => {
+                use std::io::Write;
+                if let Err(error) = file.write_all(&cipher).and_then(|_| file.sync_all()) {
+                    drop(file);
+                    let _ = std::fs::remove_file(&target);
+                    return Err(format!("备份 {path:?} 失败：{error}"));
+                }
+                return Ok(());
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(format!("备份 {path:?} 失败：{error}")),
+        }
+    }
+    Err(format!("备份 {path:?} 失败：同名备份过多"))
+}
+
+/// 带写入前预期基线校验（TOCTOU 防护）的原子写组：任一文件被外部抢先改写则整组中止，已写部分回滚并校验读回。
+pub(crate) struct ExpectedWrite {
+    pub path: PathBuf,
+    pub expected_before: Option<Vec<u8>>,
+    pub next: Vec<u8>,
+}
+
+pub(crate) fn write_group_expected(writes: &[ExpectedWrite]) -> Result<(), String> {
+    for item in writes {
+        let current = match crate::steady::read(&item.path) {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(format!("检查 {} 失败：{error}", item.path.display())),
+        };
+        if current.as_deref() != item.expected_before.as_deref() {
+            return Err(format!(
+                "配置文件 {} 在切换过程中被外部修改，已中止写入以防覆盖",
+                item.path.display()
+            ));
+        }
+    }
+    let files: Vec<(PathBuf, Vec<u8>)> = writes
+        .iter()
+        .map(|w| (w.path.clone(), w.next.clone()))
+        .collect();
+    write_all_with_rollback(&files)?;
+    for item in writes {
+        if let Err(error) = verify_written(&item.path, &item.next) {
+            // 校验失败也尽力恢复到预期前值
+            for prev in writes {
+                match &prev.expected_before {
+                    Some(bytes) => {
+                        let _ = write_atomic(&prev.path, bytes.clone());
+                    }
+                    None => {
+                        let _ = std::fs::remove_file(&prev.path);
+                    }
+                }
+            }
+            return Err(error);
+        }
+    }
+    Ok(())
+}

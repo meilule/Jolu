@@ -25,6 +25,7 @@ export interface AgentSceneProps {
   showHidden: boolean
   onShowHidden: (value: boolean) => void
   onSelect: (agent: string) => void
+  onOpenDirect?: (agent?: string) => void
   onToggle: (row: AgentRow) => void
   onRewire: (agent: string) => void
   onOpenAdd: () => void

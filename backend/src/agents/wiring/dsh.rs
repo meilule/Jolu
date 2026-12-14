@@ -44,7 +44,7 @@ pub(crate) const DSH_PROVIDER: &str = "jolu";
 pub(crate) const DSH_KEY_ENV: &str = "JOLU_API_KEY";
 
 /// dsh 配置根目录：`DSH_HOME` 覆盖 → `~/.dsh`（与探测 dir_dsh 同源）。
-fn dsh_dir(home: &Path) -> PathBuf {
+pub(crate) fn dsh_dir(home: &Path) -> PathBuf {
     std::env::var_os("DSH_HOME")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
@@ -96,10 +96,10 @@ pub(crate) fn dsh_main_file(dir: &Path) -> PathBuf {
 pub(crate) type DshItem = crate::gateway::yaml_lines::Item;
 
 // 薄转发：本文件 30+ 处调用点沿用原名字，实现都在 `yaml_lines`（抽出来给后续工具复用）。
-fn dsh_parse(text: &str) -> (Vec<String>, Vec<DshItem>) { crate::gateway::yaml_lines::parse(text) }
-fn dsh_join(head: &[String], items: &[DshItem], indent: usize) -> String { crate::gateway::yaml_lines::join_indented(head, items, indent) }
-fn dsh_find(items: &[DshItem], id: &str) -> Option<usize> { crate::gateway::yaml_lines::find(items, id) }
-fn dsh_block_range(lines: &[String], indent: usize, key: &str) -> Option<(usize, usize)> { crate::gateway::yaml_lines::block_range(lines, indent, key) }
+pub(crate) fn dsh_parse(text: &str) -> (Vec<String>, Vec<DshItem>) { crate::gateway::yaml_lines::parse(text) }
+pub(crate) fn dsh_join(head: &[String], items: &[DshItem], indent: usize) -> String { crate::gateway::yaml_lines::join_indented(head, items, indent) }
+pub(crate) fn dsh_find(items: &[DshItem], id: &str) -> Option<usize> { crate::gateway::yaml_lines::find(items, id) }
+pub(crate) fn dsh_block_range(lines: &[String], indent: usize, key: &str) -> Option<(usize, usize)> { crate::gateway::yaml_lines::block_range(lines, indent, key) }
 
 /// 条目的 config 里是否指向我们的路由（provider == jolu）。条目被 dsh 重写去掉标记时，
 /// 这是最可靠的「是我们写的」判定（magpie dshOurs 的 provider 分支）。
@@ -118,7 +118,7 @@ const DSH_HEADROOM: i64 = 65_536;
 /// 每次请求的输出并预留 65536 headroom 再决定何时压缩；厂商的输出上限贴近窗口时会把
 /// 压缩空间挤没。所以压到「留一半窗口给压缩」（window/2 − 65536），不足 262144 的窗口
 /// 没有可让的一半，退到窗口的 1/4。`output` 是目录里的输出上限。
-fn dsh_max_tokens(context: i64, output: i64) -> i64 {
+pub(crate) fn dsh_max_tokens(context: i64, output: i64) -> i64 {
     let room = if context > 0 { (context / 4).max(context / 2 - DSH_HEADROOM) } else { i64::MAX };
     output.min(room.max(1))
 }
@@ -166,7 +166,7 @@ pub(crate) fn dsh_route_block(base: &str, models: &[ZcodeModel]) -> Vec<String> 
 /// llm-pi-ai 条目删掉我们的路由后的空清理（magpie dshPutRoute off 分支同款）：
 /// providers 空了删键、config 空了删段、条目只剩 id 与 name 连条目一起删。
 /// 返回 true = 条目已被清空，调用方要从列表里移除。
-fn dsh_prune_pi(item: &mut DshItem) -> bool {
+pub(crate) fn dsh_prune_pi(item: &mut DshItem) -> bool {
     let mut lines = item.lines.clone();
     if let Some((ps, pe)) = dsh_block_range(&lines, 4, "providers") {
         let has_child = lines[ps + 1..=pe].iter().any(|line| {
@@ -698,7 +698,7 @@ pub(crate) fn plan_unwire_files(home: &Path, saved: Option<&Value>) -> Result<Ve
 }
 
 /// credentials refs 块里某键的值（行级；version 1 之外的布局返回 None 不碰）。
-fn creds_refs_value(text: &str, key: &str) -> Option<String> {
+pub(crate) fn creds_refs_value(text: &str, key: &str) -> Option<String> {
     if !text.lines().any(|line| line.trim() == "version: 1") {
         return None;
     }

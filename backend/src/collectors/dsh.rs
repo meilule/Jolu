@@ -648,6 +648,7 @@ fn parse_dsh_text_chunk(
                     tool: None,
                     duration_ms,
                     first_token_ms: None,
+                    cache_write_1h: None,
                 });
             }
             _ => {}

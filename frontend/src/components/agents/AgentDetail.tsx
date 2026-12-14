@@ -3,10 +3,11 @@ import type { ProfileDto, WiringPreviewDto } from "@/lib/gatewayApi"
 import type { AgentVersionRow } from "@/lib/settingsApi"
 import { canRunAgentUpdate, formatVersionTag, isAgentUpdateAvailable } from "@/lib/opsSettings"
 import { driftText, type AgentRow } from "@/lib/agentPage"
+import { isDirectBridgeWiring } from "@/lib/directSwitch"
 import type { TierDraft } from "@/lib/tierModels"
 import { Icon } from "@/icons"
 import { cn } from "@/lib/utils"
-import { Button, IconButton, StatusPill, Switch, Tabs, type StatusTone } from "@/ui"
+import { Banner, Button, IconButton, StatusPill, Switch, Tabs, type StatusTone } from "@/ui"
 import { SelectField } from "@/components/ui/SelectField"
 import { useI18n, translateDynamic } from "@/i18n"
 import { AgentBadge } from "./AgentBadge"
@@ -19,6 +20,7 @@ export interface AgentDetailProps {
   version: AgentVersionRow | null
   /** 模型路由是否在运行（中转模式）：没开时接入会先开启它 */
   routing: boolean
+  onOpenDirect?: () => void
   preview: WiringPreviewDto | null
   previewError: string | null
   /** 今日经过该工具的路由请求数；null = 查询失败 / 还没拿到 */
@@ -72,10 +74,13 @@ type DetailTab = "model" | "advanced" | "diff"
  */
 export function AgentDetail(props: AgentDetailProps) {
   const { t } = useI18n()
-  const { row, onBack } = props
+  const { row, onBack, onOpenDirect } = props
   const [tab, setTab] = useState<DetailTab>("model")
   const wired = row.group === "wired"
   const claude = row.agent === "claude-code"
+  const isDirectWired = Boolean(row.wiring?.is_direct_wired)
+  const isBridgeWired = isDirectWired && isDirectBridgeWiring(row.wiring)
+  const directSource = row.directConnectionName || row.wiring?.direct_connection_name || ""
 
   // 切换到非 Claude 工具时，若停留在「高级」页签自动回落到「模型设置」
   useEffect(() => {
@@ -95,13 +100,35 @@ export function AgentDetail(props: AgentDetailProps) {
 
       {/* 2 · 独立滚动主体 */}
       <div className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto bg-jn-stage px-5 py-4 [&>*]:shrink-0">
-        {wired ? (
+        {!row.supportsDirect && row.supported && row.group !== "blocked" && (
+          <div className="flex items-center gap-2 rounded-[14px] bg-jn-well px-3.5 py-2 text-[11.5px] text-jn-text-3">
+            <Icon name="info" size="xs" className="shrink-0" />
+            <span>{t("该工具内置或使用专用配置格式，通过 Jolu 模型路由转发接入（不支持单来源直连）。")}</span>
+          </div>
+        )}
+        {isDirectWired && (
+          <Banner
+            tone="info"
+            action={onOpenDirect ? (
+              <Button kind="soft" size="sm" onClick={onOpenDirect}>{t("去直连切换")}</Button>
+            ) : undefined}
+          >
+            {isBridgeWired
+              ? (directSource
+                  ? t("当前正通过「直连切换」使用单连接路由（{name}）；在此开启接入将切换为模型路由转发。", { name: directSource })
+                  : t("当前正通过「直连切换」使用单连接路由；在此开启接入将切换为模型路由转发。"))
+              : (directSource
+                  ? t("当前正通过「直连切换」直连 {name}；在此开启接入将切换为模型路由转发。", { name: directSource })
+                  : t("当前正通过「直连切换」直连单一供应商；在此开启接入将切换为模型路由转发。"))}
+          </Banner>
+        )}
+        {wired && !isDirectWired ? (
           <>
             {tab === "model" && (claude ? <ClaudeModelSettings {...props} /> : <GenericModelSettings {...props} />)}
             {tab === "advanced" && claude && <AdvancedBody {...props} />}
             {tab === "diff" && <DiffBody {...props} />}
           </>
-        ) : row.group === "available" ? (
+        ) : row.group === "available" || (wired && isDirectWired) ? (
           row.supported ? <PreviewBody {...props} /> : <UnsupportedBody row={row} />
         ) : (
           <BlockedBody row={row} />
@@ -114,7 +141,7 @@ export function AgentDetail(props: AgentDetailProps) {
           <Icon name="shield" size="xs" className="shrink-0" />
           <span className="truncate">{t("断开时仅还原 Jolu 写入的键")}</span>
         </span>
-        {wired && (
+        {wired && !isDirectWired && (
           <Button
             kind="ghost"
             size="sm"
@@ -142,6 +169,7 @@ function Header(props: AgentDetailProps & {
   const [menu, setMenu] = useState(false)
   const drift = row.wiring?.drift ?? null
   const wired = row.group === "wired"
+  const isDirectWired = Boolean(row.wiring?.is_direct_wired)
   const hasUpdate = isAgentUpdateAvailable(version)
   const canAutoUpdate = hasUpdate && canRunAgentUpdate(version) && Boolean(onUpdateAgent)
   const isUpdating = updatingAgent === row.agent
@@ -151,10 +179,14 @@ function Header(props: AgentDetailProps & {
     ? row.tone === "danger" ? "danger" : row.tone === "warn" ? "warning" : "success"
     : row.group === "available" ? "neutral" : "muted"
   const statusLabel = wired
-    ? drift ? driftText(drift) ?? t("已接入") : t("已接入 · 配置一致")
+    ? drift
+      ? driftText(drift) ?? t("已接入")
+      : isDirectWired
+        ? (row.directConnectionName ? t("直连 · {name}", { name: row.directConnectionName }) : t("已直连"))
+        : t("已接入 · 配置一致")
     : row.group === "available" ? t("未接入") : t("不能接入")
   const subtitle = wired
-    ? [row.wiring?.config_path, driftText(drift)].filter(Boolean).join(" · ") || t("已接入 · 经模型路由调用模型")
+    ? [row.wiring?.config_path, driftText(drift)].filter(Boolean).join(" · ") || (isDirectWired ? t("已直连 · 不经过模型路由") : t("已接入 · 经模型路由调用模型"))
     : row.group === "available"
       ? (row.wiring?.config_path ? t("现在用它自己的配置 · {path}", { path: row.wiring.config_path }) : t("现在用它自己的配置"))
       : row.subtitle
@@ -233,9 +265,9 @@ function Header(props: AgentDetailProps & {
         </div>
       )}
 
-      {/* 行 2：详情页签 + 工具快切 + 配置方案 */}
+      {/* 行 2：Relay 详情页签 + 工具快切 + 配置方案 */}
       <div className="flex flex-wrap items-center gap-2">
-        {wired && <Tabs value={tab} onChange={onTab} items={tabs} />}
+        {wired && !isDirectWired && <Tabs value={tab} onChange={onTab} items={tabs} />}
         <span className="min-w-0 flex-1" />
         {switchOptions && switchOptions.length > 1 && onSwitchAgent && (
           <SelectField
@@ -255,7 +287,7 @@ function Header(props: AgentDetailProps & {
             className="h-8 border border-jn-line bg-jn-well px-2.5 text-[11.5px] font-semibold text-jn-text-2"
           />
         )}
-        {wired && <ProfileMenu {...props} />}
+        {wired && !isDirectWired && <ProfileMenu {...props} />}
       </div>
     </header>
   )

@@ -23,8 +23,10 @@ pub(crate) async fn pricing_catalog(
 }
 
 #[tauri::command]
-pub(crate) fn pricing_models_dev_catalog() -> Vec<ModelsDevPriceDto> {
-    crate::service::pricing::models_dev_catalog()
+pub(crate) async fn pricing_models_dev_catalog() -> Result<Vec<ModelsDevPriceDto>, String> {
+    tauri::async_runtime::spawn_blocking(crate::service::pricing::models_dev_catalog)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]

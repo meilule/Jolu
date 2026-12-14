@@ -88,9 +88,9 @@ pub(crate) fn current_token(text: &str) -> Option<String> {
         .map(|token| token.trim().to_string())
 }
 
-fn entry(model: &ZcodeModel, base: &str) -> Value {
+fn entry(model: &ZcodeModel, exact_base_url: &str) -> Value {
     let mut entry = json!({
-        "baseUrl": format!("{base}/v1"),
+        "baseUrl": exact_base_url,
         "envKey": QWEN_ENV_KEY,
         "id": model.id,
         // 显示名：Qwen 的 /model 用它。目录没有显示名时用 id 本身
@@ -108,12 +108,7 @@ fn pick<'a>(model: Option<&'a str>, catalog: &'a [ZcodeModel]) -> Option<&'a str
     model.map(str::trim).filter(|value| !value.is_empty()).or_else(|| catalog.first().map(|m| m.id.as_str()))
 }
 
-/// 接线前的原值快照。
-///
-/// 只记 Jolu 会改的四个键，且**排除我们自己写下的值**——否则重新接线会把上次的网关地址
-/// 当成用户原值，断开时就还原不回去（magpie 用 `keyAuthSeen` 标记解决，
-/// 这里靠「快照里不存网关值」等价处理）。
-pub(crate) fn snapshot(text: &str) -> Option<Value> {
+fn snapshot_with(text: &str, prior_token_hash: Option<&str>) -> Option<Value> {
     let root = parse(text).ok()?;
     let mut saved = Map::new();
     // model.name / model.baseUrl：只有当前指向的不是我们的条目时才当用户原值
@@ -138,17 +133,28 @@ pub(crate) fn snapshot(text: &str) -> Option<Value> {
             saved.insert("security.auth.selectedType".into(), json!(selected));
         }
     }
-    // env.JOLU_QWEN_API_KEY：用户的同名值（如果有）要存下来，断开时放回
+    // env.JOLU_QWEN_API_KEY：用户的同名值（如果有，且不是我方旧值）要存下来，断开时放回
     if let Some(token) = root.pointer("/env/JOLU_QWEN_API_KEY").and_then(Value::as_str) {
-        if !token.starts_with("jolu-") {
+        let ours_tok = token.trim().starts_with("jolu-")
+            || prior_token_hash.is_some_and(|h| super::store::token_fingerprint(token.trim()) == h);
+        if !ours_tok {
             saved.insert("env.JOLU_QWEN_API_KEY".into(), json!(token));
         }
     }
     Some(Value::Object(saved))
 }
 
-/// 接入：追加我们的条目、写密钥、切 auth、把默认模型指向我们的。
-pub(crate) fn wire(text: &str, base: &str, token: &str, model: Option<&str>, catalog: &[ZcodeModel]) -> Result<String, String> {
+/// 接线前的原值快照。
+pub(crate) fn snapshot(text: &str) -> Option<Value> {
+    snapshot_with(text, None)
+}
+
+/// 直连接线前的原值快照（额外识别上一次直连写入的上游密钥指纹）。
+pub(crate) fn snapshot_direct(text: &str, prior_token_hash: Option<&str>) -> Option<Value> {
+    snapshot_with(text, prior_token_hash)
+}
+
+fn wire_with(text: &str, exact_base_url: &str, token: &str, model: Option<&str>, catalog: &[ZcodeModel]) -> Result<String, String> {
     if catalog.is_empty() {
         return Err("网关模型清单为空；先在「模型池」里启用要提供给这个工具的模型".into());
     }
@@ -166,7 +172,7 @@ pub(crate) fn wire(text: &str, base: &str, token: &str, model: Option<&str>, cat
         let list = list.as_array_mut().ok_or("modelProviders.openai 不是数组，Jolu 不改写它")?;
         list.retain(|entry| !is_ours(entry));
         for model in catalog {
-            list.push(entry(model, base));
+            list.push(entry(model, exact_base_url));
         }
     }
 
@@ -194,14 +200,33 @@ pub(crate) fn wire(text: &str, base: &str, token: &str, model: Option<&str>, cat
         let model_object = root_object.entry("model").or_insert_with(|| json!({}));
         let model_object = model_object.as_object_mut().ok_or("model 不是对象，Jolu 不改写它")?;
         model_object.insert("name".into(), json!(selected));
-        model_object.insert("baseUrl".into(), json!(format!("{base}/v1")));
+        model_object.insert("baseUrl".into(), json!(exact_base_url));
     }
 
     render(&root)
 }
 
+/// 接入：追加我们的条目、写密钥、切 auth、把默认模型指向我们的。
+pub(crate) fn wire(text: &str, base: &str, token: &str, model: Option<&str>, catalog: &[ZcodeModel]) -> Result<String, String> {
+    wire_with(text, &format!("{base}/v1"), token, model, catalog)
+}
+
+/// 直连接入：使用规范化后的上游精确 `base_url`（不强制拼 `/v1`）。
+pub(crate) fn wire_direct(text: &str, base_url: &str, token: &str, model: Option<&str>, catalog: &[ZcodeModel]) -> Result<String, String> {
+    wire_with(text, base_url.trim_end_matches('/'), token, model, catalog)
+}
+
 /// 断开：删掉我们的条目与密钥，选择键仍指向我们时还原或删除。
 pub(crate) fn restore(text: &str, saved: Option<&Value>) -> Result<String, String> {
+    restore_with(text, saved, None)
+}
+
+/// 直连断开：支持按 `expected_token_hash` 守卫 `env.JOLU_QWEN_API_KEY` 还原。
+pub(crate) fn restore_direct(text: &str, saved: Option<&Value>, expected_token_hash: Option<&str>) -> Result<String, String> {
+    restore_with(text, saved, expected_token_hash)
+}
+
+fn restore_with(text: &str, saved: Option<&Value>, expected_token_hash: Option<&str>) -> Result<String, String> {
     let mut root = parse(text)?;
     let saved_at = |key: &str| saved.and_then(|value| value.get(key)).cloned();
 
@@ -236,7 +261,12 @@ pub(crate) fn restore(text: &str, saved: Option<&Value>) -> Result<String, Strin
     //    接线期间用户自己换成的值不动（深测 F9）；env 空了也删
     {
         let current = root.pointer("/env/JOLU_QWEN_API_KEY").map(|v| v.as_str().map(str::to_string));
-        let token_ours = current.as_ref().is_some_and(|v| v.as_deref().is_some_and(|t| t.trim().starts_with("jolu-")));
+        let token_ours = current.as_ref().is_some_and(|v| {
+            v.as_deref().is_some_and(|t| {
+                t.trim().starts_with("jolu-")
+                    || expected_token_hash.is_some_and(|h| super::store::token_fingerprint(t.trim()) == h)
+            })
+        });
         if token_ours || (current.is_none() && had_ours) {
             match saved_at("env.JOLU_QWEN_API_KEY").and_then(|value| value.as_str().map(str::to_string)) {
                 Some(original) => {

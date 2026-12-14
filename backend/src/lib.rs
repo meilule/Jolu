@@ -4,7 +4,7 @@
 //!   Tauri 2 + Rust —— 窗口与托盘、只读网络查询、本地增量采集、去重、
 //!                     统计计算与数据库查询；集中管理必要后台任务。
 
-pub(crate) mod agents;
+pub mod agents;
 pub(crate) mod app;
 pub(crate) mod auth;
 pub(crate) mod automation;

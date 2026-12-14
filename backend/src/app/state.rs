@@ -66,7 +66,7 @@ pub struct ReadPool {
 }
 
 impl ReadPool {
-    const SIZE: usize = 3;
+    const SIZE: usize = 4;
 
     pub(crate) fn open(path: &std::path::Path) -> rusqlite::Result<Self> {
         let conns = (0..Self::SIZE)
@@ -113,6 +113,33 @@ pub(crate) async fn with_database<T: Send + 'static>(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// 优先走 SQLite WAL 只读连接池 `DbRead` 并发读；未就绪时回退到主库 `Db`。
+pub(crate) async fn with_app_reader<T: Send + 'static>(
+    app: &tauri::AppHandle,
+    work: impl FnOnce(&rusqlite::Connection) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    if let Some(reader) = app.try_state::<DbRead>() {
+        with_reader(reader.0.clone(), work).await
+    } else if let Some(db) = app.try_state::<Db>() {
+        with_database(db.0.clone(), move |conn| work(conn)).await
+    } else {
+        Err("数据库不可用".to_string())
+    }
+}
+
+/// 在阻塞线程池获取主库写锁，避免写操作阻塞 Tauri 主线程或异步工作线程。
+pub(crate) async fn with_app_database<T: Send + 'static>(
+    app: &tauri::AppHandle,
+    work: impl FnOnce(&mut rusqlite::Connection) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let db = app
+        .try_state::<Db>()
+        .ok_or_else(|| "数据库不可用".to_string())?
+        .0
+        .clone();
+    with_database(db, work).await
 }
 
 /// 持久化设置容器。

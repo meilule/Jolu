@@ -9,6 +9,7 @@ These SVGs are the official brand marks used by `PlatformLogo` and `AgentBadge`.
 - `xiaomimimo.png` is the official Xiaomi MiMo Open Platform icon sourced from `https://mimo.mi.com/platform/favicon.png`.
 - `magpie.png` is the official Magpie application icon sourced from `yetone/magpie` (`site/public/img/icon-256.png`, MIT).
 - `cc-switch.png` is the official CC Switch application icon sourced from `farion1231/cc-switch` (`src-tauri/icons/128x128.png`, MIT).
+- `../agents/openclaw.svg` is the official OpenClaw mascot/favicon SVG sourced from `openclaw/openclaw` (`ui/public/favicon.svg`).
 
 Aligned on 2026-12-03 for: Claude, Antigravity, Codex, Gemini / Gemini CLI, Qwen, Kimi,
 MiniMax, StepFun, Together, OpenRouter, Qoder, WorkBuddy, DeepSeek, Fireworks,

@@ -5,7 +5,7 @@
  *   gateway-route-start  选路成功、交给上游之前（被拒不发）
  *   gateway-route        每个请求结束（含被拒与失败），与开始事件带同一个 request_id
  */
-import type { RouteLogDto } from "./gatewayApi"
+import type { GatewayStatusDto, RouteLogDto, WiringStatusDto } from "./gatewayApi.ts"
 import { t } from "../i18n/core.ts"
 
 export interface RouteStartEvent {
@@ -239,4 +239,59 @@ export const formatDuration = (ms: number | null) => (ms == null ? "—" : ms < 
 export function todayTotalText(state: Pick<ActivityState, "today" | "todayPartial">): string {
   const total = state.today.ok + state.today.rejected + state.today.failed
   return state.todayPartial ? t("≥{total} 次", { total }) : t("{total} 次", { total })
+}
+
+export function isGatewayBridgeWiring(
+  w: Pick<WiringStatusDto, "is_direct_bridge" | "wiring_mode" | "direct_transport" | "direct_caller_protocol">,
+): boolean {
+  return Boolean(
+    w.is_direct_bridge
+      || w.wiring_mode === "direct_bridge"
+      || w.direct_transport === "bridge"
+      || w.direct_caller_protocol,
+  )
+}
+
+export function isNativeDirectAgentWiring(
+  w: Pick<
+    WiringStatusDto,
+    | "is_native_direct"
+    | "is_direct_bridge"
+    | "is_direct_wired"
+    | "is_relay_wired"
+    | "wiring_mode"
+    | "direct_transport"
+    | "direct_connection_id"
+    | "direct_kind"
+    | "direct_caller_protocol"
+  >,
+): boolean {
+  if (isGatewayBridgeWiring(w)) return false
+  if (w.is_relay_wired || w.wiring_mode === "relay") return false
+  return Boolean(
+    w.is_native_direct
+      || w.wiring_mode === "direct"
+      || w.direct_transport === "native"
+      || w.is_direct_wired
+      || w.direct_connection_id
+      || w.direct_kind,
+  )
+}
+
+export function isGatewayActivityActive(
+  status: Pick<GatewayStatusDto, "mode" | "enabled" | "bridge_active"> | null | undefined,
+): boolean {
+  if (!status) return false
+  return (status.mode === "relay" && status.enabled) || Boolean(status.bridge_active)
+}
+
+/** 胶囊灵动岛展示的网关接线 Agent：剔除不经过网关的原生直连，仅保留 Relay 与 DirectBridge。 */
+export function filterGatewayWiredAgents(
+  status: Pick<GatewayStatusDto, "wiring"> | null | undefined,
+  activity: Pick<ActivityState, "lastByAgent">,
+): WiringStatusDto[] {
+  if (!status) return []
+  return status.wiring
+    .filter((w) => (w.wired || Boolean(w.drift)) && !isNativeDirectAgentWiring(w))
+    .sort((a, b) => (activity.lastByAgent[b.agent]?.ts ?? 0) - (activity.lastByAgent[a.agent]?.ts ?? 0))
 }

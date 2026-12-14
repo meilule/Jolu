@@ -194,6 +194,15 @@ fn dir_opencode(home: &Path) -> Option<PathBuf> {
     )
 }
 
+fn dir_openclaw(home: &Path) -> Option<PathBuf> {
+    if let Some(cfg) = std::env::var_os("OPENCLAW_CONFIG_PATH").filter(|v| !v.is_empty()) {
+        if let Some(parent) = PathBuf::from(cfg).parent().filter(|p| !p.as_os_str().is_empty()) {
+            return Some(parent.to_path_buf());
+        }
+    }
+    env_or_home("OPENCLAW_STATE_DIR", home, ".openclaw")
+}
+
 // ---------- 扩展工具的配置目录 ----------
 // 路径取自 magpie `internal/agent/<tool>.go` 的 `at.join("...")` / `filepath.Join`。
 // 只写能从源码确认的；不确定的不加（AGENTS.md：未知值不冒充）。
@@ -328,6 +337,10 @@ fn dir_antigravity(home: &Path) -> Option<PathBuf> {
     Some(cli_dir)
 }
 
+fn dir_antigravity_desktop(home: &Path) -> Option<PathBuf> {
+    Some(home.join(".gemini").join("config"))
+}
+
 /// 探测规格表。顺序即界面展示顺序，与 `agent_version::AGENTS` 一致。
 ///
 /// 2026-11-20 按 Stack Overflow《2026 开发者调查》（n=12,255）精简：删掉榜单里
@@ -342,13 +355,15 @@ pub(crate) fn spec_ids() -> Vec<&'static str> {
     SPECS.iter().map(|spec| spec.agent).collect()
 }
 
-const SPECS: [Spec; 18] = [
+const SPECS: [Spec; 20] = [
     Spec { agent: "claude-code", name: "Claude Code", bin: "claude", dir: dir_claude, file: "settings.json", sign_in: ".credentials.json", detect: Detect::Standard, bin_not: None },
     Spec { agent: "codex", name: "Codex", bin: "codex", dir: dir_codex, file: "config.toml", sign_in: "auth.json", detect: Detect::Standard, bin_not: None },
     Spec { agent: "zcode", name: "ZCode", bin: "zcode", dir: dir_zcode, file: "v2/provider_config.json", sign_in: "", detect: Detect::Standard, bin_not: None },
     Spec { agent: "gemini", name: "Gemini CLI", bin: "gemini", dir: dir_gemini, file: ".env", sign_in: "", detect: Detect::CliOnly, bin_not: None },
     Spec { agent: "antigravity", name: "Antigravity CLI", bin: "agy", dir: dir_antigravity, file: "settings.json", sign_in: "", detect: Detect::Standard, bin_not: None },
+    Spec { agent: "antigravity-desktop", name: "Antigravity", bin: "", dir: dir_antigravity_desktop, file: "config.json", sign_in: "", detect: Detect::Standard, bin_not: None },
     Spec { agent: "opencode", name: "OpenCode", bin: "opencode", dir: dir_opencode, file: "opencode.json", sign_in: "", detect: Detect::Standard, bin_not: None },
+    Spec { agent: "openclaw", name: "OpenClaw", bin: "openclaw", dir: dir_openclaw, file: "openclaw.json", sign_in: "", detect: Detect::Standard, bin_not: None },
     Spec { agent: "qwen", name: "Qwen Code", bin: "qwen", dir: dir_qwen, file: "settings.json", sign_in: "", detect: Detect::Standard, bin_not: None },
     Spec { agent: "kimi", name: "Kimi CLI", bin: "kimi", dir: dir_kimi, file: "config.toml", sign_in: "", detect: Detect::Standard, bin_not: None },
     Spec { agent: "cline", name: "Cline", bin: "cline", dir: dir_cline, file: "settings/providers.json", sign_in: "", detect: Detect::Standard, bin_not: None },
@@ -795,6 +810,22 @@ fn find_bin_in(name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
             .map(|ext| dir.join(format!("{name}{ext}")))
             .find(|candidate| candidate.is_file())
     })
+}
+
+/// 指定 agent 本机是否检测到可用 CLI 命令（且配置目录未被文件占用，与 `discover_with` 一致）。
+pub(crate) fn has_cli(agent: &str) -> bool {
+    let Some(spec) = SPECS.iter().find(|s| s.agent == agent) else {
+        return false;
+    };
+    if spec.bin.is_empty() {
+        return false;
+    }
+    let home = crate::creds::home().unwrap_or_else(|| PathBuf::from("."));
+    if (spec.dir)(&home).as_deref().is_some_and(path_taken) {
+        return false;
+    }
+    find_bin(spec.bin, &home)
+        .is_some_and(|path| !spec.bin_not.is_some_and(|not_ours| not_ours(&path)))
 }
 
 /// 发现全部 agent（生产入口）。

@@ -66,7 +66,15 @@ fn find_connection_meta(conn: &Connection, id: &str) -> Option<(String, String, 
 fn canonical_upstream_url(base: Option<&str>, platform: &str) -> Option<String> {
     if let Some(raw) = base.map(str::trim).filter(|s| !s.is_empty()) {
         let mut trimmed = raw.trim_end_matches('/').to_ascii_lowercase();
-        if let Some(without_v1) = trimmed.strip_suffix("/v1") {
+        if platform == "gemini" {
+            if let Some(without) = trimmed.strip_suffix("/v1beta/openai") {
+                trimmed = without.to_string();
+            } else if let Some(without) = trimmed.strip_suffix("/v1beta") {
+                trimmed = without.to_string();
+            } else if let Some(without) = trimmed.strip_suffix("/v1") {
+                trimmed = without.to_string();
+            }
+        } else if let Some(without_v1) = trimmed.strip_suffix("/v1") {
             trimmed = without_v1.to_string();
         }
         return Some(trimmed);
@@ -260,10 +268,11 @@ pub(crate) fn resolve_with_lookup(
             continue;
         }
 
-        let wired = crate::gateway::wiring::is_gateway_value(&local.secret)
+        let token_is_ours = local.secret.trim().starts_with("jolu-");
+        let wired = token_is_ours
             || cleaned_base
                 .as_deref()
-                .is_some_and(crate::gateway::wiring::is_gateway_value);
+                .is_some_and(|u| crate::agents::wiring::gateway_written(u, token_is_ours));
         if wired {
             out.push(LocalActiveAccount {
                 platform: local.platform,
@@ -469,6 +478,8 @@ mod tests {
                 effort: None,
                 context_1m: None,
                 protocol: None,
+                supported_protocols: None,
+                protocol_urls: None,
                 slug_base: None,
                 edition: None,
             },
@@ -488,6 +499,8 @@ mod tests {
                 effort: None,
                 context_1m: None,
                 protocol: Some("openai".into()),
+                supported_protocols: None,
+                protocol_urls: None,
                 slug_base: Some("siliconflow".into()),
                 edition: None,
             },
@@ -563,6 +576,8 @@ mod tests {
                 effort: None,
                 context_1m: None,
                 protocol: None,
+                supported_protocols: None,
+                protocol_urls: None,
                 slug_base: None,
                 edition: None,
             },

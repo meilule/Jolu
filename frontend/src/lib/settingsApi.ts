@@ -30,6 +30,8 @@ export const settingsApi = {
   /** 设置 · 外观（画板 88）：界面缩放、列表密度、减少动效；缩放由后端应用到主窗口 */
   setAppearancePreferences: (zoom: number, density: Density, reduceMotion: boolean) =>
     invoke<AppSettings>("set_appearance_preferences", { zoom, density, reduceMotion }),
+  /** 将主窗口恢复为与启动画面一致的标准尺寸（1280 × 720，小屏自适应）并居中 */
+  resetMainWindowSize: () => invoke<[number, number]>("reset_main_window_size"),
   /** 设置 · 网络与代理（画板 90 / 102）：保存应用联网方式；非手动代理传 null 保留上次的代理地址 */
   setNetwork: (mode: NetworkMode, proxyUrl: string | null) => invoke<AppSettings>("set_network", { mode, proxyUrl }),
   /** 用草稿参数做连接诊断，不保存设置；不发模型请求、不带凭证 */

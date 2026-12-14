@@ -25,6 +25,7 @@ import { dateKey } from "@/lib/usageStats"
 import { UpdateProvider } from "@/components/panel/UpdateContext"
 import { UpdateDialog } from "@/components/panel/UpdateDialog"
 import { createLazyPage } from "@/components/panel/lazyPage"
+import { prefetchPageData } from "@/lib/pagePrefetch"
 import type { SessionTarget } from "./SessionsView"
 import type { AutomationPrefill, AutomationTarget } from "./AutomationView"
 import type { UsageRequest } from "./UsageView"
@@ -45,6 +46,19 @@ const GatewayView = createLazyPage(() => import("./GatewayView").then((m) => ({ 
 const AgentsView = createLazyPage(() => import("./AgentsView").then((m) => ({ default: m.AgentsView })), i18nKey("Agent"), "settings", true)
 const SettingsPage = createLazyPage(() => import("./SettingsPage").then((m) => ({ default: m.SettingsPage })), i18nKey("设置"), "settings")
 
+const PAGE_PRELOADERS: Record<MainPage, () => void> = {
+  island: IslandView.preload,
+  providers: ProvidersView.preload,
+  checkin: CheckinView.preload,
+  sessions: SessionsView.preload,
+  automation: AutomationView.preload,
+  skills: ExtensionsView.preload,
+  usage: UsageView.preload,
+  gateway: GatewayView.preload,
+  agents: AgentsView.preload,
+  settings: SettingsPage.preload,
+}
+
 /**
  * 主面板窗口（Jolu.pen 模块 A 画板 01–04）：30px 系统标题栏 + 左侧导航 + 内容区。
  * 标题栏、侧栏与内容页头固定，只有主内容区滚动。关闭只隐藏窗口，后台采集继续运行。
@@ -59,9 +73,9 @@ export function MainPanelWindow({
 }) {
   const { t } = useI18n()
   const [page, setPage] = useState<MainPage>(initialPage)
-  // 首次进入才加载；之后保持挂载，使批量签到在切页时仍可继续并保留结果。
-  const checkinVisited = useRef(initialPage === "checkin")
-  if (page === "checkin") checkinVisited.current = true
+  // 已访问过的页面隐藏保活（切走时 active=false 暂停轮询、visible=false 关闭页头 Portal，切回零重绘瞬显）
+  const visitedPages = useRef<Set<MainPage>>(new Set([initialPage]))
+  visitedPages.current.add(page)
   const [collapsed, setCollapsed] = useState(() => readSidebarCollapsed())
   const [navigationRequest, setNavigationRequest] = useState(0)
   /** 托盘 / 菜单要定位的设置分区（旧分区 id，由设置页换算成新分类） */
@@ -94,8 +108,8 @@ export function MainPanelWindow({
   /** 各页面的滚动位置：切换模块再回来时保持原位（画板 104） */
   const scrollRef = useRef<HTMLDivElement>(null)
   const scrollPositions = useRef(new Map<MainPage, number>())
-  // 页面包含 fixed 弹窗，避免祖先 transform 改变弹窗的定位参照。
-  const pageMotion = useContentMotion(page, 220, 0, true)
+  // 页面包含 fixed 弹窗，避免祖先 transform 改变弹窗的定位参照；90ms 干脆过渡无拖沓感。
+  const pageMotion = useContentMotion(page, 90, 0, false)
   /** 设置 · 外观（画板 88）：列表密度与减少动效挂在 <html> 上；缩放由后端对 main 窗口 set_zoom */
   const cfg = useSettings()
   const cfgRef = useRef(cfg)
@@ -143,6 +157,27 @@ export function MainPanelWindow({
       }).catch((error) => console.error("记录上次访问的页面失败", error))
     }, 1000)
   }, [desktop, page, pageResolved])
+
+  useEffect(() => {
+    if (!pageResolved) return
+    const timer = window.setTimeout(() => {
+      const preloadRest = () => {
+        for (const [id, preload] of Object.entries(PAGE_PRELOADERS)) {
+          if (id !== page) preload()
+        }
+        const warmOrder: MainPage[] = ["agents", "gateway", "providers", "sessions", "automation", "skills", "settings"]
+        warmOrder.forEach((id, idx) => {
+          if (id !== page) window.setTimeout(() => prefetchPageData(id), 120 * (idx + 1))
+        })
+      }
+      if ("requestIdleCallback" in window) {
+        ;(window as Window & { requestIdleCallback: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback(preloadRest, { timeout: 1200 })
+      } else {
+        preloadRest()
+      }
+    }, 350)
+    return () => window.clearTimeout(timer)
+  }, [pageResolved])
 
   useEffect(() => () => {
     if (rememberTimer.current !== null) window.clearTimeout(rememberTimer.current)
@@ -327,6 +362,7 @@ export function MainPanelWindow({
                   active={page === SETTINGS_PAGE.id}
                   collapsed={collapsed}
                   onClick={() => navigate(SETTINGS_PAGE.id)}
+                  onPrefetch={() => { PAGE_PRELOADERS.settings(); prefetchPageData("settings") }}
                 />
               </>
             }
@@ -339,6 +375,7 @@ export function MainPanelWindow({
                 active={page === entry.id}
                 collapsed={collapsed}
                 onClick={() => navigate(entry.id)}
+                onPrefetch={() => { PAGE_PRELOADERS[entry.id](); prefetchPageData(entry.id) }}
               />
             ))}
           </Sidebar>
@@ -347,91 +384,126 @@ export function MainPanelWindow({
       >
           {/* 自带滚动的页面（Agent / 模型路由 / 供应商）用 flex-col + h-full 钉住可视区，外层不滚；
               其余页面用普通块级纵向滚动容器，不让 flex-col 压扁子内容。 */}
-          <div ref={scrollRef} data-panel-scroll className={cn(
-            "relative min-h-0 min-w-0 flex-1",
-            usesOwnScroll(page) ? "flex flex-col overflow-hidden" : "overflow-y-auto overflow-x-hidden",
-          )}>
+          <div
+            ref={scrollRef}
+            data-panel-scroll
+            style={usesOwnScroll(page) ? undefined : { scrollbarGutter: "stable" }}
+            className={cn(
+              "relative min-h-0 min-w-0 flex-1",
+              usesOwnScroll(page) ? "flex flex-col overflow-hidden" : "overflow-y-auto overflow-x-hidden",
+            )}
+          >
             <div ref={pageMotion} className={cn(
               usesOwnScroll(page) ? "flex h-full min-h-0 flex-1 flex-col overflow-hidden" : "min-w-0 px-0.5 pb-4 pt-0.5",
             )}>
-              {page === "island" && <IslandView />}
-              {page === "usage" && (
-                <UsageView
-                  active={panelActive}
-                  request={usageRequest}
-                  onOpenSession={(target) => {
-                    if (target) setSessionTarget({ ...target, nonce: Date.now() })
-                    navigate("sessions")
-                  }}
-                />
+              {visitedPages.current.has("island") && (
+                <div hidden={page !== "island"}><IslandView visible={page === "island"} /></div>
               )}
-              {page === "sessions" && (
-                <SessionsView
-                  active={panelActive}
-                  target={sessionTarget}
-                  onDrillUsage={(s) => {
-                    setUsageRequest({ search: s.session_id, range: { start: dateKey(new Date(s.first_ts)), end: dateKey(new Date(s.last_ts)) }, nonce: Date.now() })
-                    navigate("usage")
-                  }}
-                  onCreateAutomation={(session) => {
-                    setAutomationPrefill({ session, nonce: Date.now() })
-                    navigate("automation")
-                  }}
-                />
+              {visitedPages.current.has("usage") && (
+                <div hidden={page !== "usage"}>
+                  <UsageView
+                    active={page === "usage" && panelActive}
+                    visible={page === "usage"}
+                    request={usageRequest}
+                    onOpenSession={(target) => {
+                      if (target) setSessionTarget({ ...target, nonce: Date.now() })
+                      navigate("sessions")
+                    }}
+                  />
+                </div>
               )}
-              {page === "providers" && (
-                <ProvidersView
-                  accountTarget={accountTarget}
-                  onAccountTargetHandled={clearAccountTarget}
-                  onOpenPool={(poolSlug) => {
-                    setGatewayTarget({ tab: "pool", poolSlug: poolSlug ?? null, nonce: Date.now() })
-                    navigate("gateway")
-                  }}
-                />
+              {visitedPages.current.has("sessions") && (
+                <div hidden={page !== "sessions"}>
+                  <SessionsView
+                    active={page === "sessions" && panelActive}
+                    visible={page === "sessions"}
+                    target={sessionTarget}
+                    onDrillUsage={(s) => {
+                      setUsageRequest({ search: s.session_id, range: { start: dateKey(new Date(s.first_ts)), end: dateKey(new Date(s.last_ts)) }, nonce: Date.now() })
+                      navigate("usage")
+                    }}
+                    onCreateAutomation={(session) => {
+                      setAutomationPrefill({ session, nonce: Date.now() })
+                      navigate("automation")
+                    }}
+                  />
+                </div>
               )}
-              {checkinVisited.current && <div hidden={page !== "checkin"}><CheckinView active={page === "checkin" && panelActive} visible={page === "checkin"} /></div>}
-              {page === "agents" && (
-                <AgentsView
-                  onNavigate={navigate}
-                  onOpenPool={() => {
-                    setGatewayTarget({ tab: "pool", nonce: Date.now() })
-                    navigate("gateway")
-                  }}
-                />
+              {visitedPages.current.has("providers") && (
+                <div hidden={page !== "providers"} className={page === "providers" ? "flex h-full min-h-0 flex-1 flex-col overflow-hidden" : undefined}>
+                  <ProvidersView
+                    visible={page === "providers"}
+                    accountTarget={accountTarget}
+                    onAccountTargetHandled={clearAccountTarget}
+                    onOpenPool={(poolSlug) => {
+                      setGatewayTarget({ tab: "pool", poolSlug: poolSlug ?? null, nonce: Date.now() })
+                      navigate("gateway")
+                    }}
+                  />
+                </div>
               )}
-              {page === "gateway" && (
-                <GatewayView
-                  target={gatewayTarget}
-                  onTargetHandled={clearGatewayTarget}
-                  onNavigate={navigate}
-                  onOpenSettings={(section) => {
-                    setSettingsSection(section)
-                    setNavigationRequest((n) => n + 1)
-                    navigate("settings")
-                  }}
-                  onOpenConnection={(connectionId) => {
-                    navigate("providers")
-                    setAccountTarget({ connectionId: connectionId ?? null, nonce: Date.now() })
-                  }}
-                />
+              {visitedPages.current.has("checkin") && (
+                <div hidden={page !== "checkin"}><CheckinView active={page === "checkin" && panelActive} visible={page === "checkin"} /></div>
               )}
-              {page === "settings" && <SettingsPage section={settingsSection} navigationRequest={navigationRequest} onOpenSkills={() => navigate("skills")} />}
+              {visitedPages.current.has("agents") && (
+                <div hidden={page !== "agents"} className={page === "agents" ? "flex h-full min-h-0 flex-1 flex-col overflow-hidden" : undefined}>
+                  <AgentsView
+                    active={page === "agents" && panelActive}
+                    visible={page === "agents"}
+                    onNavigate={navigate}
+                    onOpenPool={() => {
+                      setGatewayTarget({ tab: "pool", nonce: Date.now() })
+                      navigate("gateway")
+                    }}
+                  />
+                </div>
+              )}
+              {visitedPages.current.has("gateway") && (
+                <div hidden={page !== "gateway"} className={page === "gateway" ? "flex h-full min-h-0 flex-1 flex-col overflow-hidden" : undefined}>
+                  <GatewayView
+                    active={page === "gateway" && panelActive}
+                    visible={page === "gateway"}
+                    target={gatewayTarget}
+                    onTargetHandled={clearGatewayTarget}
+                    onNavigate={navigate}
+                    onOpenSettings={(section) => {
+                      setSettingsSection(section)
+                      setNavigationRequest((n) => n + 1)
+                      navigate("settings")
+                    }}
+                    onOpenConnection={(connectionId) => {
+                      navigate("providers")
+                      setAccountTarget({ connectionId: connectionId ?? null, nonce: Date.now() })
+                    }}
+                  />
+                </div>
+              )}
+              {visitedPages.current.has("settings") && (
+                <div hidden={page !== "settings"}>
+                  <SettingsPage section={settingsSection} navigationRequest={navigationRequest} onOpenSkills={() => navigate("skills")} />
+                </div>
+              )}
               {/* 模块 E · 自动化 */}
-              {page === "automation" && (
-                <AutomationView
-                  active={panelActive}
-                  prefill={automationPrefill}
-                  target={automationTarget}
-                  onTargetHandled={clearAutomationTarget}
-                  onOpenSession={(platform, sessionId) => {
-                    setSessionTarget({ platform, sessionId, nonce: Date.now() })
-                    navigate("sessions")
-                  }}
-                  onOpenProviders={() => navigate("providers")}
-                />
+              {visitedPages.current.has("automation") && (
+                <div hidden={page !== "automation"}>
+                  <AutomationView
+                    active={page === "automation" && panelActive}
+                    visible={page === "automation"}
+                    prefill={automationPrefill}
+                    target={automationTarget}
+                    onTargetHandled={clearAutomationTarget}
+                    onOpenSession={(platform, sessionId) => {
+                      setSessionTarget({ platform, sessionId, nonce: Date.now() })
+                      navigate("sessions")
+                    }}
+                    onOpenProviders={() => navigate("providers")}
+                  />
+                </div>
               )}
               {/* 模块 F + M · 扩展与工具（Skills + MCP 工具） */}
-              {page === "skills" && <ExtensionsView active={panelActive} />}
+              {visitedPages.current.has("skills") && (
+                <div hidden={page !== "skills"}><ExtensionsView active={page === "skills" && panelActive} visible={page === "skills"} /></div>
+              )}
             </div>
           </div>
       </WindowShell>

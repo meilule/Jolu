@@ -48,17 +48,20 @@ test("所有图片型厂商标识都存在且是有效 SVG/PNG", () => {
   }
 })
 
-test("后端检测到的 18 家工具都有产品图标或平台图形", () => {
-  const specs = discoverySource.match(/const SPECS: \[Spec; 18\] = \[([\s\S]*?)\n\]/)?.[1]
+test("后端检测到的 20 家工具都有产品图标或平台图形", () => {
+  const specs = discoverySource.match(/const SPECS: \[Spec; 20\] = \[([\s\S]*?)\n\]/)?.[1]
   assert.ok(specs, "找不到 agent_discovery SPECS")
   const agents = [...specs.matchAll(/Spec \{ agent: "([^"]+)"/g)].map((m) => m[1])
-  assert.equal(agents.length, 18)
+  assert.equal(agents.length, 20)
 
   const productImages = new Set(objectKeys(badgeSource, "AGENT_IMAGES"))
   const platforms = new Set(objectKeys(badgeSource, "PLATFORM_OF"))
   for (const agent of agents) {
     assert.ok(productImages.has(agent) || platforms.has(agent), `${agent} 没有登记图标`)
   }
+  const openclawSvg = readFileSync(resolve(repo, "frontend/src/assets/agents/openclaw.svg"), "utf8")
+  assert.match(openclawSvg, /<svg[\s>]/)
+  assert.match(openclawSvg, /<title>OpenClaw<\/title>/)
 })
 
 test("OpenCode 不再退化为 OC 文本标", () => {

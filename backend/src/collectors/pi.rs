@@ -83,6 +83,8 @@ struct Usage {
     cache_read: Option<i64>,
     #[serde(default, rename = "cacheWrite")]
     cache_write: Option<i64>,
+    #[serde(default, rename = "cacheWrite1h")]
+    cache_write_1h: Option<i64>,
     #[serde(default)]
     reasoning: Option<i64>,
     #[serde(default, rename = "totalTokens")]
@@ -94,10 +96,11 @@ struct Usage {
 /// `6641 + 388 + 5888 = 12917`，明确为 `excludes_cache`（不能再扣一次 `cacheRead`）。
 /// 只有当 `totalTokens` 明确等于 `input + output + cacheWrite`（或旧格式缺 `totalTokens` 且 `input >= cacheRead`）时按 `includes_cache` 处理。
 fn pi_input_includes_cache(usage: &Usage) -> bool {
+    let cw = usage.cache_write.or(usage.cache_write_1h).filter(|v| *v >= 0).unwrap_or(0);
     match (usage.input, usage.output, usage.cache_read, usage.total_tokens) {
         (Some(i), Some(o), Some(r), Some(t)) if r > 0 => {
-            let excl = i + o + r + usage.cache_write.unwrap_or(0);
-            let incl = i + o + usage.cache_write.unwrap_or(0);
+            let excl = i + o + r + cw;
+            let incl = i + o + cw;
             if excl == t {
                 false
             } else {
@@ -212,7 +215,7 @@ fn scan(path: &Path) -> Option<(String, Option<String>, Totals)> {
                     sum.2 += v;
                     known.2 = true;
                 }
-                if let Some(v) = usage.cache_write {
+                if let Some(v) = usage.cache_write.or_else(|| usage.cache_write_1h.filter(|v| *v > 0)) {
                     sum.3 += v;
                     known.3 = true;
                 }
@@ -435,7 +438,8 @@ fn process_pi_line(
             let input = usage.input.filter(|v| *v >= 0);
             let output = usage.output.filter(|v| *v >= 0);
             let cache_read = usage.cache_read.filter(|v| *v >= 0);
-            let cache_write = usage.cache_write.filter(|v| *v >= 0);
+            let cache_write_1h = usage.cache_write_1h.filter(|v| *v > 0);
+            let cache_write = usage.cache_write.filter(|v| *v >= 0).or(cache_write_1h);
             let reasoning = usage.reasoning.filter(|v| *v >= 0);
             if [input, output, cache_read, cache_write, usage.total_tokens].iter().all(Option::is_none) {
                 return;
@@ -487,6 +491,7 @@ fn process_pi_line(
                 tool: None,
                 duration_ms,
                 first_token_ms: None,
+                cache_write_1h,
             });
         }
         _ => {}
@@ -886,6 +891,44 @@ mod tests {
 
         // 再次扫描保持幂等跳过
         assert_eq!(scan_usage(&mut db, &root).unwrap().0, 0);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn pi_extracts_cache_write_1h_and_falls_back_when_cache_write_absent() {
+        let root = std::env::temp_dir().join(format!("jolu-pi-cw1h-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join(".pi").join("agent").join("sessions").join("--proj--");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("2026-12-02T00-00-00-000Z_cw1h.jsonl"),
+            [
+                r#"{"type":"session","version":3,"id":"pi-cw1h","timestamp":"2026-12-02T00:00:00.000Z","cwd":"D:\\proj"}"#,
+                // 同时有 cacheWrite 和 cacheWrite1h
+                r#"{"type":"message","id":"a1","timestamp":"2026-12-02T00:00:02.000Z","message":{"role":"assistant","model":"claude-sonnet-4-6","usage":{"input":100,"output":20,"cacheRead":50,"cacheWrite":500,"cacheWrite1h":200,"totalTokens":670}}}"#,
+                // 缺 cacheWrite 但有 cacheWrite1h > 0：回退补齐 cache_write = cache_write_1h
+                r#"{"type":"message","id":"a2","timestamp":"2026-12-02T00:00:04.000Z","message":{"role":"assistant","model":"claude-sonnet-4-6","usage":{"input":100,"output":20,"cacheRead":0,"cacheWrite1h":300,"totalTokens":420}}}"#,
+                // cacheWrite1h = 0 不写入 1h 且不伪造 cache_write
+                r#"{"type":"message","id":"a3","timestamp":"2026-12-02T00:00:06.000Z","message":{"role":"assistant","model":"claude-sonnet-4-6","usage":{"input":100,"output":20,"cacheWrite1h":0,"totalTokens":120}}}"#,
+            ]
+            .join("\n"),
+        )
+        .unwrap();
+
+        let mut db = crate::db::open(Path::new(":memory:")).unwrap();
+        assert_eq!(scan_usage(&mut db, &root).unwrap().0, 3);
+
+        let fetch = |key: &str| -> (i64, i64, i64) {
+            db.query_row(
+                "SELECT cache_write_tokens, cache_write_known, cache_write_1h_tokens FROM requests WHERE dedup_key = ?1",
+                [key],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap()
+        };
+        assert_eq!(fetch("pi-cw1h:a1"), (500, 1, 200));
+        assert_eq!(fetch("pi-cw1h:a2"), (300, 1, 300));
+        assert_eq!(fetch("pi-cw1h:a3"), (0, 0, 0));
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

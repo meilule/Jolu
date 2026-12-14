@@ -98,13 +98,46 @@ fn agy_path() -> Option<PathBuf> {
     crate::agent_discovery::find_bin("agy", &home)
 }
 
+/// 优雅停止常驻 `agy acp --sandbox` 桥（供桌面端接入 / 后续官方多账号切号前调用）。
+#[allow(dead_code)]
+pub(crate) async fn shutdown_bridge() {
+    let mut slot = BRIDGE.lock().await;
+    if let Some(inner) = slot.take() {
+        inner.alive.store(false, Ordering::Relaxed);
+    }
+}
+
+/// 检测本机 `~/.gemini/config/config.json` 是否已启用指向本机网关的 Enterprise Gateway：
+/// 若已启用，`agy acp` 会读取该配置并失去 Google 登录或打回 Jolu 形成回环死循环。
+fn desktop_gateway_loopback_active() -> bool {
+    let Some(home) = crate::creds::home() else {
+        return false;
+    };
+    let path = crate::agents::wiring::antigravity_desktop::config_path(&home);
+    let Ok(Some(text)) = crate::steady::read_optional(&path) else {
+        return false;
+    };
+    crate::agents::wiring::antigravity_desktop::is_gateway_enabled(&text)
+        && crate::agents::wiring::antigravity_desktop::current_base(&text)
+            .is_some_and(|b| crate::agents::wiring::is_gateway_value(&b))
+}
+
 async fn spawn_bridge() -> Result<Arc<Inner>, String> {
+    if desktop_gateway_loopback_active() {
+        return Err("Antigravity 桌面端当前已接入 Jolu 网关（~/.gemini/config/config.json），期间基于本机登录的 Antigravity 订阅来源不可用，避免自调用死循环；请先断开桌面端接入后重试。".to_string());
+    }
     let exe = agy_path().ok_or_else(|| {
         "未找到 Antigravity 命令行工具 agy。请先安装 Antigravity 桌面端或命令行，再重试。".to_string()
     })?;
     let mut cmd = tokio::process::Command::new(&exe);
     cmd.arg("acp")
         .arg("--sandbox")
+        .env_remove("AGY_LLM_GATEWAY_URL")
+        .env_remove("AGY_LLM_GATEWAY_API_KEY")
+        .env_remove("AGY_LLM_GATEWAY_WIRE_PROTOCOL")
+        .env_remove("AGY_LLM_GATEWAY_MODELS")
+        .env_remove("AGY_LLM_GATEWAY_HEADERS")
+        .env_remove("AGY_LLM_GATEWAY_CA_CERT")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

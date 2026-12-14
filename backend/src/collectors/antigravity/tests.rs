@@ -560,3 +560,75 @@
         let second = effort::backfill_missing_effort(&mut conn).unwrap();
         assert_eq!(second, 0);
     }
+
+    #[test]
+    fn transcript_cache_write_flows_through_db_and_fallback_and_stays_none_when_absent() {
+        let dir = std::env::temp_dir().join(format!(
+            "jolu-antigravity-cw-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        let root_dir = dir.join(".gemini").join("antigravity");
+        let conv_dir = root_dir.join("conversations");
+        let log_db = root_dir.join("brain").join("conv-db").join(".system_generated").join("logs");
+        let log_fb = root_dir.join("brain").join("conv-fb").join(".system_generated").join("logs");
+        std::fs::create_dir_all(&conv_dir).unwrap();
+        std::fs::create_dir_all(&log_db).unwrap();
+        std::fs::create_dir_all(&log_fb).unwrap();
+
+        // 1) conversations/conv-db.db + transcript_full.jsonl：step 0 带 cache_write_tokens，step 1 不带
+        let conv_db = Connection::open(conv_dir.join("conv-db.db")).unwrap();
+        conv_db
+            .execute_batch("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB);")
+            .unwrap();
+        let meta0 = encode_step_metadata((1_795_620_000, 0), (1_795_620_002, 0), (1_795_620_005, 0), 1468, 1000, 200, 500, "resp-cw");
+        let meta1 = encode_step_metadata((1_795_620_010, 0), (1_795_620_012, 0), (1_795_620_015, 0), 1468, 800, 100, 300, "resp-nocw");
+        conv_db
+            .execute("INSERT INTO steps VALUES (0, 15, 3, ?1), (1, 15, 3, ?2)", params![meta0, meta1])
+            .unwrap();
+        drop(conv_db);
+        std::fs::write(
+            log_db.join("transcript_full.jsonl"),
+            concat!(
+                "{\"type\":\"PLANNER_RESPONSE\",\"step_index\":0,\"model\":\"claude-opus-4-6\",\"status\":\"DONE\",\"cache_write_tokens\":450}\n",
+                "{\"type\":\"PLANNER_RESPONSE\",\"step_index\":1,\"model\":\"claude-opus-4-6\",\"status\":\"DONE\"}\n",
+            ),
+        )
+        .unwrap();
+
+        // 2) 无 .db 回退路径：含仅 cache_write_tokens > 0 的 step、常规带 cache_write 的 step、以及缺省 step
+        std::fs::write(
+            log_fb.join("transcript_full.jsonl"),
+            concat!(
+                "{\"type\":\"PLANNER_RESPONSE\",\"step_index\":0,\"model\":\"claude-opus-4-6\",\"status\":\"DONE\",\"created_at\":\"2026-11-26T00:52:26+08:00\",\"input_tokens\":100,\"output_tokens\":50,\"cache_read_tokens\":200,\"cache_write_tokens\":300}\n",
+                "{\"type\":\"PLANNER_RESPONSE\",\"step_index\":1,\"model\":\"claude-opus-4-6\",\"status\":\"DONE\",\"created_at\":\"2026-11-26T00:53:00+08:00\",\"input_tokens\":0,\"output_tokens\":0,\"cache_read_tokens\":0,\"cache_write_tokens\":600}\n",
+                "{\"type\":\"PLANNER_RESPONSE\",\"step_index\":2,\"model\":\"claude-opus-4-6\",\"status\":\"DONE\",\"created_at\":\"2026-11-26T00:54:00+08:00\",\"input_tokens\":400,\"output_tokens\":100,\"cache_read_tokens\":500}\n",
+            ),
+        )
+        .unwrap();
+
+        let def = discover_roots(&dir)
+            .into_iter()
+            .find(|r| r.source_id == "native:antigravity:default")
+            .unwrap();
+        let mut dest = crate::db::open(Path::new(":memory:")).unwrap();
+        let (n, errs) = scan_root(&mut dest, &def).unwrap();
+        assert!(errs.is_empty(), "{errs:?}");
+        assert_eq!(n, 5);
+
+        let fetch = |key: &str| -> (i64, i64, i64) {
+            dest.query_row(
+                "SELECT cache_write_tokens, cache_write_known, total_tokens FROM requests WHERE dedup_key = ?1",
+                [key],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap()
+        };
+        assert_eq!(fetch("resp-cw"), (450, 1, 2150), "db 路径应采出 cache_write 并计入 total");
+        assert_eq!(fetch("resp-nocw"), (0, 0, 1200), "db 路径无 cache_write 保持未知不伪造 0");
+        assert_eq!(fetch("conv-fb:step:0"), (300, 1, 650), "fallback 路径应采出 cache_write 并计入 total");
+        assert_eq!(fetch("conv-fb:step:1"), (600, 1, 600), "仅 cache_write > 0 也视为有效记录");
+        assert_eq!(fetch("conv-fb:step:2"), (0, 0, 1000), "fallback 路径无 cache_write 保持未知");
+
+        let _ = std::fs::remove_dir_all(dir);
+    }

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react"
 import { Archive, ChevronRight, Database, Download, Info, Upload } from "lucide-react"
 import { useI18n } from "@/i18n"
 import { api, isTauri, type ImportPreviewDto, type ImportSummaryDto } from "@/lib/api"
+import { queryCache } from "@/lib/queryCache"
 import { settingsApi, type StorageCountsDto } from "@/lib/settingsApi"
 import { RETENTION_OPTIONS, formatBytes, formatCount, importCountsText, importDoneText } from "@/lib/settingsPage"
 import { useSettings } from "@/hooks/useSettings"
@@ -18,9 +19,11 @@ type Loaded<T> = { state: "loading" } | { state: "failed"; reason: string } | { 
 export function DataSection({ cfg, onOpenSkills }: { cfg: Cfg; onOpenSkills: () => void }) {
   const { t } = useI18n()
   const toast = useToast()
-  const [size, setSize] = useState<Loaded<number>>({ state: "loading" })
-  const [counts, setCounts] = useState<Loaded<StorageCountsDto>>({ state: "loading" })
-  const [dataPath, setDataPath] = useState<string | null>(null)
+  const cachedInfo = isTauri ? queryCache.get<{ path: string; size_bytes: number }>("settings:dataInfo") : null
+  const cachedCounts = isTauri ? queryCache.get<StorageCountsDto>("settings:storageCounts") : null
+  const [size, setSize] = useState<Loaded<number>>(() => cachedInfo ? { state: "ok", value: cachedInfo.size_bytes } : { state: "loading" })
+  const [counts, setCounts] = useState<Loaded<StorageCountsDto>>(() => cachedCounts ? { state: "ok", value: cachedCounts } : { state: "loading" })
+  const [dataPath, setDataPath] = useState<string | null>(() => cachedInfo?.path ?? null)
   const [dialog, setDialog] = useState<null | "export" | "cleanup">(null)
   // 选择文件并预览中 / 已有预览（确认前可重新选择文件）
   const [previewing, setPreviewing] = useState(false)
@@ -33,8 +36,8 @@ export function DataSection({ cfg, onOpenSkills }: { cfg: Cfg; onOpenSkills: () 
       setCounts({ state: "failed", reason: t("浏览器预览不读取本机数据") })
       return
     }
-    api.dataInfo().then((info) => { setSize({ state: "ok", value: info.size_bytes }); setDataPath(info.path) }, (reason) => setSize({ state: "failed", reason: String(reason) }))
-    settingsApi.storageCounts().then((value) => setCounts({ state: "ok", value }), (reason) => setCounts({ state: "failed", reason: String(reason) }))
+    api.dataInfo().then((info) => { queryCache.set("settings:dataInfo", info); setSize({ state: "ok", value: info.size_bytes }); setDataPath(info.path) }, (reason) => setSize({ state: "failed", reason: String(reason) }))
+    settingsApi.storageCounts().then((value) => { queryCache.set("settings:storageCounts", value); setCounts({ state: "ok", value }) }, (reason) => setCounts({ state: "failed", reason: String(reason) }))
   }, [t])
   useEffect(load, [load])
 

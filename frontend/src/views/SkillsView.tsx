@@ -30,13 +30,13 @@ function errorText(reason: unknown): string {
 /**
  * Skills 管理（R1-11 / R1-30 / R1-31）：按供应商浏览本机 Skills，查看详情与文件、新建 / 编辑、导入、复制、启停与移除。
  */
-export function SkillsView({ active }: { active: boolean }) {
+export function SkillsView({ active, visible: pageVisible = active }: { active: boolean; visible?: boolean }) {
   const { t } = useI18n()
   const toast = useToast()
   const [platform, setPlatform] = useState("claude")
   const [data, setData] = useState<SkillsOverviewDto | null>(() => queryCache.get("skills:claude"))
   const [scanning, setScanning] = useState(false)
-  const [loading, setLoading] = useState(true)
+  const [loading, setLoading] = useState(() => !queryCache.get("skills:claude"))
   const [error, setError] = useState<string | null>(null)
   const [tick, setTick] = useState(0)
   const [force, setForce] = useState(false)
@@ -59,7 +59,8 @@ export function SkillsView({ active }: { active: boolean }) {
   useEffect(() => {
     if (!active) return
     let stale = false
-    setLoading(true)
+    const cached = queryCache.get<SkillsOverviewDto>(`skills:${platform}`)
+    if (!cached) setLoading(true)
     const load = isTauri ? skillsApi.overview(platform, force) : Promise.resolve(demoSkillsOverview(platform))
     setForce(false)
     load.then((value) => {
@@ -67,6 +68,13 @@ export function SkillsView({ active }: { active: boolean }) {
       queryCache.set(`skills:${platform}`, value)
       setData(value)
       setError(null)
+      if (isTauri && value.platforms.length > 0) {
+        for (const p of value.platforms) {
+          if (p.id !== platform && !queryCache.get(`skills:${p.id}`)) {
+            void skillsApi.overview(p.id, false).then((other) => queryCache.set(`skills:${p.id}`, other)).catch(() => {})
+          }
+        }
+      }
     }, (reason: unknown) => !stale && setError(errorText(reason))).finally(() => { if (!stale) { setLoading(false); setScanning(false) } })
     return () => { stale = true }
   }, [platform, tick, active])
@@ -87,8 +95,9 @@ export function SkillsView({ active }: { active: boolean }) {
   const contentMotion = useContentMotion(`${mode.kind}-${platform}-${!!data}`)
 
   const changePlatform = (next: string) => {
-    setData(queryCache.get<SkillsOverviewDto>(`skills:${next}`))
-    setLoading(true)
+    const cached = queryCache.get<SkillsOverviewDto>(`skills:${next}`)
+    setData(cached)
+    setLoading(!cached)
     setError(null)
     setPlatform(next)
     setSelected(new Set())
@@ -231,7 +240,7 @@ export function SkillsView({ active }: { active: boolean }) {
 
   return (
     <div ref={contentMotion} className="flex w-full flex-col gap-3.5">
-      <PageActions active={active}>
+      <PageActions active={pageVisible}>
         <Button kind="ghost" size="sm" icon="refresh" loading={scanning} disabled={scanning} onClick={rescan}>
           {t("扫描目录")}
         </Button>

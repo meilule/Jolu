@@ -138,3 +138,9 @@ pub(crate) fn set_appearance_preferences(app: tauri::AppHandle, zoom: u16, densi
     }
     Ok(next)
 }
+
+/// 将主窗口恢复为与启动画面一致的标准尺寸（默认 1280 × 720，小屏自适应）并居中，清空旧自定义尺寸记忆。
+#[tauri::command]
+pub(crate) fn reset_main_window_size(app: tauri::AppHandle) -> Result<(u32, u32), String> {
+    crate::app::windows::reset_main_window_size(&app)
+}

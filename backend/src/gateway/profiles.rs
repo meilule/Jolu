@@ -217,7 +217,9 @@ pub(crate) fn get(conn: &Connection, name: &str) -> Result<Option<Profile>, Stri
 pub(crate) fn capture_extras(conn: &Connection, default_connection: Option<String>, now_ms: i64) -> ProfileExtras {
     let mut agents = BTreeMap::new();
     for agent in crate::gateway::wiring::agents() {
-        let Some(applied) = crate::gateway::wiring_store::load(conn, agent).filter(|r| r.state == "wired").and_then(|r| r.applied()) else { continue };
+        let Some(applied) = crate::gateway::wiring_store::load(conn, agent)
+            .filter(|r| r.state == "wired" && !r.is_direct())
+            .and_then(|r| r.applied()) else { continue };
         let extras = AgentExtras { subagent_model: applied.subagent_model, tiers: applied.tiers };
         if extras != AgentExtras::default() {
             agents.insert(agent.to_string(), extras);
@@ -250,6 +252,9 @@ pub(crate) fn capture_current(conn: &Connection) -> Result<AgentModels, String> 
     for row in rows {
         let (agent, _state, applied_json) = row.map_err(|error| error.to_string())?;
         let Ok(applied) = serde_json::from_str::<Value>(&applied_json) else { continue };
+        if applied.get("wiring_mode").and_then(Value::as_str) == Some("direct") {
+            continue;
+        }
         let Some(model) = applied.get("model").and_then(Value::as_str).filter(|m| !m.trim().is_empty()) else {
             continue;
         };

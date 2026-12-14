@@ -1,7 +1,8 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import {
-  activityFromLog, countByRequest, dayKey, emptyActivity, formatDuration, modelPart, nextTickAt, onEnd, onStart, onTick,
+  activityFromLog, countByRequest, dayKey, emptyActivity, filterGatewayWiredAgents, formatDuration,
+  isGatewayActivityActive, modelPart, nextTickAt, onEnd, onStart, onTick,
   OK_HOLD_MS, rejectReason, REJECT_HOLD_MS, STALE_IN_FLIGHT_MS,
 } from "./gatewayActivity.ts"
 
@@ -158,4 +159,102 @@ test("今日经网关被截断时显示为下限，跨零点后清掉", async ()
   assert.equal(todayTotalText(s), "≥5 次", "新到的结束事件不能把下限标记弄丢")
   s = onTick(s, T0 + 86_400_000)
   assert.equal(todayTotalText(s), "0 次")
+})
+
+test("R5.1：胶囊灵动岛 wiredAgents 剔除原生直连，保留 Relay 与 DirectBridge，且未开路由总开关但桥接运行时激活活动订阅", () => {
+  assert.equal(isGatewayActivityActive({ mode: "observe", enabled: false, bridge_active: false }), false)
+  assert.equal(isGatewayActivityActive({ mode: "observe", enabled: false, bridge_active: true }), true)
+  assert.equal(isGatewayActivityActive({ mode: "relay", enabled: true, bridge_active: false }), true)
+
+  const status = {
+    mode: "observe",
+    enabled: false,
+    port: 18731,
+    bridge_active: true,
+    bridge_port: 18731,
+    wiring: [
+      {
+        agent: "claude-code",
+        wired: true,
+        wiring_mode: "direct",
+        is_direct_wired: true,
+        is_native_direct: true,
+        direct_transport: "native",
+        direct_connection_id: "c-native",
+      },
+      {
+        agent: "gemini",
+        wired: false,
+        drift: "credential_outdated",
+        direct_connection_id: "c-native-2",
+        direct_kind: "api",
+      },
+      {
+        agent: "codex",
+        wired: true,
+        wiring_mode: "direct_bridge",
+        is_direct_wired: true,
+        is_direct_bridge: true,
+        direct_transport: "bridge",
+        direct_connection_id: "c-bridge",
+        direct_caller_protocol: "openai_responses",
+        direct_upstream_protocol: "openai",
+      },
+      {
+        agent: "opencode",
+        wired: true,
+        wiring_mode: "relay",
+        is_relay_wired: true,
+      },
+    ],
+  }
+  const activity = {
+    lastByAgent: {
+      codex: { source: "c-bridge", model: "gpt-5", ts: 200, ok: true, durationMs: 100, statusCode: 200 },
+      opencode: { source: "zhipu", model: "glm-4.6", ts: 100, ok: true, durationMs: 120, statusCode: 200 },
+    },
+  }
+  const list = filterGatewayWiredAgents(status, activity)
+  assert.deepEqual(list.map((w) => w.agent), ["codex", "opencode"])
+})
+
+test("R5.1 边界：仅原生直连 / 仅 DirectBridge / 两者并存时的活动订阅与 wiredAgents 过滤", () => {
+  const activity = { lastByAgent: {} }
+
+  // 1. 仅原生直连（含已漂移的原生直连）：不激活网关活动订阅，且 wiredAgents 为空
+  const nativeOnlyStatus = {
+    mode: "observe",
+    enabled: false,
+    bridge_active: false,
+    wiring: [
+      { agent: "claude-code", wired: true, wiring_mode: "direct", is_direct_wired: true, is_native_direct: true, direct_transport: "native", direct_connection_id: "c1" },
+      { agent: "codex", wired: false, drift: "changed", direct_connection_id: "c2", direct_kind: "api" },
+    ],
+  }
+  assert.equal(isGatewayActivityActive(nativeOnlyStatus), false)
+  assert.deepEqual(filterGatewayWiredAgents(nativeOnlyStatus, activity), [])
+
+  // 2. 仅 DirectBridge：bridge_active=true 时激活订阅，wiredAgents 仅含 DirectBridge
+  const bridgeOnlyStatus = {
+    mode: "observe",
+    enabled: false,
+    bridge_active: true,
+    bridge_port: 18731,
+    wiring: [
+      { agent: "codex", wired: true, wiring_mode: "direct_bridge", is_direct_wired: true, is_direct_bridge: true, direct_transport: "bridge", direct_caller_protocol: "openai_responses", direct_upstream_protocol: "openai", direct_connection_id: "c-b" },
+    ],
+  }
+  assert.equal(isGatewayActivityActive(bridgeOnlyStatus), true)
+  assert.deepEqual(filterGatewayWiredAgents(bridgeOnlyStatus, activity).map((w) => w.agent), ["codex"])
+
+  // 3. 原生直连 + DirectBridge 并存：仅 DirectBridge 进入 wiredAgents
+  const mixedStatus = {
+    mode: "observe",
+    enabled: false,
+    bridge_active: true,
+    bridge_port: 18731,
+    wiring: [...nativeOnlyStatus.wiring, ...bridgeOnlyStatus.wiring],
+  }
+  assert.equal(isGatewayActivityActive(mixedStatus), true)
+  assert.deepEqual(filterGatewayWiredAgents(mixedStatus, activity).map((w) => w.agent), ["codex"])
 })

@@ -28,7 +28,9 @@ const SEARCH: &str = "web_search";
 /// 上游自己会执行 `web_search`：OpenAI 官方 API、Codex / OpenCode（ChatGPT）订阅、Grok 订阅（xAI Responses）。
 pub(crate) fn upstream_runs_web_search(entry: &super::route::PoolEntry) -> bool {
     if entry.kind == "api" {
-        entry.protocol == "openai" && super::responses_chat::serves_responses(entry.base_url.as_deref())
+        entry.supports("openai_responses")
+            || (entry.supports("openai")
+                && super::responses_chat::serves_responses(entry.protocol_url("openai").as_deref()))
     } else {
         matches!(entry.platform.as_str(), "codex" | "opencode" | "grok")
     }
@@ -545,7 +547,7 @@ mod tests {
     fn native_upstreams_keep_their_own_web_search() {
         let entry = |kind: &str, platform: &str, protocol: &str, base: Option<&str>| super::super::route::PoolEntry {
             connection_id: "c".into(), slug: "s".into(), name: "n".into(), platform: platform.into(), kind: kind.into(),
-            protocol: protocol.into(), base_url: base.map(str::to_string), secret: None, account_fp: None, model: None,
+            protocol: protocol.into(), supported_protocols: vec![protocol.into()], protocol_urls: HashMap::new(), base_url: base.map(str::to_string), secret: None, account_fp: None, model: None,
             status: "connected".into(), unredacted: false,
         };
         assert!(upstream_runs_web_search(&entry("api", "openai", "openai", Some("https://api.openai.com/v1"))));
@@ -554,5 +556,20 @@ mod tests {
         assert!(!upstream_runs_web_search(&entry("api", "custom", "openai", Some("https://api.deepseek.com"))));
         assert!(!upstream_runs_web_search(&entry("api", "custom", "anthropic", Some("https://api.openai.com/v1"))));
         assert!(!upstream_runs_web_search(&entry("auth", "workbuddy", "openai", None)));
+
+        let mut resp_entry = entry("api", "custom", "openai", Some("https://relay.example.com/v1"));
+        resp_entry.supported_protocols = vec!["openai".into(), "openai_responses".into()];
+        assert!(
+            upstream_runs_web_search(&resp_entry),
+            "显式支持 openai_responses 的中转站应原生透传 web_search，不改写为 function"
+        );
+
+        let mut url_entry = entry("api", "custom", "anthropic", Some("https://anth.example.com"));
+        url_entry.supported_protocols = vec!["anthropic".into(), "openai".into()];
+        url_entry.protocol_urls.insert("openai".into(), "https://api.openai.com/v1".into());
+        assert!(
+            upstream_runs_web_search(&url_entry),
+            "多协议条目在 openai 协议覆盖地址指向 api.openai.com 时应原生执行 web_search"
+        );
     }
 }

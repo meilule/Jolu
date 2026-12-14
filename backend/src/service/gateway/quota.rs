@@ -95,6 +95,9 @@ mod tests {
             kind: kind.into(),
             secret: secret.map(str::to_string),
             base_url: None,
+            protocol: None,
+            supported_protocols: Vec::new(),
+            protocol_urls: std::collections::HashMap::new(),
             model: None,
             quota_extras: None,
         }

@@ -2,7 +2,7 @@
 
 use tauri::{Emitter, Manager};
 
-use crate::app::state::{with_database, with_reader, Cfg, Db, DbRead};
+use crate::app::state::{with_app_database, with_app_reader, with_database, with_reader, Cfg, Db, DbRead};
 use crate::{agent_discovery, agent_update, agent_version, wsl_probe};
 
 /// 各 agent CLI 的版本、官方最新版本对比与更新方式。
@@ -86,12 +86,10 @@ pub(crate) struct WslWiringState {
 #[tauri::command]
 pub(crate) async fn wsl_wiring_state(app: tauri::AppHandle, distro: String) -> Result<WslWiringState, String> {
     let probe_distro = distro.clone();
-    let net = tauri::async_runtime::spawn_blocking(move || crate::gateway::wiring_wsl::probe_net(&probe_distro)).await.map_err(|e| e.to_string())?;
-    let rows = {
-        let state = app.state::<Db>();
-        let conn = state.0.lock().map_err(|_| "数据库不可用".to_string())?;
-        crate::gateway::wiring_wsl::list(&conn)
-    };
+    let net = tauri::async_runtime::spawn_blocking(move || crate::gateway::wiring_wsl::probe_net(&probe_distro))
+        .await
+        .map_err(|e| e.to_string())?;
+    let rows = with_app_reader(&app, |conn| Ok(crate::gateway::wiring_wsl::list(conn))).await?;
     let (net, net_error) = match net { Ok(net) => (Some(net), None), Err(error) => (None, Some(error)) };
     Ok(WslWiringState {
         net,
@@ -150,23 +148,29 @@ pub(crate) async fn wsl_wire(app: tauri::AppHandle, distro: String, agent: Strin
 }
 
 #[tauri::command]
-pub(crate) fn wsl_unwire(app: tauri::AppHandle, distro: String, agent: String) -> Result<String, String> {
-    let backup = custom_backup_dir(&app)?;
-    let state = app.state::<Db>();
-    let conn = state.0.lock().map_err(|_| "数据库不可用".to_string())?;
-    let (changed, key) = crate::cli_switch::with_switch(|| crate::gateway::wiring_wsl::unwire(&conn, &distro, &agent, &backup))?;
-    if let Some(key) = key {
-        let _ = crate::gateway::access::client_key_revoke(&conn, &key);
-    }
-    drop(conn);
-    let _ = app.emit(crate::events::GATEWAY_WIRING_CHANGED, ());
-    Ok(if changed { format!("已断开并还原 WSL「{distro}」里的 {agent}") } else { format!("WSL「{distro}」里的 {agent} 已不是 Jolu 写的地址，只清掉了接线记录") })
+pub(crate) async fn wsl_unwire(app: tauri::AppHandle, distro: String, agent: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let backup = custom_backup_dir(&app)?;
+        let state = app.state::<Db>();
+        let conn = state.0.lock().map_err(|_| "数据库不可用".to_string())?;
+        let (changed, key) = crate::cli_switch::with_switch(|| crate::gateway::wiring_wsl::unwire(&conn, &distro, &agent, &backup))?;
+        if let Some(key) = key {
+            let _ = crate::gateway::access::client_key_revoke(&conn, &key);
+        }
+        drop(conn);
+        let _ = app.emit(crate::events::GATEWAY_WIRING_CHANGED, ());
+        Ok(if changed { format!("已断开并还原 WSL「{distro}」里的 {agent}") } else { format!("WSL「{distro}」里的 {agent} 已不是 Jolu 写的地址，只清掉了接线记录") })
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// 接线前的提醒（只读）：比如 Claude Code 同时设了顶层 model 与 env.ANTHROPIC_MODEL。
 #[tauri::command]
-pub(crate) fn gateway_wiring_preflight(agent: String) -> Vec<String> {
-    crate::gateway::wiring::preflight_notices(&agent)
+pub(crate) async fn gateway_wiring_preflight(agent: String) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::gateway::wiring::preflight_notices(&agent))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// 接线改动预览（F6，画板 V5-1 / V5-2）：已接入时给「Jolu 改了什么」，接入前给「将要写成什么」。
@@ -189,97 +193,355 @@ pub(crate) async fn gateway_wiring_preview(
 /// Claude Code 长对话压缩（B5，画板 V5-1「高级」）：`""` 默认 272K、`"full"` 完整窗口、其余为自定义大小。
 /// 保存后若 Claude Code 已接入，按新设置重写 `CLAUDE_CODE_AUTO_COMPACT_WINDOW`。
 #[tauri::command]
-pub(crate) fn gateway_long_context_set(app: tauri::AppHandle, value: String) -> Result<String, String> {
-    let value = value.trim().to_string();
-    let normalized = match value.to_ascii_lowercase().as_str() {
-        "" | "default" => String::new(),
-        "full" => "full".to_string(),
-        other => {
-            crate::gateway::escape::parse_tokens(other).ok_or("长对话大小写成 272k、1M 或 400000 这样的格式")?;
-            value.clone()
+pub(crate) async fn gateway_long_context_set(app: tauri::AppHandle, value: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let value = value.trim().to_string();
+        let normalized = match value.to_ascii_lowercase().as_str() {
+            "" | "default" => String::new(),
+            "full" => "full".to_string(),
+            other => {
+                crate::gateway::escape::parse_tokens(other).ok_or("长对话大小写成 272k、1M 或 400000 这样的格式")?;
+                value.clone()
+            }
+        };
+        app.state::<Cfg>().0.try_update(|settings| settings.claude_long_context = normalized.clone())?;
+        let record = app
+            .state::<Db>()
+            .0
+            .lock()
+            .ok()
+            .and_then(|conn| crate::gateway::wiring_store::load(&conn, "claude-code"))
+            .filter(|record| record.state == "wired");
+        let is_direct_bridge = record.as_ref().is_some_and(|r| r.is_direct_bridge());
+        let direct_conn_id = record
+            .as_ref()
+            .filter(|r| r.is_direct())
+            .and_then(|r| r.applied())
+            .filter(|a| a.direct_kind.as_deref() != Some("auth"))
+            .and_then(|a| a.connection_id);
+        let applied = record.as_ref().and_then(|r| r.applied());
+        match (applied, direct_conn_id) {
+            (Some(applied), Some(conn_id)) if applied.model.is_some() || is_direct_bridge => {
+                crate::gateway::direct_ops::wire_direct(
+                    &app,
+                    "claude-code",
+                    &conn_id,
+                    applied.model.as_deref(),
+                    applied.subagent_model.as_deref(),
+                    applied.tiers.as_ref(),
+                )?;
+                crate::gateway::runtime_state::invalidate_global();
+                let _ = app.emit(crate::events::GATEWAY_WIRING_CHANGED, ());
+                Ok(if is_direct_bridge {
+                    "已保存，并已更新 Claude Code 单连接路由配置"
+                } else {
+                    "已保存，并已更新 Claude Code 直连配置"
+                }
+                .into())
+            }
+            (Some(applied), None) if applied.model.is_some() => {
+                gateway_wiring_set_inner(&app, "claude-code".into(), true, applied.model.as_deref(), applied.subagent_model.as_deref(), applied.tiers.as_ref())?;
+                let _ = app.emit(crate::events::GATEWAY_WIRING_CHANGED, ());
+                Ok("已保存，并已更新 Claude Code 的配置".into())
+            }
+            _ => Ok("已保存；下次接入 Claude Code 时生效".into()),
         }
-    };
-    app.state::<Cfg>().0.try_update(|settings| settings.claude_long_context = normalized.clone())?;
-    let applied = app
-        .state::<Db>()
-        .0
-        .lock()
-        .ok()
-        .and_then(|conn| crate::gateway::wiring_store::load(&conn, "claude-code"))
-        .filter(|record| record.state == "wired")
-        .and_then(|record| record.applied());
-    match applied {
-        Some(applied) if applied.model.is_some() => {
-            gateway_wiring_set_inner(&app, "claude-code".into(), true, applied.model.as_deref(), applied.subagent_model.as_deref(), applied.tiers.as_ref())?;
-            let _ = app.emit(crate::events::GATEWAY_WIRING_CHANGED, ());
-            Ok("已保存，并已更新 Claude Code 的配置".into())
-        }
-        _ => Ok("已保存；下次接入 Claude Code 时生效".into()),
-    }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Claude Code 新会话默认思考强度（`effortLevel`）：`""` / `"default"` 默认不覆盖，其余为 `low` / `medium` / `high` / `xhigh` / `max`。
 /// 保存后若 Claude Code 已接入，立即同步写入 `~/.claude/settings.json`。
 #[tauri::command]
-pub(crate) fn gateway_effort_level_set(app: tauri::AppHandle, value: String) -> Result<String, String> {
-    let normalized = match value.trim().to_ascii_lowercase().as_str() {
-        "" | "default" => String::new(),
-        other if crate::gateway::wiring_store::CLAUDE_EFFORTS.contains(&other) => other.to_string(),
-        other => {
-            return Err(format!(
-                "不支持的思考强度「{other}」，可选：默认 / {}",
-                crate::gateway::wiring_store::CLAUDE_EFFORTS.join(" / ")
-            ));
+pub(crate) async fn gateway_effort_level_set(app: tauri::AppHandle, value: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let normalized = match value.trim().to_ascii_lowercase().as_str() {
+            "" | "default" => String::new(),
+            other if crate::gateway::wiring_store::CLAUDE_EFFORTS.contains(&other) => other.to_string(),
+            other => {
+                return Err(format!(
+                    "不支持的思考强度「{other}」，可选：默认 / {}",
+                    crate::gateway::wiring_store::CLAUDE_EFFORTS.join(" / ")
+                ));
+            }
+        };
+        app.state::<Cfg>()
+            .0
+            .try_update(|settings| settings.claude_effort_level = normalized.clone())?;
+        let record = app
+            .state::<Db>()
+            .0
+            .lock()
+            .ok()
+            .and_then(|conn| crate::gateway::wiring_store::load(&conn, "claude-code"))
+            .filter(|record| record.state == "wired");
+        let direct_conn_id = record
+            .as_ref()
+            .filter(|r| r.is_direct())
+            .and_then(|r| r.applied())
+            .filter(|a| a.direct_kind.as_deref() != Some("auth"))
+            .and_then(|a| a.connection_id);
+        let is_direct = record.as_ref().is_some_and(|r| r.is_direct());
+        let is_direct_bridge = record.as_ref().is_some_and(|r| r.is_direct_bridge());
+        let applied = record.as_ref().and_then(|r| r.applied());
+        match (applied, is_direct, direct_conn_id) {
+            (Some(applied), true, Some(conn_id)) => {
+                crate::gateway::direct_ops::wire_direct(
+                    &app,
+                    "claude-code",
+                    &conn_id,
+                    applied.model.as_deref(),
+                    applied.subagent_model.as_deref(),
+                    applied.tiers.as_ref(),
+                )?;
+                crate::gateway::runtime_state::invalidate_global();
+                let _ = app.emit(crate::events::GATEWAY_WIRING_CHANGED, ());
+                Ok(if is_direct_bridge {
+                    "已保存，并已更新 Claude Code 单连接路由配置"
+                } else {
+                    "已保存，并已更新 Claude Code 直连配置"
+                }
+                .into())
+            }
+            (Some(_), true, None) => Ok("已保存；直连订阅模式沿用官方默认强度设置".into()),
+            (Some(applied), false, _) => {
+                gateway_wiring_set_inner(
+                    &app,
+                    "claude-code".into(),
+                    true,
+                    applied.model.as_deref(),
+                    applied.subagent_model.as_deref(),
+                    applied.tiers.as_ref(),
+                )?;
+                let _ = app.emit(crate::events::GATEWAY_WIRING_CHANGED, ());
+                Ok("已保存，并已更新 Claude Code 的配置".into())
+            }
+            _ => Ok("已保存；下次接入 Claude Code 时生效".into()),
         }
-    };
-    app.state::<Cfg>()
-        .0
-        .try_update(|settings| settings.claude_effort_level = normalized.clone())?;
-    let applied = app
-        .state::<Db>()
-        .0
-        .lock()
-        .ok()
-        .and_then(|conn| crate::gateway::wiring_store::load(&conn, "claude-code"))
-        .filter(|record| record.state == "wired")
-        .and_then(|record| record.applied());
-    match applied {
-        Some(applied) => {
-            gateway_wiring_set_inner(
-                &app,
-                "claude-code".into(),
-                true,
-                applied.model.as_deref(),
-                applied.subagent_model.as_deref(),
-                applied.tiers.as_ref(),
-            )?;
-            let _ = app.emit(crate::events::GATEWAY_WIRING_CHANGED, ());
-            Ok("已保存，并已更新 Claude Code 的配置".into())
-        }
-        None => Ok("已保存；下次接入 Claude Code 时生效".into()),
-    }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
-/// 接线记录里实际写入的模型配置（Claude Code 的主模型、子代理、档位），给接线弹窗回填。
+/// 接线记录里实际写入的模型与模式配置（回填「接入设置」与直连状态）。
 #[derive(serde::Serialize)]
 pub(crate) struct WiringAppliedView {
     model: Option<String>,
     subagent_model: Option<String>,
     tiers: Option<crate::gateway::wiring_store::TierModels>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wiring_mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    direct_connection_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    direct_connection_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    direct_kind: Option<String>,
 }
 
-#[tauri::command]
-pub(crate) fn gateway_wiring_applied(app: tauri::AppHandle, agent: String) -> Result<Option<WiringAppliedView>, String> {
-    let db = app.state::<Db>();
-    let conn = db.0.lock().map_err(|_| "数据库不可用".to_string())?;
-    Ok(crate::gateway::wiring_store::load(&conn, &agent)
+fn wiring_applied_from_conn(conn: &rusqlite::Connection, agent: &str) -> Option<WiringAppliedView> {
+    crate::gateway::wiring_store::load(conn, agent)
         .filter(|record| record.state == "wired")
-        .and_then(|record| record.applied())
-        .map(|applied| WiringAppliedView { model: applied.model, subagent_model: applied.subagent_model, tiers: applied.tiers }))
+        .and_then(|record| {
+            let wiring_mode = if record.is_direct_bridge() {
+                "direct_bridge"
+            } else if record.is_direct() {
+                "direct"
+            } else {
+                "relay"
+            };
+            record.applied().map(|applied| WiringAppliedView {
+                model: applied.model,
+                subagent_model: applied.subagent_model,
+                tiers: applied.tiers,
+                wiring_mode: Some(wiring_mode.to_string()),
+                direct_connection_id: applied.connection_id,
+                direct_connection_name: applied.connection_name,
+                direct_kind: applied.direct_kind,
+            })
+        })
+}
+
+/// 单个可直连 Agent 的预热快照（候选列表 + 已应用配置，单次并发读返回）。
+#[derive(serde::Serialize)]
+pub(crate) struct DirectAgentSnapshot {
+    candidates: Vec<crate::agents::wiring::direct::DirectCandidate>,
+    applied: Option<WiringAppliedView>,
 }
 
 #[tauri::command]
-pub(crate) fn gateway_wiring_set(
+pub(crate) async fn gateway_wiring_applied(
+    app: tauri::AppHandle,
+    agent: String,
+) -> Result<Option<WiringAppliedView>, String> {
+    if let Some(reader) = app.try_state::<DbRead>() {
+        with_reader(reader.0.clone(), move |conn| Ok(wiring_applied_from_conn(conn, &agent))).await
+    } else {
+        let db = app.state::<Db>().0.clone();
+        with_database(db, move |conn| Ok(wiring_applied_from_conn(conn, &agent))).await
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn agent_direct_candidates(
+    app: tauri::AppHandle,
+    agent: String,
+) -> Result<Vec<crate::agents::wiring::direct::DirectCandidate>, String> {
+    if let Some(reader) = app.try_state::<DbRead>() {
+        with_reader(reader.0.clone(), move |conn| {
+            Ok(crate::agents::wiring::direct::direct_candidates(conn, &agent))
+        })
+        .await
+    } else {
+        let db = app.state::<Db>().0.clone();
+        with_database(db, move |conn| {
+            Ok(crate::agents::wiring::direct::direct_candidates(conn, &agent))
+        })
+        .await
+    }
+}
+
+/// 批量预热多个直连 Agent 的候选来源与已写入配置：单次 SQLite WAL 并发读，消除首次点击切换抖动。
+#[tauri::command]
+pub(crate) async fn agent_direct_prefetch(
+    app: tauri::AppHandle,
+    agents: Vec<String>,
+) -> Result<std::collections::HashMap<String, DirectAgentSnapshot>, String> {
+    let build = move |conn: &rusqlite::Connection| {
+        let mut by_agent = crate::agents::wiring::direct_bridge::direct_candidates_batch(conn, &agents);
+        let mut out = std::collections::HashMap::with_capacity(agents.len());
+        for agent in agents {
+            let candidates = by_agent.remove(&agent).unwrap_or_default();
+            let applied = wiring_applied_from_conn(conn, &agent);
+            out.insert(agent, DirectAgentSnapshot { candidates, applied });
+        }
+        Ok(out)
+    };
+    if let Some(reader) = app.try_state::<DbRead>() {
+        with_reader(reader.0.clone(), build).await
+    } else {
+        let db = app.state::<Db>().0.clone();
+        with_database(db, move |conn| build(conn)).await
+    }
+}
+
+/// Agent 页单次 WAL 并发快照：把状态、模型目录、路由组、预设、路由计数、自定义工具与全部直连候选一次返回。
+#[derive(serde::Serialize)]
+pub(crate) struct AgentsCoreSnapshot {
+    status: crate::service::gateway::status::GatewayStatus,
+    catalog: Vec<crate::gateway::catalog::CatalogModel>,
+    groups: Vec<crate::gateway::routing_groups::RoutingGroup>,
+    profiles: Vec<crate::gateway::profiles::Profile>,
+    routes_by_agent: Option<std::collections::BTreeMap<String, i64>>,
+    customs: Vec<crate::custom_agents::CustomAgentView>,
+    direct_snapshots: std::collections::HashMap<String, DirectAgentSnapshot>,
+    claude_applied: Option<WiringAppliedView>,
+    long_context: String,
+    effort_level: String,
+}
+
+#[tauri::command]
+pub(crate) async fn agents_core_snapshot(
+    app: tauri::AppHandle,
+    direct_agents: Vec<String>,
+) -> Result<AgentsCoreSnapshot, String> {
+    let settings = app.state::<Cfg>().0.get();
+    let long_context = settings.claude_long_context.clone();
+    let effort_level = settings.claude_effort_level.clone();
+    let app_handle = app.clone();
+    with_app_reader(&app, move |conn| {
+        let status = crate::service::gateway::status::status(&settings, conn);
+        let catalog = crate::commands::routing::build_catalog_on_conn(&app_handle, conn)?;
+        let groups = crate::gateway::routing_groups::list(conn).unwrap_or_default();
+        let profiles = crate::gateway::profiles::list(conn).unwrap_or_default();
+        let routes_by_agent = crate::commands::routing::build_day_overview_on_conn(conn, None)
+            .ok()
+            .map(|d| d.by_agent);
+        let customs = crate::custom_agents::list(conn)
+            .unwrap_or_default()
+            .iter()
+            .map(crate::custom_agents::view)
+            .collect();
+        let mut by_agent = crate::agents::wiring::direct_bridge::direct_candidates_batch(conn, &direct_agents);
+        let mut direct_snapshots = std::collections::HashMap::with_capacity(direct_agents.len());
+        for agent in direct_agents {
+            let candidates = by_agent.remove(&agent).unwrap_or_default();
+            let applied = wiring_applied_from_conn(conn, &agent);
+            direct_snapshots.insert(agent, DirectAgentSnapshot { candidates, applied });
+        }
+        let claude_applied = wiring_applied_from_conn(conn, "claude-code");
+        Ok(AgentsCoreSnapshot {
+            status,
+            catalog,
+            groups,
+            profiles,
+            routes_by_agent,
+            customs,
+            direct_snapshots,
+            claude_applied,
+            long_context,
+            effort_level,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn agent_wiring_set_direct(
+    app: tauri::AppHandle,
+    agent: String,
+    connection_id: String,
+    model: Option<String>,
+    subagent_model: Option<String>,
+    tiers: Option<crate::gateway::wiring_store::TierModels>,
+) -> Result<String, String> {
+    if let Some(tiers) = tiers.as_ref() {
+        let catalog = crate::gateway::models_dev::cached(&app);
+        tiers.validate_with(&|model: &str| {
+            let bare = model.rsplit('/').next().unwrap_or(model).trim_end_matches("[1m]");
+            catalog.as_ref().and_then(|c| crate::gateway::models_dev::lookup_meta(c, bare)).map(|meta| meta.efforts)
+        })?;
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::gateway::direct_ops::wire_direct(
+            &app,
+            &agent,
+            &connection_id,
+            model.as_deref(),
+            subagent_model.as_deref(),
+            tiers.as_ref(),
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn agent_wiring_preview_direct(
+    app: tauri::AppHandle,
+    agent: String,
+    connection_id: String,
+    model: Option<String>,
+    subagent_model: Option<String>,
+    tiers: Option<crate::gateway::wiring_store::TierModels>,
+) -> Result<crate::gateway::escape::WiringPreview, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::gateway::direct_ops::preview_direct(
+            &app,
+            &agent,
+            &connection_id,
+            model.as_deref(),
+            subagent_model.as_deref(),
+            tiers.as_ref(),
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn gateway_wiring_set(
     app: tauri::AppHandle,
     agent: String,
     wired: bool,
@@ -288,21 +550,25 @@ pub(crate) fn gateway_wiring_set(
     // 档位自选（批 4）：每档的最终写入值（可带 :effort）；None 的档位跟随主模型。
     tiers: Option<crate::gateway::wiring_store::TierModels>,
 ) -> Result<String, String> {
-    if let Some(tiers) = tiers.as_ref() {
-        // 档位 effort 先看 models.dev 记录的档位（2.8），没有再按内置表
-        let catalog = crate::gateway::models_dev::cached(&app);
-        tiers.validate_with(&|model: &str| {
-            let bare = model.rsplit('/').next().unwrap_or(model).trim_end_matches("[1m]");
-            catalog.as_ref().and_then(|c| crate::gateway::models_dev::lookup_meta(c, bare)).map(|meta| meta.efforts)
-        })?;
-    }
-    // 手动改接线：之后的请求不再算「来自 Profile」
-    if let Ok(conn) = app.state::<Db>().0.lock() {
-        crate::gateway::profiles::set_active(&conn, None);
-    }
-    let result = gateway_wiring_set_inner(&app, agent, wired, model.as_deref(), subagent_model.as_deref(), tiers.as_ref());
-    let _ = app.emit(crate::events::GATEWAY_WIRING_CHANGED, ());
-    result
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(tiers) = tiers.as_ref() {
+            // 档位 effort 先看 models.dev 记录的档位（2.8），没有再按内置表
+            let catalog = crate::gateway::models_dev::cached(&app);
+            tiers.validate_with(&|model: &str| {
+                let bare = model.rsplit('/').next().unwrap_or(model).trim_end_matches("[1m]");
+                catalog.as_ref().and_then(|c| crate::gateway::models_dev::lookup_meta(c, bare)).map(|meta| meta.efforts)
+            })?;
+        }
+        // 手动改接线：之后的请求不再算「来自 Profile」
+        if let Ok(conn) = app.state::<Db>().0.lock() {
+            crate::gateway::profiles::set_active(&conn, None);
+        }
+        let result = gateway_wiring_set_inner(&app, agent, wired, model.as_deref(), subagent_model.as_deref(), tiers.as_ref());
+        let _ = app.emit(crate::events::GATEWAY_WIRING_CHANGED, ());
+        result
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 pub(crate) fn gateway_wiring_set_inner(
@@ -318,102 +584,100 @@ pub(crate) fn gateway_wiring_set_inner(
         let wired_agents = crate::gateway::escape::wire_agents(&app, std::slice::from_ref(&agent), model, subagent_model, tiers)?;
         Ok(format!("已接入 {}", wired_agents.join("、")))
     } else {
-        let settings = app.state::<Cfg>().0.get();
-        crate::cli_switch::with_switch(|| {
-            let record = app
-                .state::<Db>()
-                .0
-                .lock()
-                .ok()
-                .and_then(|conn| crate::gateway::wiring_store::load(&conn, &agent));
-            let restored = crate::gateway::wiring::unwire(&agent, settings.proxy_port, record.as_ref())?;
-            if restored {
-                if let Ok(conn) = app.state::<Db>().0.lock() {
-                    let _ = crate::gateway::wiring_store::mark_idle(&conn, &agent);
-                }
-                let _ = app.state::<Cfg>().0.try_update(|settings| {
-                    settings.gateway_wiring.remove(&agent);
-                });
-                Ok(format!("已断开 {agent}"))
-            } else {
-                Ok(format!("{agent} 的配置已被外部修改，未覆盖"))
-            }
-        })
+        crate::gateway::direct_ops::unwire_agent(&app, &agent)
     }
 }
 
 /// 逃生门：切回直连（还原全部接线 + 停网关）。
 #[tauri::command]
-pub(crate) fn gateway_escape(app: tauri::AppHandle) -> String {
-    let summary = crate::gateway::escape::manual(&app).summary();
-    let _ = app.emit(crate::events::GATEWAY_WIRING_CHANGED, ());
-    summary
+pub(crate) async fn gateway_escape(app: tauri::AppHandle) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let summary = crate::gateway::escape::manual(&app).summary();
+        let _ = app.emit(crate::events::GATEWAY_WIRING_CHANGED, ());
+        summary
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub(crate) fn custom_agents_list(app: tauri::AppHandle) -> Result<Vec<crate::custom_agents::CustomAgentView>, String> {
-    let state = app.state::<Db>();
-    let conn = state.0.lock().map_err(|_| "数据库不可用".to_string())?;
-    Ok(crate::custom_agents::list(&conn).map_err(|e| e.to_string())?.iter().map(crate::custom_agents::view).collect())
+pub(crate) async fn custom_agents_list(app: tauri::AppHandle) -> Result<Vec<crate::custom_agents::CustomAgentView>, String> {
+    with_app_reader(&app, |conn| {
+        Ok(crate::custom_agents::list(conn)
+            .map_err(|e| e.to_string())?
+            .iter()
+            .map(crate::custom_agents::view)
+            .collect())
+    })
+    .await
 }
 
 #[tauri::command]
-pub(crate) fn custom_agents_add(app: tauri::AppHandle, input: crate::custom_agents::CustomAgentInput) -> Result<crate::custom_agents::CustomAgentView, String> {
-    let state = app.state::<Db>();
-    let conn = state.0.lock().map_err(|_| "数据库不可用".to_string())?;
-    let agent = crate::custom_agents::add(&conn, &input, chrono::Local::now().timestamp_millis())?;
-    Ok(crate::custom_agents::view(&agent))
+pub(crate) async fn custom_agents_add(app: tauri::AppHandle, input: crate::custom_agents::CustomAgentInput) -> Result<crate::custom_agents::CustomAgentView, String> {
+    with_app_database(&app, move |conn| {
+        let agent = crate::custom_agents::add(conn, &input, chrono::Local::now().timestamp_millis())?;
+        Ok(crate::custom_agents::view(&agent))
+    })
+    .await
 }
 
 #[tauri::command]
-pub(crate) fn custom_agents_remove(app: tauri::AppHandle, id: String) -> Result<(), String> {
-    let state = app.state::<Db>();
-    let conn = state.0.lock().map_err(|_| "数据库不可用".to_string())?;
-    crate::custom_agents::remove(&conn, &id)
+pub(crate) async fn custom_agents_remove(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    with_app_database(&app, move |conn| crate::custom_agents::remove(conn, &id)).await
 }
 
 #[tauri::command]
-pub(crate) fn custom_agents_wire(app: tauri::AppHandle, id: String, model: Option<String>) -> Result<crate::custom_agents::CustomAgentView, String> {
+pub(crate) async fn custom_agents_wire(app: tauri::AppHandle, id: String, model: Option<String>) -> Result<crate::custom_agents::CustomAgentView, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let settings = app.state::<Cfg>().0.get();
+        let (mode, _) = crate::gateway::mode_from(&settings);
+        if !settings.proxy_enabled || mode != crate::gateway::Mode::Relay {
+            return Err("模型路由没有运行：请先开启模型路由，再接入工具".into());
+        }
+        let backup = custom_backup_dir(&app)?;
+        let state = app.state::<Db>();
+        let conn = state.0.lock().map_err(|_| "数据库不可用".to_string())?;
+        let view = crate::custom_agents::wire(&conn, &id, settings.proxy_port, &settings.instance_id, model.as_deref(), &backup)?;
+        drop(conn);
+        let _ = app.emit(crate::events::GATEWAY_WIRING_CHANGED, ());
+        Ok(view)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn custom_agents_unwire(app: tauri::AppHandle, id: String) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let backup = custom_backup_dir(&app)?;
+        let state = app.state::<Db>();
+        let conn = state.0.lock().map_err(|_| "数据库不可用".to_string())?;
+        let changed = crate::custom_agents::unwire(&conn, &id, &backup)?;
+        drop(conn);
+        let _ = app.emit(crate::events::GATEWAY_WIRING_CHANGED, ());
+        Ok(changed)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn custom_agents_preview(app: tauri::AppHandle, id: String, model: Option<String>) -> Result<crate::gateway::escape::WiringPreview, String> {
     let settings = app.state::<Cfg>().0.get();
-    let (mode, _) = crate::gateway::mode_from(&settings);
-    if !settings.proxy_enabled || mode != crate::gateway::Mode::Relay {
-        return Err("模型路由没有运行：请先开启模型路由，再接入工具".into());
-    }
-    let backup = custom_backup_dir(&app)?;
-    let state = app.state::<Db>();
-    let conn = state.0.lock().map_err(|_| "数据库不可用".to_string())?;
-    let view = crate::custom_agents::wire(&conn, &id, settings.proxy_port, &settings.instance_id, model.as_deref(), &backup)?;
-    drop(conn);
-    let _ = app.emit(crate::events::GATEWAY_WIRING_CHANGED, ());
-    Ok(view)
-}
-
-#[tauri::command]
-pub(crate) fn custom_agents_unwire(app: tauri::AppHandle, id: String) -> Result<bool, String> {
-    let backup = custom_backup_dir(&app)?;
-    let state = app.state::<Db>();
-    let conn = state.0.lock().map_err(|_| "数据库不可用".to_string())?;
-    let changed = crate::custom_agents::unwire(&conn, &id, &backup)?;
-    drop(conn);
-    let _ = app.emit(crate::events::GATEWAY_WIRING_CHANGED, ());
-    Ok(changed)
-}
-
-#[tauri::command]
-pub(crate) fn custom_agents_preview(app: tauri::AppHandle, id: String, model: Option<String>) -> Result<crate::gateway::escape::WiringPreview, String> {
-    let settings = app.state::<Cfg>().0.get();
-    let state = app.state::<Db>();
-    let conn = state.0.lock().map_err(|_| "数据库不可用".to_string())?;
-    crate::custom_agents::preview(&conn, &id, settings.proxy_port, &settings.instance_id, model.as_deref())
+    with_app_reader(&app, move |conn| {
+        crate::custom_agents::preview(conn, &id, settings.proxy_port, &settings.instance_id, model.as_deref())
+    })
+    .await
 }
 
 /// 接受接线漂移：只清接线记录，不改用户的配置文件。
 #[tauri::command]
-pub(crate) fn gateway_wiring_accept(app: tauri::AppHandle, agent: String) -> Result<(), String> {
-    let state = app.state::<Db>();
-    let conn = state.0.lock().map_err(|_| "数据库不可用".to_string())?;
-    crate::gateway::wiring_store::mark_idle(&conn, &agent).map_err(|error| error.to_string())?;
-    drop(conn);
+pub(crate) async fn gateway_wiring_accept(app: tauri::AppHandle, agent: String) -> Result<(), String> {
+    let agent_for_db = agent.clone();
+    with_app_database(&app, move |conn| {
+        crate::gateway::wiring_store::mark_idle(conn, &agent_for_db).map_err(|error| error.to_string())
+    })
+    .await?;
     let _ = app.state::<Cfg>().0.try_update(|settings| {
         settings.gateway_wiring.remove(&agent);
     });
@@ -434,24 +698,28 @@ pub(crate) fn custom_backup_dir(app: &tauri::AppHandle) -> Result<std::path::Pat
 /// 只尝试 ZCode 已安装的固定位置（与探测 `dir_zcode` 同源），不猜、不搜 PATH：
 /// 找不到就如实报「未安装」，用户自己去开始菜单开。
 #[tauri::command]
-pub(crate) fn open_zcode_client() -> Result<(), String> {
-    let home = crate::creds::home().ok_or("未找到用户目录")?;
-    let candidates = [
-        // 官方安装器：%LOCALAPPDATA%\Programs\ZCode\ZCode.exe
-        std::env::var_os("LOCALAPPDATA")
-            .filter(|value| !value.is_empty())
-            .map(std::path::PathBuf::from)
-            .map(|local| local.join("Programs").join("ZCode").join("ZCode.exe")),
-        // 便携版 / 绿色版：<ZCode 数据目录同级>
-        Some(crate::creds::zcode_data_dir(&home).parent().map(|parent| parent.join("ZCode.exe")).unwrap_or_default()),
-    ];
-    for candidate in candidates.into_iter().flatten() {
-        if candidate.is_file() {
-            std::process::Command::new(&candidate)
-                .spawn()
-                .map_err(|error| format!("启动 ZCode 失败：{error}"))?;
-            return Ok(());
+pub(crate) async fn open_zcode_client() -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let home = crate::creds::home().ok_or("未找到用户目录")?;
+        let candidates = [
+            // 官方安装器：%LOCALAPPDATA%\Programs\ZCode\ZCode.exe
+            std::env::var_os("LOCALAPPDATA")
+                .filter(|value| !value.is_empty())
+                .map(std::path::PathBuf::from)
+                .map(|local| local.join("Programs").join("ZCode").join("ZCode.exe")),
+            // 便携版 / 绿色版：<ZCode 数据目录同级>
+            Some(crate::creds::zcode_data_dir(&home).parent().map(|parent| parent.join("ZCode.exe")).unwrap_or_default()),
+        ];
+        for candidate in candidates.into_iter().flatten() {
+            if candidate.is_file() {
+                std::process::Command::new(&candidate)
+                    .spawn()
+                    .map_err(|error| format!("启动 ZCode 失败：{error}"))?;
+                return Ok(());
+            }
         }
-    }
-    Err("未找到 ZCode 客户端，请在开始菜单中打开".into())
+        Err("未找到 ZCode 客户端，请在开始菜单中打开".into())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }

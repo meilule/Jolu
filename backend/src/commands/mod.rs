@@ -10,6 +10,7 @@ pub(crate) mod panel;
 pub(crate) mod preferences;
 pub(crate) mod pricing;
 pub(crate) mod providers;
+pub(crate) mod providers_edit;
 pub(crate) mod quotas;
 pub(crate) mod routing;
 pub(crate) mod usage_sessions;
@@ -99,6 +100,7 @@ pub(crate) fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + S
         routing::gateway_profiles_list, routing::gateway_profiles_save, routing::gateway_profiles_delete,
         routing::gateway_profiles_apply, routing::gateway_set_serve, routing::gateway_set_serve_many,
         routing::gateway_source_usage, routing::gateway_source_capabilities, agents::gateway_wiring_set,
+        agents::agent_direct_candidates, agents::agent_direct_prefetch, agents::agents_core_snapshot, agents::agent_wiring_set_direct, agents::agent_wiring_preview_direct,
         agents::gateway_escape, capabilities::privacy_masking_set, capabilities::privacy_config_set,
         capabilities::privacy_preview, capabilities::privacy_policy_set, providers::connection_unredacted_set,
         providers::connection_set_quota_extras, providers::stepfun_plan_bookmarklet,
@@ -108,6 +110,7 @@ pub(crate) fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + S
         routing::gateway_set_slug, agents::gateway_wiring_accept, agents::open_zcode_client,
         routing::gateway_catalog, routing::gateway_route_log, routing::gateway_route_log_page,
         routing::gateway_sessions_overview, routing::gateway_today_counts, routing::gateway_day_overview,
+        routing::gateway_page_snapshot, routing::providers_routing_snapshot,
         routing::gateway_context_sessions, routing::gateway_context_snapshot, routing::gateway_context_items,
         routing::gateway_context_tool_items, routing::gateway_context_history, gateway_access::gateway_lan_address,
         agents::custom_agents_list, agents::custom_agents_add, agents::custom_agents_remove,
@@ -134,7 +137,7 @@ pub(crate) fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + S
         updater::check_app_update_available, updater::download_app_update,
         updater::cancel_app_update_download, updater::install_downloaded_update_and_restart,
         set_suspend_inhibit, panel::set_default_page,
-        panel::remember_page, panel::set_appearance_preferences, skills::skills_import_git,
+        panel::remember_page, panel::set_appearance_preferences, panel::reset_main_window_size, skills::skills_import_git,
         skills::skills_import_git_cleanup, providers::verify_custom_model, system_data::set_network,
         system_data::diagnose_network, automation::automation_skills, skills::skills_set_global_dir,
         skills::skills_save_dir_settings, preferences::set_task_notify, handoff::handoff_state,

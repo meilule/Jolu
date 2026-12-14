@@ -50,8 +50,10 @@ pub(crate) async fn source_metrics(db: State<'_, DbRead>, platform:String, perio
 /// 本机为该平台配置的接入方式：绿色 Auth / 蓝色 API（§6.3）
 /// 只返回方式与来源说明，绝不返回凭证内容
 #[tauri::command]
-pub(crate) fn connection_kind(platform: String) -> creds::ConnectionInfo {
-    creds::detect(&platform)
+pub(crate) async fn connection_kind(platform: String) -> Result<creds::ConnectionInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || creds::detect(&platform))
+        .await
+        .map_err(|error| error.to_string())
 }
 
 /// 灵动岛实时用量：自 `since` 游标以来的新增 Token、涉及的会话、最近活跃会话

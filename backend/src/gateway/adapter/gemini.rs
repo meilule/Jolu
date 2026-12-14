@@ -25,6 +25,58 @@ pub(crate) enum GeminiMethod {
     Count,
 }
 
+pub(crate) fn count_tokens_response(body: &[u8]) -> Response {
+    json_response(
+        StatusCode::OK,
+        serde_json::json!({"totalTokens": estimate_tokens(body)}).to_string(),
+    )
+}
+
+pub(crate) async fn response_from_openai_chat(response: Response, model: &str) -> Response {
+    let (parts, body) = response.into_parts();
+    let is_stream = parts
+        .headers
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.contains("event-stream"));
+    if !parts.status.is_success() {
+        let bytes = axum::body::to_bytes(body, 1 << 20).await.unwrap_or_default();
+        let text = String::from_utf8_lossy(&bytes);
+        let mut out = error_response(parts.status, &upstream_error_message(&text));
+        for name in ["retry-after", "x-jolu-gateway"] {
+            if let Some(v) = parts.headers.get(name) {
+                out.headers_mut().insert(name, v.clone());
+            }
+        }
+        return out;
+    }
+    if !is_stream {
+        let bytes = match axum::body::to_bytes(body, 64 << 20).await {
+            Ok(b) => b,
+            Err(_) => return error_response(StatusCode::BAD_GATEWAY, "上游回复读取失败"),
+        };
+        let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+            return error_response(StatusCode::BAD_GATEWAY, "上游回复不是有效的 JSON");
+        };
+        let mut out = json_response(StatusCode::OK, from_openai_chat(&value, model).to_string());
+        if let Some(v) = parts.headers.get("x-jolu-gateway") {
+            out.headers_mut().insert("x-jolu-gateway", v.clone());
+        }
+        return out;
+    }
+    let stream_body = GeminiSseStream::new(body.into_data_stream(), model.to_string());
+    let mut builder = Response::builder()
+        .status(StatusCode::OK)
+        .header("content-type", "text/event-stream; charset=utf-8")
+        .header("cache-control", "no-cache");
+    if let Some(v) = parts.headers.get("x-jolu-gateway") {
+        builder = builder.header("x-jolu-gateway", v.clone());
+    }
+    builder
+        .body(Body::from_stream(stream_body))
+        .unwrap_or_else(|error| error_response(StatusCode::BAD_GATEWAY, &format!("响应构造失败：{error}")))
+}
+
 pub(crate) async fn handle(
     deps: Arc<ProxyDeps>,
     model_id: &str,
@@ -267,7 +319,7 @@ fn resolve_gemini_target(
     }
 }
 
-/// API Key 来源：Gemini 请求转成 OpenAI Chat 发给上游，回复再转回 Gemini 格式。
+/// API Key 来源：支持原生 Gemini 端点直通（`x-goog-api-key`）以及将 Gemini 请求转为 OpenAI Chat。
 async fn forward_direct(
     deps: Arc<ProxyDeps>,
     entry: &route::PoolEntry,
@@ -275,16 +327,6 @@ async fn forward_direct(
     method: GeminiMethod,
     body: axum::body::Bytes,
 ) -> Response {
-    let upstream_model = upstream_model.to_string();
-    if entry.protocol != "openai" {
-        return error_response(
-            StatusCode::BAD_REQUEST,
-            &format!(
-                "来源「{}」是 {} 协议，Gemini 请求目前只能转到 OpenAI 兼容来源",
-                entry.slug, entry.protocol
-            ),
-        );
-    }
     let now = now_ms();
     if let Some(cooldowns) = deps.cooldowns.as_ref() {
         if let Ok(table) = cooldowns.lock() {
@@ -298,12 +340,32 @@ async fn forward_direct(
         }
     }
 
+    if entry.supports("gemini") {
+        return forward_native_gemini(deps, entry, upstream_model, method, body).await;
+    }
+    if !entry.supports("openai") {
+        let declared = if entry.supported_protocols.is_empty() {
+            entry.protocol.clone()
+        } else {
+            entry.supported_protocols.join(" / ")
+        };
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            &format!(
+                "来源「{}」是 {} 协议，Gemini 请求需要 Gemini 或 OpenAI 兼容端点",
+                entry.slug, declared
+            ),
+        );
+    }
+
+    let upstream_model = upstream_model.to_string();
     let stream = method == GeminiMethod::Stream;
     let openai_body = match to_openai_chat(&body, &upstream_model, stream) {
         Ok(value) => value,
         Err(message) => return error_response(StatusCode::BAD_REQUEST, &message),
     };
-    let base = entry.base_url.as_deref().unwrap_or_default().trim_end_matches('/');
+    let base_owned = entry.protocol_url("openai").unwrap_or_default();
+    let base = base_owned.trim_end_matches('/');
     let url = chat_endpoint(base);
     let secret = entry.secret.as_deref().unwrap_or_default();
     let mut request = deps
@@ -353,6 +415,59 @@ async fn forward_direct(
     builder
         .body(Body::from_stream(stream_body))
         .unwrap_or_else(|error| error_response(StatusCode::BAD_GATEWAY, &format!("响应构造失败：{error}")))
+}
+
+async fn forward_native_gemini(
+    deps: Arc<ProxyDeps>,
+    entry: &route::PoolEntry,
+    upstream_model: &str,
+    method: GeminiMethod,
+    body: axum::body::Bytes,
+) -> Response {
+    let resolved = entry.protocol_url("gemini");
+    let base = resolved.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        .or_else(|| (entry.platform == "gemini").then_some("https://generativelanguage.googleapis.com"))
+        .unwrap_or_default().trim_end_matches('/');
+    if base.is_empty() {
+        return error_response(StatusCode::BAD_REQUEST, &format!("来源「{}」缺少 Gemini 兼容地址", entry.slug));
+    }
+    let model_path = upstream_model.trim().strip_prefix("models/").unwrap_or(upstream_model.trim());
+    if model_path.is_empty() {
+        return error_response(StatusCode::BAD_REQUEST, "Gemini 请求缺少模型名称");
+    }
+    let stream = method == GeminiMethod::Stream;
+    let suffix = if stream { format!("/models/{model_path}:streamGenerateContent?alt=sse") } else { format!("/models/{model_path}:generateContent") };
+    let url = match crate::connections::api_endpoint(base, "gemini", &suffix) {
+        Ok(u) => u,
+        Err(message) => return error_response(StatusCode::BAD_REQUEST, &message),
+    };
+    let secret = entry.secret.as_deref().unwrap_or_default();
+    let mut request = deps.client.post(url).header("content-type", "application/json").header("x-goog-api-key", secret).body(body);
+    if stream {
+        request = request.header("accept", "text/event-stream").header("accept-encoding", "identity");
+    }
+    let upstream = match request.send().await {
+        Ok(response) => response,
+        Err(error) => return error_response(StatusCode::BAD_GATEWAY, &format!("来源「{}」上游不可达：{error}", entry.slug)),
+    };
+    let status = upstream.status();
+    crate::gateway::adapter::record_upstream_signal(&deps, entry, &upstream);
+    if !status.is_success() {
+        let err_body = upstream.text().await.unwrap_or_default();
+        return error_response(status, &upstream_error_message(&err_body));
+    }
+    let gw_header = axum::http::HeaderValue::from_str(&entry.slug).unwrap_or_else(|_| axum::http::HeaderValue::from_static("jolu"));
+    if !stream {
+        let content_type = upstream.headers().get(axum::http::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("application/json").to_string();
+        let bytes = match upstream.bytes().await {
+            Ok(b) => b,
+            Err(error) => return error_response(StatusCode::BAD_GATEWAY, &format!("来源「{}」响应读取失败：{error}", entry.slug)),
+        };
+        return Response::builder().status(StatusCode::OK).header("content-type", content_type).header("x-jolu-gateway", gw_header)
+            .body(Body::from(bytes)).unwrap_or_else(|error| error_response(StatusCode::BAD_GATEWAY, &format!("响应构造失败：{error}")));
+    }
+    Response::builder().status(StatusCode::OK).header("content-type", "text/event-stream; charset=utf-8").header("cache-control", "no-cache").header("x-jolu-gateway", gw_header)
+        .body(Body::from_stream(upstream.bytes_stream())).unwrap_or_else(|error| error_response(StatusCode::BAD_GATEWAY, &format!("响应构造失败：{error}")))
 }
 
 
@@ -649,7 +764,7 @@ fn finish_reason(reason: &str) -> Option<&'static str> {
 // 所有字段都是 Unpin（Pin<Box<S>> 本身是 Unpin），手写 impl 让 poll_next 能取到 &mut。
 impl<S, E> Unpin for GeminiSseStream<S, E> {}
 
-struct GeminiSseStream<S, E> {
+pub(crate) struct GeminiSseStream<S, E> {
     inner: std::pin::Pin<Box<S>>,
     buffer: Vec<u8>,
     pending: std::collections::VecDeque<axum::body::Bytes>,
@@ -663,7 +778,7 @@ impl<S, E> GeminiSseStream<S, E>
 where
     S: futures_util::Stream<Item = Result<axum::body::Bytes, E>> + Send + 'static,
 {
-    fn new(inner: S, model: String) -> Self {
+    pub(crate) fn new(inner: S, model: String) -> Self {
         Self {
             inner: Box::pin(inner),
             buffer: Vec::new(),
@@ -944,5 +1059,106 @@ mod tests {
     fn chat_endpoint_handles_bases_with_and_without_v1() {
         assert_eq!(chat_endpoint("https://gw.test"), "https://gw.test/v1/chat/completions");
         assert_eq!(chat_endpoint("https://gw.test/v1/"), "https://gw.test/v1/chat/completions");
+    }
+
+    #[tokio::test]
+    async fn forward_direct_supports_native_gemini_passthrough_and_openai_protocol_url() {
+        let gem_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let gem_hits_c = gem_hits.clone();
+        let gem_seen_key = Arc::new(std::sync::Mutex::new(None::<String>));
+        let gem_seen_key_c = gem_seen_key.clone();
+        let gem_listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let gem_base = format!("http://{}", gem_listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let app = axum::Router::new().fallback(move |req: axum::extract::Request| {
+                let hits = gem_hits_c.clone();
+                let key_slot = gem_seen_key_c.clone();
+                async move {
+                    hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    *key_slot.lock().unwrap() = req
+                        .headers()
+                        .get("x-goog-api-key")
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_string);
+                    assert_eq!(req.uri().path(), "/v1beta/models/gemini-2.5-pro:generateContent");
+                    (
+                        [(axum::http::header::CONTENT_TYPE, "application/json")],
+                        r#"{"candidates":[{"content":{"role":"model","parts":[{"text":"gem-ok"}]}}]}"#,
+                    )
+                }
+            });
+            let _ = axum::serve(gem_listener, app).await;
+        });
+
+        let oai_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let oai_hits_c = oai_hits.clone();
+        let oai_listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let oai_base = format!("http://{}", oai_listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let app = axum::Router::new().fallback(move |req: axum::extract::Request| {
+                let hits = oai_hits_c.clone();
+                async move {
+                    hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    assert_eq!(req.uri().path(), "/v1/chat/completions");
+                    (
+                        [(axum::http::header::CONTENT_TYPE, "application/json")],
+                        r#"{"choices":[{"message":{"content":"oai-ok"},"finish_reason":"stop"}]}"#,
+                    )
+                }
+            });
+            let _ = axum::serve(oai_listener, app).await;
+        });
+
+        let deps = crate::proxy::test_support::bare_deps();
+        let mut urls = std::collections::HashMap::new();
+        urls.insert("gemini".into(), gem_base.clone());
+        let native_entry = route::PoolEntry {
+            connection_id: "g1".into(),
+            slug: "relay".into(),
+            name: "Relay".into(),
+            platform: "custom".into(),
+            kind: "api".into(),
+            protocol: "openai".into(),
+            supported_protocols: vec!["openai".into(), "gemini".into()],
+            protocol_urls: urls,
+            base_url: Some(oai_base.clone()),
+            secret: Some("sk-gem".into()),
+            account_fp: Some("fp-g1".into()),
+            model: None,
+            status: "connected".into(),
+            unredacted: false,
+        };
+        let body = axum::body::Bytes::from_static(br#"{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}"#);
+        let resp = forward_direct(deps.clone(), &native_entry, "gemini-2.5-pro", GeminiMethod::Generate, body.clone()).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024).await.unwrap();
+        assert!(String::from_utf8_lossy(&bytes).contains("gem-ok"));
+        assert_eq!(gem_hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(gem_seen_key.lock().unwrap().as_deref(), Some("sk-gem"));
+        assert_eq!(oai_hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        let mut oai_urls = std::collections::HashMap::new();
+        oai_urls.insert("openai".into(), oai_base);
+        let oai_fallback_entry = route::PoolEntry {
+            connection_id: "g2".into(),
+            slug: "relay-oai".into(),
+            name: "Relay OAI".into(),
+            platform: "custom".into(),
+            kind: "api".into(),
+            protocol: "anthropic".into(),
+            supported_protocols: vec!["anthropic".into(), "openai".into()],
+            protocol_urls: oai_urls,
+            base_url: Some("http://127.0.0.1:9".into()),
+            secret: Some("sk-oai".into()),
+            account_fp: Some("fp-g2".into()),
+            model: None,
+            status: "connected".into(),
+            unredacted: false,
+        };
+        let resp2 = forward_direct(deps, &oai_fallback_entry, "gpt-4o", GeminiMethod::Generate, body).await;
+        assert_eq!(resp2.status(), StatusCode::OK);
+        let bytes2 = axum::body::to_bytes(resp2.into_body(), 64 * 1024).await.unwrap();
+        assert!(String::from_utf8_lossy(&bytes2).contains("oai-ok"));
+        assert_eq!(oai_hits.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 }

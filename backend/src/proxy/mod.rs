@@ -4,6 +4,7 @@
 //! - [`observe`]：纯观测模式透传与零缓冲计时；
 //! - [`host`]：监听绑定、路由切换与 CLI 配置自愈。
 
+pub(crate) mod bridge_host;
 pub(crate) mod config;
 pub(crate) mod deps;
 pub(crate) mod host;
@@ -15,9 +16,12 @@ pub(crate) use deps::pending_len;
 pub(crate) use deps::test_support;
 pub use deps::flush_pending;
 pub use deps::stop;
+#[allow(unused_imports)]
+pub(crate) use bridge_host::active_bridge_port;
 pub(crate) use deps::{
     detached_deps, extract_dedup_key, extract_served_model, queue_pending_timing,
     queue_pending_timing_with_models, running_deps, running_port, ProxyDeps, HEAD_CAP, PENDING_TTL_MS,
+    REQUEST_BODY_LIMIT,
 };
 pub use host::{
     on_config_changed, set_gateway_port, set_proxy, shutdown_and_restore, start, startup, status,

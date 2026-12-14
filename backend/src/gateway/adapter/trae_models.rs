@@ -580,6 +580,8 @@ mod tests {
             platform: "trae".into(),
             kind: "auth".into(),
             protocol: "openai".into(),
+            supported_protocols: vec!["openai".into()],
+            protocol_urls: std::collections::HashMap::new(),
             base_url: None,
             secret: None,
             account_fp: None,

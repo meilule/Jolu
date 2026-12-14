@@ -1,32 +1,31 @@
 import { providersApi } from "./providersApi"
 import { invoke, type ProvenanceDto } from "./api"
 
-/** 网关接线状态（与后端 `WiringStatus` 一致）。 */
-/** 档位自选集合（批 4，与后端 `wiring_store::TierModels` 一致）；null 档 = 跟随主模型 */
-export interface TierModels {
-  opus?: string | null
-  sonnet?: string | null
-  haiku?: string | null
-  fable?: string | null
-  autoMode?: string | null
-}
-
+/** 档位自选集合（wiring_store::TierModels）；null 档 = 跟随主模型 */
+export interface TierModels { opus?: string | null; sonnet?: string | null; haiku?: string | null; fable?: string | null; autoMode?: string | null }
 export interface WiringStatusDto {
   agent: string
   wired: boolean
   config_path: string | null
   notice: string | null
   reason: string | null
-  /** 接线记录阶段：idle / pending / wired；旧版后端不返回 */
   state?: "idle" | "pending" | "wired" | null
-  /** 漂移：pending / removed / changed / foreign */
-  drift?: "pending" | "removed" | "changed" | "foreign" | "unreachable" | "model_changed" | null
-  /** Codex 检测到的登录方式 */
+  drift?: "pending" | "removed" | "changed" | "foreign" | "unreachable" | "model_changed" | "credential_outdated" | null
   codex_mode?: "oauth" | "provider" | null
-  /** B8a：Claude Code 配置里现在的主模型（回读，/model 改的就是它） */
   current_model?: string | null
-  /** B8b：current_model 是档位别名时解析出的真实模型 */
   current_resolved?: string | null
+  supports_direct?: boolean
+  wiring_mode?: "relay" | "direct" | "direct_bridge" | null
+  direct_connection_id?: string | null
+  direct_connection_name?: string | null
+  direct_kind?: "api" | "auth" | null
+  is_relay_wired?: boolean
+  is_direct_wired?: boolean
+  is_native_direct?: boolean
+  is_direct_bridge?: boolean
+  direct_transport?: "native" | "bridge" | null
+  direct_upstream_protocol?: string | null
+  direct_caller_protocol?: string | null
 }
 
 /** 通用接入的自定义工具（与后端 `custom_agents::CustomAgentView` 一致；不含原值快照） */
@@ -432,6 +431,9 @@ export interface GatewayStatusDto {
   circuit_threshold: number
   auto_escape: boolean
   default_connection: string | null
+  bridge_active?: boolean
+  bridge_port?: number | null
+  bridge_agents?: string[]
   wiring: WiringStatusDto[]
 }
 
@@ -516,19 +518,17 @@ export const gatewayApi = {
       models: options?.models ?? null,
       readOnly: options?.readOnly ?? false,
     }),
-  /** 撤销客户端 Key：删除立即失效，历史流水归属保留。 */
+  /** 客户端 Key：撤销、解密、复制与限额设置 */
   revokeClientKey: (name: string) => invoke<void>("gateway_client_key_revoke", { name }),
-  /** 按名称解密并返回单条客户端 Key 原文（仅显式展开查看时调用）。 */
   revealClientKey: (name: string) => invoke<string>("gateway_client_key_reveal", { name }),
-  /** 由后端直接将指定客户端 Key 原文写入系统剪贴板。 */
   copyClientKey: (name: string) => invoke<void>("gateway_client_key_copy", { name }),
-  /** 命名 Key 的 Token / 费用上限与账号范围；字段留 null 即不限，账号范围 null 或空数组即不限 */
+  /** 命名 Key 的 Token / 费用上限与账号范围；字段留 null 即不限 */
   setClientKeyLimits: (name: string, budget: KeyBudgetDto, accounts: string[] | null) =>
     invoke<void>("gateway_client_key_limits_set", { name, budget, accounts }),
   /** 命名 Key 的同时请求数上限：null = 不限，1–1000 */
   setClientKeyConcurrency: (name: string, cap: number | null) => invoke<void>("gateway_client_key_concurrency_set", { name, cap }),
 
-  /** 网关中间件：按 sort 顺序在选路前改写请求体；保存前后端会试跑配置，跑不通拒绝保存。 */
+  /** 网关中间件：按 sort 顺序在选路前改写请求体；保存前后端会试跑配置。 */
   middlewares: () => invoke<MiddlewareDto[]>("gateway_middleware_list"),
   saveMiddleware: (row: MiddlewareDto) =>
     invoke<MiddlewareDto>("gateway_middleware_save", { name: row.name, kind: row.kind, config: row.config, enabled: row.enabled, sort: row.sort }),
@@ -567,17 +567,18 @@ export const gatewayApi = {
     invoke<ServeBatchItemDto[]>("gateway_set_serve_many", { connectionIds, enabled }),
   /** 各来源最近使用时间与请求数 */
   sourceUsage: () => invoke<SourceUsageDto[]>("gateway_source_usage"),
-  /** 接入 / 断开单个工具 */
-  /** 接入 / 断开工具。`model` 只对 Claude Code 有意义（`<来源>/<模型>`），不传则不改模型映射。 */
+  /** 接入 / 断开工具；`model` 只对 Claude Code 有意义（`<来源>/<模型>`），不传则不改模型映射。 */
   setWiring: (agent: string, wired: boolean, model?: string | null, subagentModel?: string | null, tiers?: TierModels) =>
     invoke<string>("gateway_wiring_set", { agent, wired, model: model ?? null, subagentModel: subagentModel ?? null, tiers: tiers ?? null }),
-  /** 档位自选（批 4）：每档的最终写入值（`model[:effort]`，可带 [1m]）；某档 null = 跟随主模型。
-   *  对应后端 `wiring_store::TierModels`；Auto 判别写 `CLAUDE_CODE_AUTO_MODE_MODEL`，「跟随子代理」由调用方填子代理的值。 */
+  /** 档位自选（`wiring_store::TierModels`）：`model[:effort]`，某档 null = 跟随主模型。 */
   setWiringTiers: (agent: string, tiers: TierModels | null) =>
     invoke<string>("gateway_wiring_set", { agent, wired: true, tiers }),
-  /** 接线记录里实际写入的主模型 / 子代理 / 档位（只对已接线的工具有值），给接线弹窗回填 */
+  /** 接线记录里实际写入的模型 / 档位 / 直连模式 */
   wiringApplied: (agent: string) =>
-    invoke<{ model: string | null; subagent_model: string | null; tiers: TierModels | null } | null>("gateway_wiring_applied", { agent }),
+    invoke<{
+      model: string | null; subagent_model: string | null; tiers: TierModels | null; wiring_mode?: string | null
+      direct_connection_id?: string | null; direct_connection_name?: string | null; direct_kind?: string | null
+    } | null>("gateway_wiring_applied", { agent }),
   /** 局域网共享的来源地址白名单（IP / CIDR）；空数组 = 不限；立即生效 */
   allowIpsSet: (list: string[]) => invoke<unknown>("gateway_allow_ips_set", { list }),
   /** 白名单是否被 JOLU_ALLOW_IPS 环境变量接管 */
@@ -618,11 +619,7 @@ export const gatewayApi = {
     invoke<RouteLogPageDto>("gateway_route_log_page", { page, pageSize, upperId }),
   /** 模型来源 → 最近会话：在途快照 + 经网关会话 + 权威 Token */
   sessionsOverview: () => invoke<SessionsOverviewDto>("gateway_sessions_overview"),
-  /**
-   * 模型路由概览：按请求计（改道的多次尝试算一次）；partial = 流水保留上限内的下限。
-   * `range` 是概览页的范围下拉（today / yesterday / 7d / 30d）：返回里 `today` 是**本期**、
-   * `yesterday` 是**上期**（见后端 `Range`），不传就是今天 vs 昨天。
-   */
+  /** 模型路由概览：按请求计；`range` 可为 today / yesterday / 7d / 30d。 */
   dayOverview: (range?: string) => invoke<DayOverviewDto>("gateway_day_overview", { range: range ?? null }),
   /* ── V10 上下文观察 ── */
   contextSessions: () => invoke<ContextSessionRowDto[]>("gateway_context_sessions"),
@@ -634,7 +631,7 @@ export const gatewayApi = {
     invoke<ContextToolResultDto[] | null>("gateway_context_tool_items", { snapshotId, tool }),
   contextHistory: (platform: string, sessionId: string) =>
     invoke<ContextSnapshotSummaryDto[]>("gateway_context_history", { platform, sessionId }),
-  /* ── 通用接入（P1-1）：Jolu 没有专门适配的工具，手填配置文件与键名 ── */
+  /* ── 通用接入（P1-1） ── */
   customAgents: () => invoke<CustomAgentDto[]>("custom_agents_list"),
   customAgentAdd: (input: CustomAgentInputDto) => invoke<CustomAgentDto>("custom_agents_add", { input }),
   customAgentRemove: (id: string) => invoke<void>("custom_agents_remove", { id }),

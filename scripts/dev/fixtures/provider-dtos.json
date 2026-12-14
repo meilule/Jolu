@@ -47,6 +47,8 @@
     "effort": null,
     "context_1m": null,
     "protocol": null,
+    "supported_protocols": [],
+    "protocol_urls": {},
     "serve_enabled": false,
     "slug": null,
     "pool_slug": null,

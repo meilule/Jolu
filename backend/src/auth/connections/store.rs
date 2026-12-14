@@ -58,25 +58,38 @@ pub struct Creds {
     pub kind: String,
     pub secret: Option<String>,
     pub base_url: Option<String>,
+    pub protocol: Option<String>,
+    pub supported_protocols: Vec<String>,
+    pub protocol_urls: std::collections::HashMap<String, String>,
     pub model: Option<String>,
     pub quota_extras: Option<String>,
 }
 
 pub fn creds_of(conn: &Sql, id: &str) -> rusqlite::Result<Option<Creds>> {
     conn.query_row(
-        "SELECT name, platform, kind, secret, base_url, status, model, quota_extras FROM connections WHERE id = ?1",
+        "SELECT name, platform, kind, secret, base_url, status, model, quota_extras, protocol, supported_protocols_json, protocol_urls_json FROM connections WHERE id = ?1",
         params![id],
         |r| {
             let platform: String = r.get(1)?;
             let kind: String = r.get(2)?;
             let base_url = normalized_base(&platform, &kind, r.get(4)?);
+            let protocol: Option<String> = r.get(8)?;
+            let supported_protocols = parse_supported_protocols(
+                &platform,
+                protocol.as_deref(),
+                r.get::<_, Option<String>>(9)?.as_deref(),
+            );
+            let protocol_urls = parse_protocol_urls(r.get::<_, Option<String>>(10)?.as_deref());
             Ok(Creds {
                 paused: r.get::<_, String>(5)? == "paused",
                 name: r.get(0)?,
-                platform: r.get(1)?,
-                kind: r.get(2)?,
+                platform,
+                kind,
                 secret: r.get(3)?,
                 base_url,
+                protocol,
+                supported_protocols,
+                protocol_urls,
                 model: r.get(6)?,
                 quota_extras: r.get(7)?,
             })
@@ -229,6 +242,7 @@ pub fn rename_connection(conn: &Sql, id: &str, name: &str) -> Result<(), String>
 
 /// 统一编辑（画布 18）：更新 API 连接的网关地址与默认参数（模型/思考强度/1M）。
 /// 地址传入前须已经过 normalized_base 归一；名称与凭证走各自的函数。
+#[cfg(test)]
 pub fn update_params(
     conn: &Sql,
     id: &str,
@@ -261,6 +275,147 @@ pub fn update_params(
         )
         .map_err(|e| e.to_string())?;
     if changed == 0 { return Err("API Key 连接不存在".into()); }
+    Ok(())
+}
+
+/// 统一编辑（M1 多协议扩展）：更新 API 连接的协议、支持协议列表、分协议地址覆盖、模型清单与默认参数。
+#[allow(clippy::too_many_arguments)]
+pub fn update_protocol_and_params(
+    conn: &Sql,
+    id: &str,
+    base_url: Option<&str>,
+    model: Option<&str>,
+    effort: Option<&str>,
+    context_1m: Option<bool>,
+    protocol: Option<&str>,
+    supported_protocols: Option<&[String]>,
+    protocol_urls: Option<&std::collections::HashMap<String, String>>,
+    models: Option<&[String]>,
+) -> Result<(), String> {
+    let meta: Option<(
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    )> = conn
+        .query_row(
+            "SELECT platform, slug, base_url, secret, protocol, supported_protocols_json, protocol_urls_json, models_json
+             FROM connections WHERE id = ?1 AND kind = 'api'",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let Some((platform, slug, old_base, secret, old_protocol, old_supported_json, old_urls_json, old_models_json)) = meta else {
+        return Err("API Key 连接不存在".into());
+    };
+    let secret_str = secret.as_deref().unwrap_or("");
+    let moved_to_self = base_url != old_base.as_deref()
+        && base_url.is_some_and(|base| crate::gateway::wiring::is_self_upstream(base, secret_str));
+    if moved_to_self {
+        return Err(super::SELF_UPSTREAM_ERROR.into());
+    }
+
+    let requested_primary = match protocol.map(str::trim).filter(|p| !p.is_empty()) {
+        Some(p) => {
+            if !is_valid_protocol(p) {
+                return Err("协议只能是 OpenAI 兼容、OpenAI Responses、Anthropic 兼容或 Gemini 兼容".into());
+            }
+            Some(p.to_string())
+        }
+        None => None,
+    };
+
+    let (final_protocol, final_supported_json) = if let Some(raw_supported) = supported_protocols {
+        let candidate_primary = requested_primary.as_deref().or(old_protocol.as_deref());
+        let normalized = normalize_supported_protocols(&platform, candidate_primary, Some(raw_supported))?;
+        let primary = match candidate_primary {
+            Some(p) if normalized.iter().any(|item| item == p) => p.to_string(),
+            _ => normalized[0].clone(),
+        };
+        let json = serde_json::to_string(&normalized).map_err(|e| e.to_string())?;
+        (Some(primary), Some(json))
+    } else if let Some(p) = requested_primary {
+        let next_supported = match old_supported_json.as_deref() {
+            Some(raw) if !raw.trim().is_empty() => {
+                let mut list = parse_supported_protocols(&platform, Some(&p), Some(raw));
+                if !list.iter().any(|item| item == &p) {
+                    if list.len() <= 1 {
+                        list = vec![p.clone()];
+                    } else {
+                        list.insert(0, p.clone());
+                    }
+                }
+                serde_json::to_string(&list).ok()
+            }
+            _ => None,
+        };
+        (Some(p), next_supported)
+    } else {
+        (old_protocol, old_supported_json)
+    };
+
+    let final_urls_json = if let Some(map) = protocol_urls {
+        let normalized = normalize_protocol_urls(Some(map))?;
+        for url in normalized.values() {
+            if crate::gateway::wiring::is_self_upstream(url, secret_str) {
+                return Err(super::SELF_UPSTREAM_ERROR.into());
+            }
+        }
+        if normalized.is_empty() {
+            None
+        } else {
+            Some(serde_json::to_string(&normalized).map_err(|e| e.to_string())?)
+        }
+    } else {
+        old_urls_json
+    };
+
+    let final_models_json = if let Some(list) = models {
+        let mut cleaned = Vec::new();
+        for item in list {
+            let trimmed = item.trim();
+            if !trimmed.is_empty() && !cleaned.iter().any(|m| m == trimmed) {
+                cleaned.push(trimmed.to_string());
+            }
+        }
+        if cleaned.is_empty() {
+            None
+        } else {
+            Some(serde_json::to_string(&cleaned).map_err(|e| e.to_string())?)
+        }
+    } else {
+        old_models_json
+    };
+
+    let pool_slug = crate::gateway::identity::pool_slug_for(&platform, base_url, slug.as_deref());
+    let changed = conn
+        .execute(
+            "UPDATE connections
+             SET base_url = ?2, model = ?3, effort = ?4, context_1m = ?5, pool_slug = ?6,
+                 protocol = ?7, supported_protocols_json = ?8, protocol_urls_json = ?9, models_json = ?10
+             WHERE id = ?1 AND kind = 'api'",
+            params![
+                id,
+                base_url,
+                model,
+                effort,
+                context_1m,
+                pool_slug,
+                final_protocol,
+                final_supported_json,
+                final_urls_json,
+                final_models_json,
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+    if changed == 0 {
+        return Err("API Key 连接不存在".into());
+    }
     Ok(())
 }
 

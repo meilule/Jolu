@@ -205,6 +205,23 @@ pub(super) fn chat_to_gemini(chat: &Value) -> Result<Value, String> {
         }
         _ => {}
     }
+    if let Some(effort) = chat["reasoning_effort"]
+        .as_str()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty() && s != "none")
+    {
+        let level = match effort.as_str() {
+            "minimal" | "low" => Some("LOW"),
+            "medium" => Some("MEDIUM"),
+            "high" => Some("HIGH"),
+            "xhigh" | "max" => Some("XHIGH"),
+            _ => None,
+        };
+        if let Some(level) = level {
+            // 只发 thinkingLevel、不与 thinkingBudget 同传，避免上游报 400
+            generation.insert("thinkingConfig".into(), json!({ "thinkingLevel": level }));
+        }
+    }
     if matches!(chat["response_format"]["type"].as_str(), Some("json_object" | "json_schema")) {
         generation.insert("responseMimeType".into(), json!("application/json"));
         if let Some(schema) = chat["response_format"]["json_schema"]["schema"].as_object() {
@@ -498,5 +515,17 @@ mod tests {
         assert_eq!(events, vec!["{\"a\":1}", "{\"b\":2}"]);
         decoder.feed(b"data: tail");
         assert_eq!(decoder.finish().as_deref(), Some("tail"));
+    }
+
+    #[test]
+    fn chat_reasoning_effort_maps_to_thinking_level_without_budget() {
+        let req = chat_to_gemini(&json!({
+            "messages": [{"role": "user", "content": "hi"}],
+            "reasoning_effort": "high"
+        }))
+        .unwrap();
+        let tc = &req["generationConfig"]["thinkingConfig"];
+        assert_eq!(tc["thinkingLevel"], "HIGH");
+        assert!(tc.get("thinkingBudget").is_none());
     }
 }

@@ -283,9 +283,9 @@ export function routeCommand(cmd: string, args: Args): unknown {
     case "providers_import_scan_magpie": return { drafts: [], skipped: [], needsPassphrase: false, fromLabel: "Magpie" }
     case "providers_import_apply": return { created: ["DeepSeek · 主号", "工作账号"], failed: [] }
     case "fetch_credentials": return { ok: true, masked: "sk-…4d1e", message: "已更新本机配置里的 Key", scanned: ["~/.claude/settings.json"], changed: true }
-    case "replace_api_key": return null
+    case "replace_api_key": return []
     case "rename_connection": return null
-    case "update_connection": return null
+    case "update_connection": return []
     case "remove_connection": return null
     case "add_connection": return `conn-${Date.now()}`
     case "enable_connection": return "已写入对应工具的配置文件"
@@ -418,6 +418,25 @@ export function routeCommand(cmd: string, args: Args): unknown {
       tiers: { opus: "jolu/claude-momo/claude-opus-4-1", sonnet: "jolu/claude-momo/claude-sonnet-4-5", haiku: "jolu/claude-momo/claude-haiku-4-5", fable: null, autoMode: null },
     }
     case "gateway_wiring_preview": return demoWiringPreview("wire")
+    case "agent_direct_candidates": return CONNECTIONS.map((c) => ({
+      connection_id: c.id,
+      name: c.name,
+      platform: c.platform,
+      kind: c.kind,
+      protocol: c.protocol,
+      base_url: c.base_url,
+      masked: c.masked,
+      default_model: c.model,
+      models: c.model ? [c.model] : [],
+      compatible: c.status !== "paused",
+      reason: c.status === "paused" ? "连接已暂停，请先恢复连接" : null,
+    }))
+    case "agent_wiring_set_direct": {
+      const agent = str(args.agent)
+      state.wiring[agent] = true
+      return `已将 ${agent} 直连到所选来源`
+    }
+    case "agent_wiring_preview_direct": return demoWiringPreview("wire")
     case "gateway_wiring_preflight": return []
     case "gateway_wiring_accept": return null
     case "gateway_effort_level_set": return "已保存，并已更新 Claude Code 的配置"

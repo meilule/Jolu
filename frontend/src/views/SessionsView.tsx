@@ -40,8 +40,9 @@ export interface SessionTarget {
  * 会话线程（Jolu.pen 模块 D，画板 40–57）：顶部统计、搜索与筛选、项目 → 会话树与只读详情。
  * 压缩会话通过独立 CLI 调用生成交接草稿，不修改原会话。
  */
-export function SessionsView({ active, target, onDrillUsage, onCreateAutomation }: {
+export function SessionsView({ active, visible = active, target, onDrillUsage, onCreateAutomation }: {
   active: boolean
+  visible?: boolean
   target: SessionTarget | null
   onDrillUsage: (session: SessionItemDto) => void
   onCreateAutomation: (session: SessionItemDto) => void
@@ -173,7 +174,7 @@ export function SessionsView({ active, target, onDrillUsage, onCreateAutomation 
   return (
     <div className="relative flex w-full flex-col gap-3.5">
       {/* 同步状态与刷新进页头操作槽（R1-05） */}
-      <PageActions>
+      <PageActions active={visible}>
         <span className="whitespace-nowrap text-xs text-jn-text-3">{minutes < 1 ? t("刚刚同步") : t("{minutes} 分钟前同步", { minutes })}</span>
         <IconButton
           icon={scanning || query.refreshing ? "loading" : "refresh"}

@@ -109,6 +109,12 @@ pub(super) const PRICES: &[Price] = &[
     Price { platform: "gemini", model: "gemini-3.6-flash", input: 0.75, cached_input: 0.075, output: 3.75, cache_write: None, source: "https://ai.google.dev/gemini-api/docs/pricing", long_context: None, off_peak: None },
     Price { platform: "gemini", model: "gemini-3.7-flash", input: 0.75, cached_input: 0.075, output: 3.75, cache_write: None, source: "https://ai.google.dev/gemini-api/docs/pricing", long_context: None, off_peak: None },
     Price { platform: "gemini", model: "gemini-3.8-flash", input: 0.75, cached_input: 0.075, output: 3.75, cache_write: None, source: "https://ai.google.dev/gemini-api/docs/pricing", long_context: None, off_peak: None },
+    // Gemini 4 系（核验日期：2026-12-14，标准付费档，统一 1M 上下文无阶梯加价，仅隐式缓存读取）。
+    // Carbon / Argon 为 2026-12-01 起生效的标准价。
+    Price { platform: "gemini", model: "gemini-4-carbon", input: 4.0, cached_input: 0.2, output: 20.0, cache_write: None, source: "https://ai.google.dev/gemini-api/docs/pricing", long_context: None, off_peak: None },
+    Price { platform: "gemini", model: "gemini-4-argon", input: 4.0, cached_input: 0.2, output: 20.0, cache_write: None, source: "https://ai.google.dev/gemini-api/docs/pricing", long_context: None, off_peak: None },
+    Price { platform: "gemini", model: "gemini-4-neon", input: 3.0, cached_input: 0.15, output: 15.0, cache_write: None, source: "https://ai.google.dev/gemini-api/docs/pricing", long_context: None, off_peak: None },
+    Price { platform: "gemini", model: "gemini-4-hydrogen", input: 1.5, cached_input: 0.075, output: 7.5, cache_write: None, source: "https://ai.google.dev/gemini-api/docs/pricing", long_context: None, off_peak: None },
     // ── 智谱 GLM（官方页 USD 折算）；>32K 输入长上下文加价
     Price { platform: "zcode", model: "glm-5.3", input: 1.4, cached_input: 0.26, output: 4.4, cache_write: None, source: "https://docs.z.ai/guides/overview/pricing", long_context: Some(LONG_32K_GLM), off_peak: None },
     Price { platform: "zcode", model: "glm-5.3-flash", input: 0.15, cached_input: 0.026, output: 0.5, cache_write: None, source: "https://docs.z.ai/guides/overview/pricing", long_context: Some(LONG_32K_GLM), off_peak: None },

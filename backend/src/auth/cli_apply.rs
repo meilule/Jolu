@@ -12,16 +12,19 @@
 
 use std::path::{Path, PathBuf};
 
+#[cfg(test)]
 /// 写回结果说明（给 Toast 的补充文案），不含任何凭证内容。
 pub struct ApplyNote {
     pub message: String,
 }
 
+#[cfg(test)]
 /// 所有窗口、所有入口共用一把锁（进程内 + 跨进程）；仅在 blocking 线程里持有。
 pub(crate) fn serialized_switch<T>(work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     crate::cli_switch::with_switch(work)
 }
 
+#[cfg(test)]
 pub fn apply_to_cli(
     platform: &str,
     kind: &str,
@@ -43,10 +46,12 @@ pub fn apply_to_cli(
 
 /* ─────────────────────────── Claude ─────────────────────────── */
 
+#[cfg(test)]
 fn claude_settings_path() -> Result<PathBuf, String> {
     claude_home().map(|dir| dir.join("settings.json"))
 }
 
+#[cfg(test)]
 /// settings.json 的 env 段写入：token 必写；base_url 有则写、无则删（官方 API 直连）。
 fn apply_claude_api(
     secret: &str,
@@ -57,6 +62,7 @@ fn apply_claude_api(
     apply_claude_api_at(&path, secret, base_url, backup_dir)
 }
 
+#[cfg(test)]
 fn apply_claude_api_at(path: &Path, secret: &str, base_url: Option<&str>, backup_dir: &Path) -> Result<ApplyNote, String> {
     update_json(&path, backup_dir, |v| {
         let env = v
@@ -94,19 +100,14 @@ fn apply_claude_api_at(path: &Path, secret: &str, base_url: Option<&str>, backup
     })
 }
 
-const CLAUDE_AUTH_OVERRIDES: &[&str] = &["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN_FILE", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_USE_ANTHROPIC_AWS", "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD"];
+pub(crate) const CLAUDE_AUTH_OVERRIDES: &[&str] = &["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN_FILE", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_USE_ANTHROPIC_AWS", "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD"];
 
-pub(crate) fn apply_claude_verified(secret: &str, backup_dir: &Path, snapshot: &serde_json::Value, prepared: &crate::claude_auth::PreparedClaude) -> Result<ApplyNote, String> {
-    if crate::validation::isolated() { return Err("隔离验收不修改真实 Claude 配置".into()); }
-    if CLAUDE_AUTH_OVERRIDES.iter().any(|key| std::env::var(key).ok().is_some_and(|value| !value.trim().is_empty())) {
-        return Err("当前进程存在 Claude 授权或服务环境覆盖，请清除覆盖并重启应用后切换订阅".into());
-    }
-    prepared.check_unchanged()?;
-    apply_claude_snapshot_at(secret, snapshot, &prepared.files, backup_dir, write_atomic)
-}
-
-fn apply_claude_snapshot_at(secret: &str, snapshot: &serde_json::Value, files: &[(PathBuf, Option<Vec<u8>>)], backup_dir: &Path,
-    write: impl FnMut(&Path, Vec<u8>) -> Result<(), String>) -> Result<ApplyNote, String> {
+/// 纯规划版本：生成 Claude Auth 切换要写入的 `(路径, 期望原字节, 新字节)`，供统一接线与写入预览复用。
+pub(crate) fn plan_claude_auth(
+    secret: &str,
+    snapshot: &serde_json::Value,
+    files: &[(PathBuf, Option<Vec<u8>>)],
+) -> Result<Vec<(PathBuf, Option<Vec<u8>>, Vec<u8>)>, String> {
     let snapshot = crate::claude_auth::complete(snapshot, secret).ok_or("Claude 完整授权缺失或身份不一致，请重新同步")?;
     if files.len() != 3 { return Err("Claude 配置预检不完整".into()); }
     let mut values: Vec<serde_json::Value> = files.iter().map(|(_, bytes)| {
@@ -128,13 +129,20 @@ fn apply_claude_snapshot_at(secret: &str, snapshot: &serde_json::Value, files: &
         let env = env.as_object_mut().ok_or("Claude env 配置不是对象")?;
         for key in CLAUDE_AUTH_OVERRIDES { env.remove(*key); }
     }
-    let changes: Vec<_> = files.iter().zip(values).map(|((path, old), value)| {
+    files.iter().zip(values).map(|((path, old), value)| {
         serde_json::to_vec_pretty(&value).map(|new| (path.clone(), old.clone(), new)).map_err(|_| "Claude 配置编码失败".to_string())
-    }).collect::<Result<_, _>>()?;
+    }).collect()
+}
+
+#[cfg(test)]
+fn apply_claude_snapshot_at(secret: &str, snapshot: &serde_json::Value, files: &[(PathBuf, Option<Vec<u8>>)], backup_dir: &Path,
+    write: impl FnMut(&Path, Vec<u8>) -> Result<(), String>) -> Result<ApplyNote, String> {
+    let changes = plan_claude_auth(secret, snapshot, files)?;
     write_group_expected(&changes, backup_dir, write)?;
     Ok(ApplyNote { message: "已恢复该 Claude 账号的完整授权与身份资料，原配置已加密备份；新会话由 Claude 按需刷新授权，若登录失效需重新登录".into() })
 }
 
+#[cfg(test)]
 /// 三份文件基于同一预检快照；失败回滚已写部分，绝不覆盖写入期间的外部变更。
 fn write_group_expected(changes: &[(PathBuf, Option<Vec<u8>>, Vec<u8>)], backup_dir: &Path,
     mut write: impl FnMut(&Path, Vec<u8>) -> Result<(), String>) -> Result<(), String> {
@@ -173,14 +181,17 @@ fn write_group_expected(changes: &[(PathBuf, Option<Vec<u8>>, Vec<u8>)], backup_
 
 /* ─────────────────────────── Codex ─────────────────────────── */
 
+#[cfg(test)]
 fn codex_auth_path() -> Result<PathBuf, String> {
     codex_home().map(|dir| dir.join("auth.json"))
 }
 
+#[cfg(test)]
 fn codex_config_path() -> Result<PathBuf, String> {
     codex_home().map(|dir| dir.join("config.toml"))
 }
 
+#[cfg(test)]
 fn apply_codex_api(
     secret: &str,
     base_url: Option<&str>,
@@ -189,6 +200,7 @@ fn apply_codex_api(
     apply_codex_api_at(&codex_auth_path()?, &codex_config_path()?, secret, base_url, backup_dir)
 }
 
+#[cfg(test)]
 fn apply_codex_api_at(auth: &Path, config: &Path, secret: &str, base_url: Option<&str>, backup_dir: &Path) -> Result<ApplyNote, String> {
     let old_auth = read_optional(auth)?;
     let old_config = read_optional(config)?;
@@ -220,11 +232,27 @@ fn apply_codex_api_at(auth: &Path, config: &Path, secret: &str, base_url: Option
     })
 }
 
+#[cfg(test)]
 fn apply_codex_auth(secret: &str, backup_dir: &Path, snapshot: Option<&serde_json::Value>) -> Result<ApplyNote, String> {
     apply_codex_auth_at(&codex_auth_path()?, &codex_config_path()?, secret, backup_dir, snapshot)
 }
 
-fn apply_codex_auth_at(auth: &Path, config: &Path, secret: &str, backup_dir: &Path, snapshot: Option<&serde_json::Value>) -> Result<ApplyNote, String> {
+#[cfg(test)]
+pub(crate) fn apply_codex_auth_at(auth: &Path, config: &Path, secret: &str, backup_dir: &Path, snapshot: Option<&serde_json::Value>) -> Result<ApplyNote, String> {
+    let changes = plan_codex_auth(auth, config, secret, snapshot)?;
+    write_group_expected(&changes, backup_dir, write_atomic)?;
+    Ok(ApplyNote {
+        message: "已恢复该账号的完整授权及官方服务；新会话生效，原配置已加密备份".into(),
+    })
+}
+
+/// 纯规划版本：生成 Codex Auth 切换的 `(路径, 期望原字节, 新字节)`，供直接写入与 Diff 预览复用。
+pub(crate) fn plan_codex_auth(
+    auth: &Path,
+    config: &Path,
+    secret: &str,
+    snapshot: Option<&serde_json::Value>,
+) -> Result<Vec<(PathBuf, Option<Vec<u8>>, Vec<u8>)>, String> {
     let old_auth = read_optional(auth)?;
     let old_config = read_optional(config)?;
     let current: serde_json::Value = serde_json::from_slice(old_auth.as_deref().unwrap_or(b"{}"))
@@ -234,26 +262,20 @@ fn apply_codex_auth_at(auth: &Path, config: &Path, secret: &str, backup_dir: &Pa
         std::str::from_utf8(old_config.as_deref().unwrap_or_default()).map_err(|_| "config.toml 不是 UTF-8")?,
         None,
     )?;
-    write_pair(
-        &auth,
-        serde_json::to_vec_pretty(&value).map_err(|e| e.to_string())?,
-        &config,
-        document.into_bytes(),
-        backup_dir,
-        (old_auth, old_config),
-    )?;
-    Ok(ApplyNote {
-        message: "已恢复该账号的完整授权及官方服务；新会话生效，原配置已加密备份".into(),
-    })
+    let next_auth = serde_json::to_vec_pretty(&value).map_err(|e| e.to_string())?;
+    Ok(vec![
+        (auth.to_path_buf(), old_auth, next_auth),
+        (config.to_path_buf(), old_config, document.into_bytes()),
+    ])
 }
 
-fn restore_codex_bundle(current: &serde_json::Value, saved: Option<&serde_json::Value>, secret: &str) -> Result<serde_json::Value, String> {
+pub(crate) fn restore_codex_bundle(current: &serde_json::Value, saved: Option<&serde_json::Value>, secret: &str) -> Result<serde_json::Value, String> {
     crate::auth_snapshot::complete_codex(current, secret)
         .or_else(|| saved.and_then(|snapshot| crate::auth_snapshot::complete_codex(snapshot, secret)))
         .ok_or_else(|| "该账号尚无可恢复的完整授权，请在 Codex 登录此账号后重新同步；不能仅替换 access token".into())
 }
 
-fn validate_codex_environment(url: Option<&str>, env: impl Fn(&str) -> Option<String>) -> Result<(), String> {
+pub(crate) fn validate_codex_environment(url: Option<&str>, env: impl Fn(&str) -> Option<String>) -> Result<(), String> {
     let set = |key| env(key).is_some_and(|value| !value.trim().is_empty());
     if set("CODEX_API_KEY") { return Err("检测到 CODEX_API_KEY 环境覆盖，请清除后再切换账号".into()); }
     if url.is_none() && set("OPENAI_BASE_URL") {
@@ -317,6 +339,7 @@ fn codex_provider_config(text: &str, url: Option<&str>) -> Result<String, String
     Ok(document.to_string())
 }
 
+#[cfg(test)]
 /// 先验证并备份全部文件；第二个写入失败时恢复第一个，不能返回半成功。
 fn write_pair(
     first: &Path,
@@ -336,6 +359,7 @@ fn write_pair_using(
     let expected = (read_optional(first)?, read_optional(second)?);
     write_pair_expected(first, first_bytes, second, second_bytes, backup_dir, expected, write)
 }
+#[cfg(test)]
 fn write_pair_expected(
     first: &Path, first_bytes: Vec<u8>, second: &Path, second_bytes: Vec<u8>, backup_dir: &Path,
     expected: (Option<Vec<u8>>, Option<Vec<u8>>),
@@ -377,13 +401,16 @@ fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, String> {
 
 /* ─────────────────────────── 通用工具 ─────────────────────────── */
 
+#[cfg(test)]
 fn claude_home() -> Result<PathBuf, String> {
     crate::creds::claude_dir().ok_or_else(|| "未找到 Claude 配置目录".into())
 }
+#[cfg(test)]
 fn codex_home() -> Result<PathBuf, String> {
     crate::creds::codex_dir().ok_or_else(|| "未找到 Codex 配置目录".into())
 }
 
+#[cfg(test)]
 /// 缺文件按空配置创建；已有无效 JSON 拒绝，写前按最初读取字节比较并备份。
 fn update_json(
     path: &Path,
@@ -399,6 +426,7 @@ fn update_json(
     write_group_expected(&[(path.to_path_buf(), original, bytes)], backup_dir, write_atomic)
 }
 
+#[cfg(test)]
 /// 写前备份：DPAPI 当前用户加密后写入 cli-backups/；熵为原文件名，便于同用户恢复。
 fn backup_file(path: &Path, backup_dir: &Path) -> Result<(), String> {
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
@@ -416,6 +444,7 @@ fn backup_file(path: &Path, backup_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(test)]
 fn write_atomic(path: &Path, bytes: Vec<u8>) -> Result<(), String> {
     use std::io::Write;
     let nonce = std::time::SystemTime::now()

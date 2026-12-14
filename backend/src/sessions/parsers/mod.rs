@@ -321,6 +321,58 @@ pub(crate) fn parse_detail(platform: &str, lines: &[String]) -> Vec<Message> {
 }
 
 
+struct CachedSessionMessages {
+    path: PathBuf,
+    platform: String,
+    mtime_nanos: u128,
+    len: u64,
+    messages: std::sync::Arc<Vec<Message>>,
+}
+
+static SESSION_MSG_CACHE: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::VecDeque<CachedSessionMessages>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::VecDeque::with_capacity(16)));
+
+fn parse_file_cached(path: &Path, platform: &str) -> Result<std::sync::Arc<Vec<Message>>, String> {
+    let stamp = std::fs::metadata(path).ok().map(|meta| {
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        (mtime, meta.len())
+    });
+    if let Some((mtime_nanos, len)) = stamp {
+        if let Ok(mut cache) = SESSION_MSG_CACHE.lock() {
+            if let Some(pos) = cache.iter().position(|e| {
+                e.path == path && e.platform == platform && e.mtime_nanos == mtime_nanos && e.len == len
+            }) {
+                let entry = cache.remove(pos).unwrap();
+                let messages = entry.messages.clone();
+                cache.push_front(entry);
+                return Ok(messages);
+            }
+        }
+        let parsed = std::sync::Arc::new(parse_file(path, platform)?);
+        if let Ok(mut cache) = SESSION_MSG_CACHE.lock() {
+            cache.retain(|e| !(e.path == path && e.platform == platform));
+            cache.push_front(CachedSessionMessages {
+                path: path.to_path_buf(),
+                platform: platform.to_string(),
+                mtime_nanos,
+                len,
+                messages: parsed.clone(),
+            });
+            while cache.len() > 16 {
+                cache.pop_back();
+            }
+        }
+        return Ok(parsed);
+    }
+    Ok(std::sync::Arc::new(parse_file(path, platform)?))
+}
+
 /// 消息分页：`before` 为 None 取最后 `limit` 条，否则取序号 `before` 之前的 `limit` 条
 pub fn messages(conn: &Connection, platform: &str, session_id: &str, before: Option<usize>, limit: usize) -> Result<MessagePage, String> {
     // 库型来源：正文在 ZCode 自己的 sqlite 里，打不开/结构不符时照常返回「仅用量」，不报错
@@ -330,10 +382,10 @@ pub fn messages(conn: &Connection, platform: &str, session_id: &str, before: Opt
     }
     let file = source_path(conn, platform, session_id).map_err(|error| error.to_string())?;
     let all = match (&file, platform) {
-        (Some(p), "claude") => parse_file(p, "claude")?,
-        (Some(p), "codex") => parse_file(p, "codex")?,
-        (Some(p), "antigravity") => parse_file(p, "antigravity")?,
-        _ => Vec::new(),
+        (Some(p), "claude") => parse_file_cached(p, "claude")?,
+        (Some(p), "codex") => parse_file_cached(p, "codex")?,
+        (Some(p), "antigravity") => parse_file_cached(p, "antigravity")?,
+        _ => std::sync::Arc::new(Vec::new()),
     };
     let total = all.len();
     let end = before.unwrap_or(total).min(total);

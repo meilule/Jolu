@@ -123,11 +123,22 @@ const WIRED_AGENTS = [
   },
 ]
 
+const DIRECT_CAPABLE = new Set(["claude-code", "codex", "gemini", "opencode"])
+
 export function demoGatewayStatus(): GatewayStatusDto {
   return {
     mode: "relay", enabled: true, port: 12731, circuit_threshold: 3, auto_escape: true,
     default_connection: "conn-claude-momo",
-    wiring: WIRED_AGENTS,
+    wiring: WIRED_AGENTS.map((entry) => ({
+      ...entry,
+      supports_direct: DIRECT_CAPABLE.has(entry.agent),
+      wiring_mode: entry.wired ? ("relay" as const) : null,
+      direct_connection_id: null,
+      direct_connection_name: null,
+      direct_kind: null,
+      is_relay_wired: entry.wired,
+      is_direct_wired: false,
+    })),
   }
 }
 

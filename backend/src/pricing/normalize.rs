@@ -105,6 +105,16 @@ pub(super) fn strip_effort_dash_suffix(model: &str) -> Option<String> {
     None
 }
 
+/// Gemini / Antigravity 原生 `-tiered` 接口后缀（如 `gemini-4-hydrogen-tiered`、`gemini-3.8-flash-tiered`），
+/// 仅限 Gemini 模型精确剥离，避免误伤其他厂商模型名。
+pub(super) fn strip_gemini_tiered_suffix(model: &str) -> Option<String> {
+    if !is_gemini_model(model) {
+        return None;
+    }
+    let rest = model.strip_suffix("-tiered")?;
+    (!rest.is_empty()).then(|| rest.to_string())
+}
+
 /// 生成按优先级排序的规范化模型候选名（不随意剥离未知 `-custom` 后缀，防误匹配）。
 pub fn normalize_model_candidates(raw: &str) -> Vec<String> {
     let trimmed = raw.trim().to_ascii_lowercase();
@@ -144,6 +154,9 @@ pub fn normalize_model_candidates(raw: &str) -> Vec<String> {
             queue.push_back(s);
         }
         if let Some(s) = strip_effort_dash_suffix(&cand) {
+            queue.push_back(s);
+        }
+        if let Some(s) = strip_gemini_tiered_suffix(&cand) {
             queue.push_back(s);
         }
         if cand.starts_with("claude-") {
@@ -214,4 +227,50 @@ pub(super) fn lookup_models_dev_candidate<'a>(
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gemini_tiered_and_effort_suffixes_resolve_to_base_model() {
+        let cands = normalize_model_candidates("gemini-4-hydrogen-tiered-high");
+        assert_eq!(cands[0], "gemini-4-hydrogen-tiered-high");
+        assert!(cands.iter().any(|c| c == "gemini-4-hydrogen-tiered"));
+        assert!(cands.iter().any(|c| c == "gemini-4-hydrogen"));
+
+        let price = cands
+            .iter()
+            .find_map(|c| lookup_builtin_candidate(None, c))
+            .expect("gemini-4-hydrogen-tiered-high 应命中内置 gemini-4-hydrogen 价格");
+        assert_eq!(price.model, "gemini-4-hydrogen");
+        assert!((price.input - 1.5).abs() < 1e-9);
+        assert!((price.output - 7.5).abs() < 1e-9);
+        assert!((price.cached_input - 0.075).abs() < 1e-9);
+
+        let flash_cands = normalize_model_candidates("gemini-3.8-flash-tiered");
+        assert!(flash_cands.iter().any(|c| c == "gemini-3.8-flash"));
+
+        // 非 Gemini 模型不剥离 `-tiered`
+        let other = normalize_model_candidates("custom-model-tiered");
+        assert!(!other.iter().any(|c| c == "custom-model"));
+    }
+
+    #[test]
+    fn gemini_4_family_prices_match_official_standard_tier() {
+        for (id, input, cached, output) in [
+            ("gemini-4-carbon", 4.0, 0.2, 20.0),
+            ("gemini-4-argon", 4.0, 0.2, 20.0),
+            ("gemini-4-neon", 3.0, 0.15, 15.0),
+            ("gemini-4-hydrogen", 1.5, 0.075, 7.5),
+        ] {
+            let p = lookup_builtin_candidate(Some("gemini"), id)
+                .unwrap_or_else(|| panic!("内置价目缺少 {id}"));
+            assert!((p.input - input).abs() < 1e-9, "{id} input");
+            assert!((p.cached_input - cached).abs() < 1e-9, "{id} cached_input");
+            assert!((p.output - output).abs() < 1e-9, "{id} output");
+            assert!(p.cache_write.is_none(), "{id} cache_write");
+        }
+    }
 }

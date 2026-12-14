@@ -555,6 +555,7 @@
             tool: None,
             duration_ms: Some(15_000),
             first_token_ms: Some(10_000),
+            cache_write_1h: None,
         }]).unwrap();
         // 一条 input_semantics='unknown' 的 workbuddy 记录（曾导致整日趋势桶归零）
         crate::source_store::write(&conn, &[crate::source_store::Record {
@@ -581,6 +582,7 @@
             tool: None,
             duration_ms: None,
             first_token_ms: None,
+            cache_write_1h: None,
         }]).unwrap();
 
         let o = overview(&conn, &filter(base, base + 86_400_000)).unwrap();
@@ -641,6 +643,7 @@
             tool: None,
             duration_ms: None,
             first_token_ms: None,
+            cache_write_1h: None,
         }]).unwrap();
         let o = overview(&conn, &StatsFilter { start: base, end: base + 86_400_000, ..Default::default() }).unwrap();
         assert_eq!(o.tokens.fresh_input, Some(200));
@@ -839,20 +842,20 @@
                 request: rec("gemini", "gem-long", day0 + 12 * hour, "gemini-2.5-pro", [Some(210_000), Some(500), Some(10_000), None, Some(220_500)], Some("s-gem")),
                 input_semantics: "excludes_cache",
                 credits: None, original_credits: None, billable: None, context_ratio: None,
-                reasoning: Some(200), tool: Some(300), duration_ms: Some(1200), first_token_ms: Some(400),
+                reasoning: Some(200), tool: Some(300), duration_ms: Some(1200), first_token_ms: Some(400), cache_write_1h: None,
             },
             // B1：OpenCode 的 output 已含思考，聚合与逐行计价都不能再叠加 reasoning
             crate::source_store::Record {
                 request: rec("opencode", "oc-gem-think", day0 + 12 * hour + 10, "gemini-2.5-pro", [Some(1_000), Some(700), Some(0), None, Some(1_700)], Some("s-oc")),
                 input_semantics: "excludes_cache",
                 credits: None, original_credits: None, billable: None, context_ratio: None,
-                reasoning: Some(500), tool: None, duration_ms: None, first_token_ms: None,
+                reasoning: Some(500), tool: None, duration_ms: None, first_token_ms: None, cache_write_1h: None,
             },
             crate::source_store::Record {
                 request: rec("workbuddy", "wb-sub-cr", day0 + 13 * hour, "glm-5.3", [None; 5], Some("s-wb")),
                 input_semantics: "unknown",
                 credits: Some(1.75), original_credits: Some(2.0), billable: Some(true), context_ratio: None,
-                reasoning: None, tool: None, duration_ms: None, first_token_ms: None,
+                reasoning: None, tool: None, duration_ms: None, first_token_ms: None, cache_write_1h: None,
             },
         ]).unwrap();
 

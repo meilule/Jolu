@@ -1,10 +1,14 @@
+import { useState } from "react"
 import { CircleCheck, MessageSquare, Monitor, Moon, Palette, Sparkles, Sun, TextCursorInput, type LucideIcon } from "lucide-react"
 import { cn } from "@/lib/utils"
+import { isTauri } from "@/lib/api"
+import { settingsApi } from "@/lib/settingsApi"
 import { i18nKey, useI18n } from "@/i18n"
 import { useSettings } from "@/hooks/useSettings"
 import { useSystemReducedMotion } from "@/hooks/useSystemReducedMotion"
+import { useToast } from "@/components/ui/Toast"
 import { DENSITY_LABEL, ZOOM_STEPS, normalizeDensity, normalizeZoom, reduceMotionHint, type Density } from "@/lib/appearance"
-import { Segmented, SettingsGroup, SettingsRow, Switch } from "./settingsUi"
+import { ActionButton, Segmented, SettingsGroup, SettingsRow, Switch } from "./settingsUi"
 
 type Cfg = ReturnType<typeof useSettings>
 type Theme = "light" | "dark" | "system"
@@ -19,11 +23,27 @@ const THEMES: { value: Theme; label: string; icon: LucideIcon; bg: string; side:
 /** 外观（画板 88）：界面主题、界面缩放、列表密度与减少动效；后三项只作用于主窗口 */
 export function AppearanceSection({ cfg }: { cfg: Cfg }) {
   const { t } = useI18n()
+  const toast = useToast()
   const theme = cfg.settings.theme as Theme
   const disabled = !cfg.ready
   const zoom = normalizeZoom(cfg.settings.main_zoom)
   const density = normalizeDensity(cfg.settings.list_density)
   const motionHint = reduceMotionHint(useSystemReducedMotion())
+  const [resettingSize, setResettingSize] = useState(false)
+
+  const handleResetWindowSize = () => {
+    if (!isTauri || resettingSize) return
+    setResettingSize(true)
+    void settingsApi
+      .resetMainWindowSize()
+      .then(([width, height]) => {
+        toast.success(t("已重置为默认尺寸（{width} × {height}）", { width, height }))
+      })
+      .catch((error) => {
+        toast.danger(t("重置窗口尺寸失败"), String(error))
+      })
+      .finally(() => setResettingSize(false))
+  }
 
   return (
     <>
@@ -92,6 +112,15 @@ export function AppearanceSection({ cfg }: { cfg: Cfg }) {
                 { value: "compact", label: t(DENSITY_LABEL.compact) },
               ]}
             />
+          }
+        />
+        <SettingsRow
+          title={t("窗口尺寸")}
+          desc={t("默认与启动画面一致（1280 × 720），手动调整后会自动保留")}
+          control={
+            <ActionButton disabled={!isTauri || resettingSize} onClick={handleResetWindowSize}>
+              {t("重置为默认尺寸")}
+            </ActionButton>
           }
         />
         <div className="mb-4 flex flex-col rounded-[14px] bg-jn-well px-3.5 py-3">

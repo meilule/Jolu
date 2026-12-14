@@ -15,6 +15,7 @@ export const AGENT_LABELS: Readonly<Record<string, string>> = {
   zcode: "ZCode",
   gemini: "Gemini CLI",
   opencode: "OpenCode",
+  openclaw: "OpenClaw",
   kimi: "Kimi Code",
   dsh: "DeepSeek Harness",
   pi: "Pi",
@@ -55,8 +56,22 @@ export function gatewayRunLine(status: GatewayStatusDto | null): StatusLine {
   return { text: t("暂时无法确认运行状态，请刷新"), tone: "danger" }
 }
 
-/** 某个工具的接线摘要：已接入 / 未接入 / 无法接入（附原因）。 */
+/** 是否处于经网关中转（Relay）接线状态（兼容未带细分字段的旧 DTO）。 */
+export function isRelayWired(entry: WiringStatusDto): boolean {
+  return entry.is_relay_wired ?? (entry.wired && entry.wiring_mode !== "direct")
+}
+
+/** 是否处于直连（Direct）接线状态。 */
+export function isDirectWired(entry: WiringStatusDto): boolean {
+  return entry.is_direct_wired ?? (entry.wired && entry.wiring_mode === "direct")
+}
+
+/** 某个工具的接线摘要：直连 / 已接入网关 / 未接入 / 无法接入（附原因）。 */
 export function wiringLine(entry: WiringStatusDto): StatusLine {
+  if (isDirectWired(entry)) {
+    const target = entry.direct_connection_name || entry.direct_connection_id || ""
+    return { text: target ? t("直连 · {name}", { name: target }) : t("已直连"), tone: "on" }
+  }
   if (entry.wired) {
     return { text: t("已接入网关"), tone: "on" }
   }
@@ -66,10 +81,21 @@ export function wiringLine(entry: WiringStatusDto): StatusLine {
   return { text: t("未接入"), tone: "muted" }
 }
 
-/** 已接入的工具数（页签上的计数用）。 */
-export function wiredCount(status: GatewayStatusDto | null): number {
+/** 已接入模型路由（Relay）的工具数；直连工具不依赖本地路由，不计入中转阻断计数。 */
+export function relayWiredCount(status: GatewayStatusDto | null): number {
   if (!status) return 0
-  return status.wiring.filter((entry) => entry.wired).length
+  return status.wiring.filter(isRelayWired).length
+}
+
+/** 已直连的工具数。 */
+export function directWiredCount(status: GatewayStatusDto | null): number {
+  if (!status) return 0
+  return status.wiring.filter(isDirectWired).length
+}
+
+/** 已接入中转的工具数（页签与停止/改端口确认用）。 */
+export function wiredCount(status: GatewayStatusDto | null): number {
+  return relayWiredCount(status)
 }
 
 /** 模式切换目标：已启用 relay 时可以切回 observe，其余情况切到 relay。 */

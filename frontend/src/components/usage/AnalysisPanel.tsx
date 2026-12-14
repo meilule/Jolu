@@ -72,7 +72,7 @@ export function AnalysisPanel({
     note: string,
   ) => {
     if (value != null) return part(value, note)
-    if (known == null || known === 0) return t("该范围内没有可汇总的已知值")
+    if (known == null) return t("该范围内没有可汇总的已知值")
     return t("已知部分小计 · {count} 条来源未提供", { count: unknown ?? 0 })
   }
 

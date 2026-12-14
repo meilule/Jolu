@@ -303,6 +303,7 @@ use rusqlite::{params, Connection};
             tool: None,
             duration_ms: None,
             first_token_ms: None,
+            cache_write_1h: None,
         };
         for _ in 0..2 {
             crate::source_store::write(&conn, std::slice::from_ref(&stored)).unwrap();
@@ -1607,7 +1608,7 @@ use rusqlite::{params, Connection};
         let mut writer = open(&path).unwrap();
         let reader = open_reader(&path).unwrap();
         let ver: i32 = writer.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
-        assert_eq!(ver, 2);
+        assert_eq!(ver, super::schema::SCHEMA_VERSION);
         let mmap_w: i64 = writer.pragma_query_value(None, "mmap_size", |r| r.get(0)).unwrap();
         let mmap_r: i64 = reader.pragma_query_value(None, "mmap_size", |r| r.get(0)).unwrap();
         assert!(mmap_w >= 0 && mmap_r >= 0);

@@ -79,9 +79,11 @@ pub(crate) fn wiring_fingerprint(conn: &Connection, port: u16) -> String {
     for agent in wiring::agents() {
         let st = wiring::status_with(agent, port, records.get(*agent));
         parts.push(format!(
-            "{}:{}:{}:{}:{}:{}",
+            "{}:{}:{}:{}:{}:{}:{}:{}",
             st.agent,
             st.wired,
+            st.wiring_mode.as_deref().unwrap_or(""),
+            st.direct_connection_id.as_deref().unwrap_or(""),
             st.state.as_deref().unwrap_or(""),
             st.drift.as_deref().unwrap_or(""),
             st.codex_mode.as_deref().unwrap_or(""),
@@ -209,10 +211,36 @@ pub(crate) fn gemini_active(home: &Path) -> Option<LocalConnection> {
     None
 }
 
-/// Antigravity CLI（agy）：额度由 agy 自己向 Google 查询，Jolu 不读也不保存它的令牌。
-/// 这里只按 agy 首次运行留下的 `installation_id` 判断本机有登录态；登录是否仍然有效，
-/// 由额度查询的返回回答（失效时会提示打开一次 agy）。
+/// Antigravity（桌面端 / CLI）：
+/// 若 `~/.gemini/config/config.json` 已开启 Enterprise Gateway，按网关/直连 API 凭证回报
+///（让 `local_active` 准确识别为 `gateway_wired` 或已存直连供应商）；
+/// 否则沿用 agy 的 `installation_id` 判断本机 Google 官方登录态。
 pub(crate) fn antigravity_active(home: &Path) -> Option<LocalConnection> {
+    let desktop_cfg = crate::agents::wiring::antigravity_desktop::config_path(home);
+    if let Ok(text) = crate::steady::read_to_string(&desktop_cfg) {
+        if crate::agents::wiring::antigravity_desktop::is_gateway_enabled(&text) {
+            if let (Some(base), Some(token)) = (
+                crate::agents::wiring::antigravity_desktop::current_base(&text),
+                crate::agents::wiring::antigravity_desktop::current_token(&text),
+            ) {
+                let wire_proto = crate::agents::wiring::antigravity_desktop::current_wire_protocol(&text);
+                let protocol = match wire_proto.as_deref() {
+                    Some("genai") => Some("gemini".to_string()),
+                    _ => Some("openai".to_string()),
+                };
+                return Some(LocalConnection {
+                    platform: "antigravity".into(),
+                    kind: "api".into(),
+                    secret: token,
+                    base_url: Some(base),
+                    protocol,
+                    source_agent: Some("Antigravity".into()),
+                    masked_override: None,
+                    detected_email: None,
+                });
+            }
+        }
+    }
     let cli = home.join(".gemini").join("antigravity-cli");
     let installation = crate::steady::read_to_string(cli.join("installation_id")).ok()?;
     let installation = installation.trim();
@@ -247,20 +275,30 @@ pub(crate) fn opencode_active(home: &Path) -> Option<LocalConnection> {
 
     let providers_obj = root.get("provider").and_then(Value::as_object);
 
+    let jolu_npm = providers_obj
+        .and_then(|m| m.get("jolu"))
+        .and_then(|p| p.get("npm"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let jolu_protocol = if jolu_npm.contains("anthropic") { "anthropic" } else { "openai" };
+    let base_val = wiring::opencode_current_base(&config_text);
+    let token_val = wiring::opencode_current_token(&config_text);
+    let token_is_ours = token_val.as_deref().is_some_and(|t| t.trim().starts_with("jolu-"));
+
     if selected_provider == Some("jolu")
         || (selected_provider.is_none()
-            && wiring::opencode_current_base(&config_text)
+            && base_val
                 .as_deref()
-                .is_some_and(wiring::is_gateway_value))
+                .is_some_and(|u| wiring::gateway_written(u, token_is_ours)))
     {
-        if let Some(base) = wiring::opencode_current_base(&config_text) {
-            let secret = wiring::opencode_current_token(&config_text).unwrap_or_else(|| "jolu-opencode".into());
+        if let Some(base) = base_val {
+            let secret = token_val.unwrap_or_else(|| "jolu-opencode".into());
             return Some(LocalConnection {
                 platform: "opencode".into(),
                 kind: "api".into(),
                 secret,
                 base_url: Some(base),
-                protocol: Some("openai".into()),
+                protocol: Some(jolu_protocol.into()),
                 source_agent: Some("OpenCode".into()),
                 masked_override: None,
                 detected_email: None,

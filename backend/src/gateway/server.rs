@@ -41,7 +41,8 @@ pub(crate) fn router(deps: Arc<ProxyDeps>) -> Router {
         )
         .layer(axum::middleware::from_fn_with_state(deps.clone(), local_only))
         .layer(axum::extract::DefaultBodyLimit::max(BODY_LIMIT))
-        .with_state(deps)
+        .with_state(deps.clone())
+        .merge(crate::gateway::direct_bridge::router(deps))
 }
 
 /// 只接受本机工具的请求：拒绝浏览器跨站（Origin/Referer）与 DNS rebinding（Host 不是回环）。
@@ -277,7 +278,7 @@ fn now_ms() -> i64 {
 /// `GET /v1/models`：池内连接的模型清单，供各工具的模型选择器消费。
 /// API 连接调 `fetch_models`（带 TTL 缓存）；订阅连接用内置清单；
 /// 拉取失败的连接不出现在列表里，其 slug 记入 `unavailable` 供诊断。
-async fn models(State(deps): State<Arc<ProxyDeps>>) -> Response {
+async fn models(State(deps): State<Arc<ProxyDeps>>, uri: axum::http::Uri) -> Response {
     if deps.pool_index().is_err() {
         return error_json(StatusCode::SERVICE_UNAVAILABLE, "网关状态暂不可用");
     }
@@ -294,107 +295,8 @@ async fn models(State(deps): State<Arc<ProxyDeps>>) -> Response {
     for entry in &pool {
         *name_counts.entry(entry.name.as_str()).or_default() += 1;
     }
-    let connected = |status: &str| status == "connected";
     for entry in &pool {
-        let models: Vec<String> = if entry.kind == "api" {
-            let fresh_cache = MODEL_CACHE
-                .lock()
-                .ok()
-                .and_then(|cache| {
-                    cache
-                        .get(&entry.connection_id)
-                        .filter(|(at, _)| now - *at < MODEL_CACHE_TTL_MS)
-                        .map(|(_, list)| list.clone())
-                });
-            // TTL 外的清单还要用：上游这次查不到时，菜单 id 不能因一次失败消失
-            let fallback = || {
-                snap.models_json_by_conn
-                    .get(&entry.connection_id)
-                    .filter(|l| !l.is_empty())
-                    .cloned()
-                    .or_else(|| entry.model.clone().map(|model| vec![model]))
-                    .unwrap_or_default()
-            };
-            match fresh_cache {
-                Some(list) => list,
-                // 暂停 / 失效的来源不向上游发请求
-                None if !connected(&entry.status) => fallback(),
-                None => {
-                    let platform = entry.platform.clone();
-                    let base = entry.base_url.clone().unwrap_or_default();
-                    let secret = entry.secret.clone().unwrap_or_default();
-                    let protocol: Option<&'static str> = if entry.protocol == "anthropic" { Some("anthropic") } else { Some("openai") };
-                    let connection_id = entry.connection_id.clone();
-                    // fetch_models 是 blocking reqwest：在 async 上下文里直接调用会在
-                    // 客户端 drop 时 panic（runtime 嵌套），必须挪到阻塞线程池
-                    let fetched = tokio::task::spawn_blocking(move || {
-                        crate::connections::fetch_models(&platform, protocol, &base, &secret)
-                    })
-                    .await;
-                    match fetched {
-                        Ok(Ok(list)) => {
-                            if let Ok(mut cache) = MODEL_CACHE.lock() {
-                                cache.insert(connection_id.clone(), (now, list.clone()));
-                            }
-                            save_models_json(&deps.db, &connection_id, &list);
-                            list
-                        }
-                        Ok(Err(_)) | Err(_) => fallback(),
-                    }
-                }
-            }
-        } else if entry.platform == "qoder" {
-            match crate::gateway::adapter::qoder::models(&deps, entry).await {
-                Ok(list) => list,
-                Err(reason) => {
-                    unavailable_reasons.insert(entry.slug.clone(), reason);
-                    Vec::new()
-                }
-            }
-        } else if entry.platform == "trae" {
-            match crate::gateway::adapter::trae_models::models(&deps, entry).await {
-                Ok(list) => list,
-                Err(reason) => {
-                    unavailable_reasons.insert(entry.slug.clone(), reason);
-                    Vec::new()
-                }
-            }
-        } else if entry.platform == "workbuddy" {
-            // 默认路由名不是模型目录。只展示当前账号向官方查询成功的模型。
-            if connected(&entry.status) && super::route::source_is_current(&deps, entry) {
-                match crate::gateway::adapter::workbuddy::models(&deps, &entry.connection_id).await {
-                    Ok(list) if list.is_empty() => {
-                        unavailable_reasons.insert(entry.slug.clone(), "WorkBuddy 未返回可通过此账号直接调用的具体模型".into());
-                        list
-                    }
-                    Ok(list) => list,
-                    Err(reason) => {
-                        unavailable_reasons.insert(entry.slug.clone(), reason);
-                        Vec::new()
-                    }
-                }
-            } else {
-                Vec::new()
-            }
-        } else if matches!(entry.platform.as_str(), "codex" | "grok" | "gemini" | "zcode" | "croli" | "mimo" | "minimax" | "codearts") && connected(&entry.status) {
-            fetch_cached_subscription_models(&deps, entry, now).await
-        } else if entry.platform == "codex" {
-            snap.models_json_by_conn
-                .get(&entry.connection_id)
-                .filter(|l| !l.is_empty())
-                .cloned()
-                .unwrap_or_else(|| {
-                    builtin_subscription_models(&entry.platform)
-                        .iter()
-                        .map(|m| m.to_string())
-                        .collect()
-                })
-        } else {
-            builtin_subscription_models(&entry.platform)
-                .iter()
-                .map(|m| m.to_string())
-                .collect()
-        };
+        let models = fetch_entry_models(&deps, &snap, entry, now, &mut unavailable_reasons).await;
         if models.is_empty() {
             unavailable.push(entry.slug.clone());
             continue;
@@ -422,6 +324,10 @@ async fn models(State(deps): State<Arc<ProxyDeps>>) -> Response {
         }
     }
     finalize_models_data(&snap, &mut data);
+    if crate::gateway::antigravity_models::is_antigravity_format(uri.query()) {
+        let body = crate::gateway::antigravity_models::build_relay_catalog(&data);
+        return json_response(StatusCode::OK, body.to_string());
+    }
     if data.is_empty() {
         if let Some(reason) = unavailable_reasons.values().next() {
             return error_json(StatusCode::BAD_GATEWAY, reason);
@@ -546,6 +452,154 @@ fn status_label(status: &str) -> Option<&'static str> {
 pub(crate) fn update_model_cache(id: &str, models: &[String]) {
     if let Ok(mut cache) = MODEL_CACHE.lock() {
         cache.insert(id.to_string(), (now_ms(), models.to_vec()));
+    }
+}
+
+async fn fetch_entry_models(
+    deps: &Arc<ProxyDeps>,
+    snap: &crate::gateway::runtime_state::GatewaySnapshot,
+    entry: &crate::gateway::route::PoolEntry,
+    now: i64,
+    unavailable_reasons: &mut std::collections::BTreeMap<String, String>,
+) -> Vec<String> {
+    let connected = |status: &str| status == "connected";
+    if entry.kind == "api" {
+        let fresh_cache = MODEL_CACHE.lock().ok().and_then(|cache| {
+            cache
+                .get(&entry.connection_id)
+                .filter(|(at, _)| now - *at < MODEL_CACHE_TTL_MS)
+                .map(|(_, list)| list.clone())
+        });
+        let fallback = || {
+            snap.models_json_by_conn
+                .get(&entry.connection_id)
+                .filter(|l| !l.is_empty())
+                .cloned()
+                .or_else(|| entry.model.clone().map(|model| vec![model]))
+                .unwrap_or_default()
+        };
+        match fresh_cache {
+            Some(list) => list,
+            None if !connected(&entry.status) => fallback(),
+            None => {
+                let platform = entry.platform.clone();
+                let protocols: Vec<String> = if entry.supported_protocols.is_empty() {
+                    vec![entry.protocol.clone()]
+                } else {
+                    entry.supported_protocols.clone()
+                };
+                let targets: Vec<(Option<&'static str>, String)> = protocols
+                    .iter()
+                    .filter_map(|proto| {
+                        let base = entry
+                            .protocol_url(proto)
+                            .or_else(|| entry.base_url.clone())
+                            .unwrap_or_default();
+                        if base.trim().is_empty() {
+                            return None;
+                        }
+                        let mapped = match proto.as_str() {
+                            "anthropic" => Some("anthropic"),
+                            "gemini" => Some("gemini"),
+                            _ => Some("openai"),
+                        };
+                        Some((mapped, base))
+                    })
+                    .collect();
+                let secret = entry.secret.clone().unwrap_or_default();
+                let connection_id = entry.connection_id.clone();
+                let fetched = tokio::task::spawn_blocking(move || {
+                    let mut merged: Vec<String> = Vec::new();
+                    let mut seen = std::collections::HashSet::new();
+                    let mut any_ok = false;
+                    for (proto_opt, base) in targets {
+                        if let Ok(list) =
+                            crate::connections::fetch_models(&platform, proto_opt, &base, &secret)
+                        {
+                            any_ok = true;
+                            for m in list {
+                                if seen.insert(m.clone()) {
+                                    merged.push(m);
+                                }
+                            }
+                        }
+                    }
+                    if any_ok {
+                        Ok(merged)
+                    } else {
+                        Err("模型列表拉取失败".to_string())
+                    }
+                })
+                .await;
+                match fetched {
+                    Ok(Ok(list)) if !list.is_empty() => {
+                        if let Ok(mut cache) = MODEL_CACHE.lock() {
+                            cache.insert(connection_id.clone(), (now, list.clone()));
+                        }
+                        save_models_json(&deps.db, &connection_id, &list);
+                        list
+                    }
+                    Ok(Ok(_)) | Ok(Err(_)) | Err(_) => fallback(),
+                }
+            }
+        }
+    } else if entry.platform == "qoder" {
+        match crate::gateway::adapter::qoder::models(deps, entry).await {
+            Ok(list) => list,
+            Err(reason) => {
+                unavailable_reasons.insert(entry.slug.clone(), reason);
+                Vec::new()
+            }
+        }
+    } else if entry.platform == "trae" {
+        match crate::gateway::adapter::trae_models::models(deps, entry).await {
+            Ok(list) => list,
+            Err(reason) => {
+                unavailable_reasons.insert(entry.slug.clone(), reason);
+                Vec::new()
+            }
+        }
+    } else if entry.platform == "workbuddy" {
+        if connected(&entry.status) && super::route::source_is_current(deps, entry) {
+            match crate::gateway::adapter::workbuddy::models(deps, &entry.connection_id).await {
+                Ok(list) if list.is_empty() => {
+                    unavailable_reasons.insert(
+                        entry.slug.clone(),
+                        "WorkBuddy 未返回可通过此账号直接调用的具体模型".into(),
+                    );
+                    list
+                }
+                Ok(list) => list,
+                Err(reason) => {
+                    unavailable_reasons.insert(entry.slug.clone(), reason);
+                    Vec::new()
+                }
+            }
+        } else {
+            Vec::new()
+        }
+    } else if matches!(
+        entry.platform.as_str(),
+        "codex" | "grok" | "gemini" | "zcode" | "croli" | "mimo" | "minimax" | "codearts"
+    ) && connected(&entry.status)
+    {
+        fetch_cached_subscription_models(deps, entry, now).await
+    } else if entry.platform == "codex" {
+        snap.models_json_by_conn
+            .get(&entry.connection_id)
+            .filter(|l| !l.is_empty())
+            .cloned()
+            .unwrap_or_else(|| {
+                builtin_subscription_models(&entry.platform)
+                    .iter()
+                    .map(|m| m.to_string())
+                    .collect()
+            })
+    } else {
+        builtin_subscription_models(&entry.platform)
+            .iter()
+            .map(|m| m.to_string())
+            .collect()
     }
 }
 
@@ -834,7 +888,7 @@ mod tests {
             },
         }).unwrap();
         deps.db.lock().unwrap().execute("INSERT INTO connections(id,platform,kind,name,secret,status,serve_enabled,created_ms,slug,models_json) VALUES('wb-menu','workbuddy','auth','WorkBuddy',?1,'invalid',1,1,'wb-menu','[\"default\"]')", [sealed]).unwrap();
-        let response = models(State(deps)).await;
+        let response = models(State(deps), axum::http::Uri::from_static("/v1/models")).await;
         let body = axum::body::to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
         let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert!(value["data"].as_array().unwrap().is_empty(), "默认别名不能当作已查询的账号模型");
@@ -855,13 +909,13 @@ mod tests {
         let cached = serde_json::json!({"credential_hash":format!("{:x}", Sha256::digest(secret.as_bytes())),"edition":"cn",
             "fetched_ms":chrono::Utc::now().timestamp_millis(),"models":["live-model"]}).to_string();
         deps.db.lock().unwrap().execute("INSERT INTO connections(id,platform,kind,name,secret,status,serve_enabled,created_ms,slug,model,models_json) VALUES('trae-menu','trae','auth','Trae',?1,'connected',1,1,'trae-menu','handwritten',?2)", rusqlite::params![secret,cached]).unwrap();
-        let response = models(State(deps.clone())).await;
+        let response = models(State(deps.clone()), axum::http::Uri::from_static("/v1/models")).await;
         assert_eq!(response.status(), StatusCode::OK);
         let bytes = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
         let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(value["data"][0]["id"], "trae-menu/live-model");
         deps.db.lock().unwrap().execute("UPDATE connections SET secret='invalid-fixture' WHERE id='trae-menu'", []).unwrap();
-        let response = models(State(deps)).await;
+        let response = models(State(deps), axum::http::Uri::from_static("/v1/models")).await;
         assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
         let bytes = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
         assert!(!String::from_utf8_lossy(&bytes).contains("fixture-menu"));
@@ -875,7 +929,7 @@ mod tests {
              VALUES('wb-auth','workbuddy','auth','WorkBuddy','invalid-fixture','connected',1,1,'wb-auth')",
             [],
         ).unwrap();
-        let response = models(State(deps)).await;
+        let response = models(State(deps), axum::http::Uri::from_static("/v1/models")).await;
         assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
         let body = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
         let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
@@ -1533,5 +1587,68 @@ Connection: close
         assert_eq!(dead_end["result"], "failed");
         let text = format!("{events:?}");
         assert!(!text.contains("sk-upstream-key") && !text.contains("sk-dead") && !text.contains("messages"), "事件不能带凭证或请求体：{text}");
+    }
+
+    /// R5.6：多协议连接按 `protocol_urls` 分别拉取 `openai` 与 `gemini` 模型并合并进目录。
+    #[tokio::test]
+    async fn models_endpoint_fetches_gemini_and_multi_protocol_urls() {
+        use axum::routing::get;
+        let app = axum::Router::new()
+            .route("/oai/v1/models", get(|| async {
+                (
+                    [(axum::http::header::CONTENT_TYPE, "application/json")],
+                    r#"{"data":[{"id":"gpt-5"}]}"#,
+                )
+            }))
+            .route("/gem/v1beta/models", get(|| async {
+                (
+                    [(axum::http::header::CONTENT_TYPE, "application/json")],
+                    r#"{"models":[{"name":"models/gemini-2.5-pro"},{"name":"models/gemini-2.5-flash"}]}"#,
+                )
+            }));
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let base_mock = format!("http://{addr}");
+
+        let deps = crate::proxy::test_support::bare_deps();
+        {
+            let conn = deps.db.lock().unwrap();
+            let urls = serde_json::json!({
+                "openai": format!("{base_mock}/oai"),
+                "gemini": format!("{base_mock}/gem"),
+            })
+            .to_string();
+            conn.execute(
+                "INSERT INTO connections(id,platform,kind,name,secret,masked,base_url,protocol,supported_protocols_json,protocol_urls_json,serve_enabled,created_ms,slug)
+                 VALUES('c-multi-gem','custom','api','MultiGem','sk-multi','****',?1,'openai','[\"openai\",\"gemini\"]',?2,1,1,'multi')",
+                rusqlite::params![format!("{base_mock}/oai"), urls],
+            )
+            .unwrap();
+        }
+        MODEL_CACHE.lock().unwrap().clear();
+
+        let base = spawn_router(deps).await;
+        let body = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get(format!("{base}/v1/models"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let ids: Vec<&str> = value["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["id"].as_str().unwrap())
+            .collect();
+        assert!(ids.contains(&"multi/gpt-5"), "{ids:?}");
+        assert!(ids.contains(&"multi/gemini-2.5-pro"), "{ids:?}");
+        assert!(ids.contains(&"multi/gemini-2.5-flash"), "{ids:?}");
     }
 }

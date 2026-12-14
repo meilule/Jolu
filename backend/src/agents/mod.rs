@@ -8,5 +8,6 @@ pub(crate) mod latest;
 pub(crate) mod update;
 pub(crate) mod update_detect;
 pub(crate) mod version;
+pub mod wiring;
 pub(crate) mod wsl_probe;
 pub(crate) mod zcode_version;

@@ -3,13 +3,15 @@ import { EVENTS } from "@/lib/events"
 import { isTauri, listenEvent } from "@/lib/api"
 import { gatewayApi, type GatewayStatusDto } from "@/lib/gatewayApi"
 import {
-  activityFromLog, countByRequest, dayKey, emptyActivity, mergeSnapshot, nextTickAt, onEnd, onStart, onTick,
+  activityFromLog, countByRequest, dayKey, emptyActivity, isGatewayActivityActive, mergeSnapshot, nextTickAt, onEnd, onStart, onTick,
   type ActivityState, type RouteEndEvent,
 } from "@/lib/gatewayActivity"
 
 export interface GatewayActivity {
-  /** 网关处于转发模式且监听已启动；为 false 时界面不显示任何模型入口元素 */
+  /** 网关处于转发模式或单连接本地桥接运行中；为 false 时界面不显示任何模型入口元素 */
   relay: boolean
+  /** 单连接本地桥接监听运行中（即使未开启模型路由总开关也为 true） */
+  bridgeActive: boolean
   status: GatewayStatusDto | null
   activity: ActivityState
 }
@@ -22,7 +24,8 @@ export interface GatewayActivity {
 export function useGatewayActivity(enabled: boolean): GatewayActivity {
   const [status, setStatus] = useState<GatewayStatusDto | null>(null)
   const [activity, setActivity] = useState<ActivityState>(() => emptyActivity(Date.now()))
-  const relay = Boolean(status && status.mode === "relay" && status.enabled)
+  const bridgeActive = Boolean(status?.bridge_active)
+  const relay = isGatewayActivityActive(status)
 
   // 网关状态：启动时读一次；设置或接线变化时重读
   useEffect(() => {
@@ -85,5 +88,5 @@ export function useGatewayActivity(enabled: boolean): GatewayActivity {
     return () => window.clearTimeout(timer)
   }, [relay, activity.today.day])
 
-  return { relay, status, activity }
+  return { relay, bridgeActive, status, activity }
 }

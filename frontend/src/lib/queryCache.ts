@@ -21,4 +21,4 @@ export function createQueryCache(limit = 24, ttl = 30_000) {
     },
   }
 }
-export const queryCache = createQueryCache()
+export const queryCache = createQueryCache(64, 120_000)

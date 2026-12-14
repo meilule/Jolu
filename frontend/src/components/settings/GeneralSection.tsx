@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react"
 import { Power, RefreshCw } from "lucide-react"
 import { api, isTauri } from "@/lib/api"
+import { queryCache } from "@/lib/queryCache"
 import { useSettings } from "@/hooks/useSettings"
 import { useI18n, normalizeLanguagePreference, type LanguagePreference } from "@/i18n"
 import { useToast } from "@/components/ui/Toast"
@@ -17,8 +18,9 @@ export function GeneralSection({ cfg }: { cfg: Cfg }) {
   const { t, intlLocale } = useI18n()
   const toast = useToast()
   const disabled = !cfg.ready
-  const [autostart, setAutostart] = useState<boolean | null>(null)
-  const [autostartBusy, setAutostartBusy] = useState(isTauri)
+  const cachedAutostart = isTauri ? queryCache.get<boolean>("settings:autostart") : null
+  const [autostart, setAutostart] = useState<boolean | null>(() => cachedAutostart)
+  const [autostartBusy, setAutostartBusy] = useState(() => isTauri && cachedAutostart === null)
   /** 读不到系统注册项是持续状态，就地说明；切换失败是一次性结果，走 Toast */
   const [autostartError, setAutostartError] = useState<string | null>(null)
   const [refreshing, setRefreshing] = useState(false)
@@ -28,7 +30,7 @@ export function GeneralSection({ cfg }: { cfg: Cfg }) {
     if (!isTauri) return
     let stopped = false
     api.autostartStatus()
-      .then((on) => { if (!stopped) { setAutostart(on); setAutostartError(null) } })
+      .then((on) => { queryCache.set("settings:autostart", on); if (!stopped) { setAutostart(on); setAutostartError(null) } })
       .catch((reason) => { if (!stopped) setAutostartError(t("开机启动状态读取失败：{reason}", { reason: String(reason) })) })
       .finally(() => { if (!stopped) setAutostartBusy(false) })
     return () => { stopped = true }
@@ -39,6 +41,7 @@ export function GeneralSection({ cfg }: { cfg: Cfg }) {
     api.setAutostart(on)
       .then((enabled) => {
         // 以后端回读的实际值为准，注册项没写进去时不报喜
+        queryCache.set("settings:autostart", enabled)
         setAutostart(enabled)
         setAutostartError(null)
         toast.success(enabled ? t("已开启开机启动") : t("已关闭开机启动"))

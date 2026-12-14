@@ -420,11 +420,8 @@ pub(crate) fn show_startup(app: &tauri::AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-fn startup_size(app: &tauri::AppHandle) -> (f64, f64) {
-    let scale = app
-        .primary_monitor()
-        .ok()
-        .flatten()
+fn startup_size_for_monitor(monitor: Option<tauri::Monitor>) -> (f64, f64) {
+    let scale = monitor
         .map(|monitor| {
             let factor = monitor.scale_factor();
             let area = monitor.work_area().size;
@@ -432,6 +429,44 @@ fn startup_size(app: &tauri::AppHandle) -> (f64, f64) {
         })
         .unwrap_or(1.0);
     (1280.0 * scale, 720.0 * scale)
+}
+
+fn startup_size(app: &tauri::AppHandle) -> (f64, f64) {
+    startup_size_for_monitor(app.primary_monitor().ok().flatten())
+}
+
+pub(crate) fn default_main_size(app: &tauri::AppHandle) -> (f64, f64) {
+    let (width, height) = startup_size(app);
+    (width.max(900.0), height.max(600.0))
+}
+
+pub(crate) fn reset_main_window_size(app: &tauri::AppHandle) -> Result<(u32, u32), String> {
+    let window = app.get_webview_window(MAIN).ok_or("找不到主面板")?;
+    if window.is_maximized().unwrap_or(false) {
+        let _ = window.unmaximize();
+    }
+    let monitor = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| app.primary_monitor().ok().flatten());
+    let (raw_w, raw_h) = startup_size_for_monitor(monitor);
+    let (width, height) = (raw_w.max(900.0).round(), raw_h.max(600.0).round());
+    window
+        .set_size(tauri::LogicalSize::new(width, height))
+        .map_err(|error| format!("重置主窗口尺寸失败：{error}"))?;
+    let _ = window.center();
+    PENDING_PLACEMENT_MS.store(0, Ordering::Release);
+    let captured = main_window::capture(&window);
+    if let Ok(mut placement) = MAIN_PLACEMENT.lock() {
+        *placement = captured;
+    }
+    if let Some(cfg) = app.try_state::<Cfg>() {
+        let _ = cfg.0.try_update(|settings| {
+            settings.main_window = None;
+        });
+    }
+    Ok((width as u32, height as u32))
 }
 
 fn fit_scale(width: f64, height: f64) -> f64 {
@@ -521,9 +556,10 @@ pub(crate) fn show_main(app: &tauri::AppHandle) {
     if let Err(error) = show_startup(app) {
         eprintln!("[启动] 无法显示启动窗口: {error}");
     }
+    let (width, height) = default_main_size(app);
     let window = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App("index.html".into()))
         .title("Jolu")
-        .inner_size(1280.0, 900.0)
+        .inner_size(width, height)
         .min_inner_size(900.0, 600.0)
         .decorations(false)
         .visible(false)

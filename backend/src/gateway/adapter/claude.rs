@@ -457,8 +457,8 @@ console.log(JSON.stringify({type:'result',result:JSON.stringify({account:v.claud
         }
         {
             let conn = deps.db.lock().unwrap();
-            let count: i64 = conn.query_row("SELECT COUNT(*) FROM requests WHERE source='gateway-subscription' AND connection_id IN ('a','b') AND input_tokens=3 AND input_known=1 AND total_known=0", [], |r| r.get(0)).unwrap();
-            assert_eq!(count, 2, "真实提供的输入要归账，缺失总量不能冒充零");
+            let count: i64 = conn.query_row("SELECT COUNT(*) FROM requests WHERE source='gateway-subscription' AND connection_id IN ('a','b') AND input_tokens=3 AND output_tokens=2 AND total_tokens=5 AND input_known=1 AND total_known=1 AND cache_read_known=0 AND cache_write_known=0", [], |r| r.get(0)).unwrap();
+            assert_eq!(count, 2, "真实提供的输入输出要归入总量，缺失缓存字段保持未知");
         }
         let rotate_then_fail = r#"const fs=require('fs'),p=require('path').join(process.env.CLAUDE_CONFIG_DIR,'.credentials.json');const v=JSON.parse(fs.readFileSync(p));v.claudeAiOauth.accessToken='a-new';fs.writeFileSync(p,JSON.stringify(v));process.exit(1);"#;
         let mut selected = entry(); selected.connection_id = "a".into();
@@ -489,6 +489,8 @@ console.log(JSON.stringify({type:'result',result:JSON.stringify({account:v.claud
             platform: "claude".into(),
             kind: "auth".into(),
             protocol: "anthropic".into(),
+            supported_protocols: vec!["anthropic".into()],
+            protocol_urls: std::collections::HashMap::new(),
             base_url: None,
             secret: None,
             account_fp: None,

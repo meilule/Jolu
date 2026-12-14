@@ -77,7 +77,7 @@ pub struct PlatformSummary {
     pub global_dir: Option<String>,
 }
 
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Clone, Debug)]
 pub struct Overview {
     pub platforms: Vec<PlatformSummary>,
     pub items: Vec<SkillItem>,

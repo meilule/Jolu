@@ -7,12 +7,13 @@ import {
   API_PROTOCOLS,
   PROVIDERS,
   filterModels,
+  protocolBaseUrlHint,
   protocolLabel,
   type ApiProtocol,
   type ProviderId
 } from "@/lib/providerCatalog"
 import { cn } from "@/lib/utils"
-import { useGlidePill } from "@/motion"
+import { Collapse, useGlidePill } from "@/motion"
 import type { PlatformId } from "@/types"
 import { Button, Tag } from "@/ui"
 import * as Menu from "@radix-ui/react-dropdown-menu"
@@ -127,14 +128,181 @@ export function CopyLoginUrl({ url }: { url: string }) {
   )
 }
 
-export function ProtocolPicker({ value, onChange }: { value: ApiProtocol; onChange: (protocol: ApiProtocol) => void }) {
+export function SupportedProtocolsField({
+  primary,
+  selected,
+  protocols = API_PROTOCOLS,
+  onChange,
+  showAllPreset = true,
+}: {
+  primary: ApiProtocol
+  selected: readonly ApiProtocol[]
+  protocols?: readonly ApiProtocol[]
+  onChange: (nextSelected: ApiProtocol[], nextPrimary: ApiProtocol) => void
+  showAllPreset?: boolean
+}) {
+  const { t } = useI18n()
+  const labelId = useId()
+  const allSelected = protocols.every((p) => selected.includes(p))
+
+  const toggle = (item: ApiProtocol) => {
+    if (selected.includes(item)) {
+      if (selected.length <= 1) return
+      const next = selected.filter((p) => p !== item)
+      const nextPrimary = item === primary ? next[0] : primary
+      onChange(next, nextPrimary)
+    } else {
+      const set = new Set([...selected, item])
+      const next = protocols.filter((p) => set.has(p))
+      onChange(next, primary)
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex items-center justify-between gap-2">
+        <span id={labelId} className="text-xs font-medium text-jn-text">{t("支持协议 *")}</span>
+        {showAllPreset && (
+          <Button
+            type="button"
+            size="sm"
+            kind={allSelected ? "soft" : "ghost"}
+            disabled={allSelected}
+            onClick={() => onChange([...protocols], selected.includes(primary) ? primary : protocols[0])}
+          >
+            {t("中转站全协议")}
+          </Button>
+        )}
+      </div>
+      <div role="group" aria-labelledby={labelId} className="grid grid-cols-2 gap-2">
+        {protocols.map((item) => {
+          const checked = selected.includes(item)
+          const isPrimary = checked && item === primary
+          return (
+            <button
+              key={item}
+              type="button"
+              role="checkbox"
+              aria-checked={checked}
+              onClick={() => toggle(item)}
+              className={cn(
+                "jn-interactive flex h-9 items-center gap-2 rounded-lg border px-2.5 text-left text-xs font-medium",
+                checked
+                  ? "border-jn-primary bg-jn-primary-wash text-jn-primary-ink"
+                  : "border-jn-line bg-jn-stage text-jn-text-2 hover:text-jn-text",
+              )}
+            >
+              <span
+                className={cn(
+                  "grid size-4 shrink-0 place-items-center rounded border",
+                  checked ? "border-jn-primary bg-jn-primary text-jn-on-primary" : "border-jn-line bg-jn-surface",
+                )}
+              >
+                {checked && <Icon name="check" size="xs" />}
+              </span>
+              <span className="min-w-0 flex-1 truncate">{protocolLabel(item)}</span>
+              {isPrimary && selected.length > 1 && (
+                <span className="shrink-0 rounded bg-jn-primary-soft px-1.5 py-0.5 text-[10px] font-semibold text-jn-primary-ink">
+                  {t("主")}
+                </span>
+              )}
+            </button>
+          )
+        })}
+      </div>
+      {selected.length > 1 && (
+        <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-jn-text-3">
+          <span>{t("默认主协议：")}</span>
+          {selected.map((item) => (
+            <button
+              key={item}
+              type="button"
+              onClick={() => onChange([...selected], item)}
+              className={cn(
+                "jn-interactive rounded-full px-2 py-0.5 text-[11px] font-medium",
+                item === primary ? "bg-jn-primary-soft text-jn-primary-ink" : "bg-jn-well text-jn-text-2 hover:text-jn-text",
+              )}
+            >
+              {protocolLabel(item)}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+export function ProtocolUrlsField({
+  protocols,
+  urls,
+  onChange,
+  defaultOpen = false,
+}: {
+  protocols: readonly ApiProtocol[]
+  urls: Partial<Record<ApiProtocol, string>>
+  onChange: (next: Partial<Record<ApiProtocol, string>>) => void
+  defaultOpen?: boolean
+}) {
+  const { t } = useI18n()
+  const [open, setOpen] = useState(defaultOpen)
+  const filledCount = protocols.filter((p) => Boolean(urls[p]?.trim())).length
+
+  return (
+    <div className="rounded-[12px] border border-jn-line bg-jn-well/50">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        className="flex w-full items-center justify-between gap-2 px-3 py-2.5 text-left text-xs font-medium text-jn-text"
+      >
+        <span className="flex items-center gap-1.5">
+          <Icon name="expand" size="xs" className={cn("text-jn-text-3 transition-transform", open && "rotate-180")} />
+          {t("分协议地址覆盖（可选）")}
+        </span>
+        {filledCount > 0 && (
+          <span className="rounded-full bg-jn-primary-wash px-2 py-0.5 text-[10.5px] font-semibold text-jn-primary-ink">
+            {t("已覆盖 {count} 项", { count: filledCount })}
+          </span>
+        )}
+      </button>
+      <Collapse open={open}>
+        <div className="flex flex-col gap-2.5 border-t border-jn-line px-3 pt-2.5 pb-3">
+          <span className="text-[11px] text-jn-text-3">{t("针对不同协议填写独立端点；留空则自动继承上方主 Base URL。")}</span>
+          {protocols.map((proto) => {
+            const val = urls[proto] ?? ""
+            const invalid = Boolean(val.trim()) && !/^https?:\/\/[^\s/]+/i.test(val.trim())
+            return (
+              <Field
+                key={proto}
+                label={protocolLabel(proto)}
+                error={invalid ? t("请输入完整地址，例如 https://api.example.com/v1") : null}
+              >
+                {(id) => (
+                  <TextInput
+                    id={id}
+                    value={val}
+                    onChange={(next) => onChange({ ...urls, [proto]: next })}
+                    placeholder={t("留空继承主地址，例如 {hint}", { hint: protocolBaseUrlHint(proto) })}
+                    mono
+                  />
+                )}
+              </Field>
+            )
+          })}
+        </div>
+      </Collapse>
+    </div>
+  )
+}
+
+export function ProtocolPicker({ value, onChange, protocols = ["openai", "anthropic"] }: { value: ApiProtocol; onChange: (protocol: ApiProtocol) => void; protocols?: readonly ApiProtocol[] }) {
   const { t } = useI18n()
   const labelId = useId()
   return (
     <div className="flex flex-col gap-[7px]">
       <span id={labelId} className="text-xs font-medium text-jn-text">{t("协议 *")}</span>
       <div role="radiogroup" aria-labelledby={labelId} className="inline-flex items-center gap-0.5 rounded-full bg-jn-well p-[3px] h-[38px] w-full">
-        {API_PROTOCOLS.map((item) => (
+        {protocols.map((item) => (
           <button
             key={item}
             type="button"

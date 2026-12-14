@@ -253,6 +253,7 @@ export const gatewayExtra: Record<string, string> = {
   "被拒 {status}": "Rejected {status}",
   "≥{total} 次": "≥{total} reqs",
   "{total} 次": "{total} reqs",
+  "单连接路由 · 桥接中": "Single-Connection Bridge · Active",
 
   // gatewayOverview.ts
   "今日请求": "Requests Today",

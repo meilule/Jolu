@@ -35,6 +35,8 @@ export type ConnectionKind = "auth" | "api"
 
 export type ConnectionStatus = "connected" | "expired" | "invalid" | "offline" | "paused"
 
+export type ApiProtocol = "openai" | "openai_responses" | "anthropic" | "gemini"
+
 export interface Connection {
   /** 供应商区域来自后端的已验证来源；未知保持空值。 */
   edition?: string | null
@@ -60,7 +62,11 @@ export interface Connection {
   effort: string | null
   context1m: boolean | null
   /** 自定义供应商的接口协议；其他平台为 null */
-  protocol: "openai" | "anthropic" | null
+  protocol: ApiProtocol | null
+  /** 连接显式支持的多协议列表（至少 1 项；旧连接回退单协议） */
+  supportedProtocols?: ApiProtocol[]
+  /** 可选分协议端点覆盖（协议 -> Base URL；留空继承主 baseUrl） */
+  protocolUrls?: Partial<Record<ApiProtocol, string>>
   /** 账号汇聚网关：是否进入模型池对外服务（旧连接默认 false） */
   serve_enabled: boolean
   /** ZCode 订阅通道手动锁定（待确认，无画板）：start-plan / coding-plan；null = 自动双通道 */

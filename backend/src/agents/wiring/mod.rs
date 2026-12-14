@@ -5,14 +5,19 @@ use std::path::{Path, PathBuf};
 
 pub(crate) mod adapters;
 pub(crate) mod antigravity;
+pub(crate) mod antigravity_desktop;
 pub(crate) mod claude;
 pub(crate) mod codex;
 pub mod diff;
+pub mod direct;
+pub(crate) mod direct_bridge;
 pub(crate) mod dsh;
+pub(crate) mod direct_extra;
 pub(crate) mod extra;
 pub(crate) mod files;
 pub(crate) mod gemini_opencode;
 pub(crate) mod kimi;
+pub(crate) mod openclaw;
 pub(crate) mod pi;
 pub(crate) mod qwen;
 pub(crate) mod specs;
@@ -20,9 +25,10 @@ pub mod store;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_direct;
+#[cfg(test)]
 mod tests_user_edits;
 pub(crate) mod workbuddy;
-pub(crate) mod wsl;
 pub(crate) mod zcode;
 
 use store::{Applied, TierModels, WiringRecord};
@@ -78,10 +84,10 @@ pub fn is_agent(agent: &str) -> bool {
 }
 
 /// 某 agent 的接入状态。
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize)]
 pub struct WiringStatus {
     pub agent: String,
-    /// 是否已接入网关
+    /// 是否已接入（Gateway Relay 或 Direct 直连）
     pub wired: bool,
     /// 配置文件路径（展示用；不存在时为 None）
     pub config_path: Option<String>,
@@ -92,7 +98,7 @@ pub struct WiringStatus {
     /// 接线记录的阶段：idle / pending / wired；没有记录时为 None
     #[serde(skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
-    /// 漂移：pending / removed / changed / foreign；正常或被接受后为 None
+    /// 漂移：pending / removed / changed / foreign / model_changed / credential_outdated；正常或被接受后为 None
     #[serde(skip_serializing_if = "Option::is_none")]
     pub drift: Option<String>,
     /// Codex 检测到的登录方式：oauth / provider；其他 agent 为 None
@@ -105,6 +111,37 @@ pub struct WiringStatus {
     /// B8b：`current_model` 是档位别名（opus / sonnet / haiku / fable / best / opusplan）时解析出的真实模型
     #[serde(skip_serializing_if = "Option::is_none")]
     pub current_resolved: Option<String>,
+    /// 是否支持直连单一供应商模式
+    pub supports_direct: bool,
+    /// 当前接线模式：`"relay"` | `"direct"` | `"direct_bridge"` | None
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wiring_mode: Option<String>,
+    /// 直连模式关联的连接 ID
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub direct_connection_id: Option<String>,
+    /// 直连模式关联的连接名称
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub direct_connection_name: Option<String>,
+    /// 直连模式类型：`"api"` | `"auth"`
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub direct_kind: Option<String>,
+    /// 是否正在通过模型路由转发（Relay）接入
+    pub is_relay_wired: bool,
+    /// 是否正在通过直连或单连接路由（Direct / DirectBridge）接入
+    pub is_direct_wired: bool,
+    /// 是否正在通过原生直连（Direct）接入
+    pub is_native_direct: bool,
+    /// 是否正在通过单连接路由（DirectBridge）接入
+    pub is_direct_bridge: bool,
+    /// 直连传输方式：`"native"` | `"bridge"` | None
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub direct_transport: Option<String>,
+    /// 单连接路由上游协议（如 `"openai"` / `"anthropic"`）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub direct_upstream_protocol: Option<String>,
+    /// 单连接路由调用方协议（如 `"anthropic"` / `"openai_responses"` / `"gemini"` / `"openai"`）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub direct_caller_protocol: Option<String>,
 }
 
 /* ─────────────────────────── 纯函数：各 agent 的配置读写 ─────────────────────────── */
@@ -155,12 +192,7 @@ pub(crate) fn gateway_written(value: &str, token_is_ours: bool) -> bool {
 
 /// 本实例网关端口：正在监听的优先，没在监听时取设置里的端口。
 fn own_gateway_port() -> u16 {
-    if cfg!(test) {
-        return 12731; // 测试不读本机真实设置
-    }
-    crate::proxy::running_port().unwrap_or_else(|| {
-        crate::infra::paths::config_directory().map(|dir| crate::settings::read_readonly(&dir).proxy_port).unwrap_or(12731)
-    })
+    crate::gateway::escape::own_gateway_port()
 }
 
 pub(crate) fn is_self_upstream_at(base: &str, secret: &str, port: u16) -> bool {
@@ -197,11 +229,126 @@ pub fn status(agent: &str, port: u16) -> WiringStatus {
     status_with(agent, port, None)
 }
 
+fn file_stamp(path: &Path) -> Option<(u128, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    Some((mtime, meta.len()))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct WiringStatusCacheKey {
+    agent: String,
+    port: u16,
+    path: PathBuf,
+    record_state: Option<String>,
+    record_owner: Option<String>,
+    record_token: Option<String>,
+    record_applied: Option<String>,
+    primary: Option<(u128, u64)>,
+    aux1: Option<(u128, u64)>,
+    aux2: Option<(u128, u64)>,
+}
+
+struct CachedWiringStatus {
+    status: WiringStatus,
+    cached_at: std::time::Instant,
+}
+
+static WIRING_STATUS_CACHE: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<WiringStatusCacheKey, CachedWiringStatus>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+fn wiring_status_cache_key(
+    agent: &str,
+    port: u16,
+    record: Option<&WiringRecord>,
+) -> Option<WiringStatusCacheKey> {
+    if agent == "antigravity" || !is_agent(agent) {
+        return None;
+    }
+    let path = config_path(agent)?;
+    let primary = file_stamp(&path);
+    let (aux1, aux2) = match agent {
+        "codex" => (
+            crate::creds::codex_dir().and_then(|d| file_stamp(&d.join("auth.json"))),
+            None,
+        ),
+        "gemini" => (
+            gemini_settings_path().and_then(|p| file_stamp(&p)),
+            None,
+        ),
+        "claude-code" => (
+            path.parent().and_then(|d| file_stamp(&d.join(".credentials.json"))),
+            path.parent().and_then(|d| d.parent()).and_then(|h| file_stamp(&h.join(".claude.json"))),
+        ),
+        "antigravity-desktop" => (
+            crate::creds::home().and_then(|h| file_stamp(&antigravity_desktop::legacy_config_path(&h))),
+            None,
+        ),
+        _ => (None, None),
+    };
+    Some(WiringStatusCacheKey {
+        agent: agent.to_string(),
+        port,
+        path,
+        record_state: record.map(|r| r.state.clone()),
+        record_owner: record.map(|r| r.owner.clone()),
+        record_token: record.and_then(|r| r.token.clone()),
+        record_applied: record.and_then(|r| r.applied_json.clone()),
+        primary,
+        aux1,
+        aux2,
+    })
+}
+
 /// 带接线记录的探测：pending 要单独说明，不能当成「已接线」。
+/// 通过目标配置文件与关联凭证文件的 `(mtime, len)` 缓存结果，外部修改立即可见、未变动时零读盘解析。
 pub fn status_with(agent: &str, port: u16, record: Option<&WiringRecord>) -> WiringStatus {
+    if let Some(key) = wiring_status_cache_key(agent, port, record) {
+        let missing_primary = key.primary.is_none();
+        if let Ok(guard) = WIRING_STATUS_CACHE.lock() {
+            if let Some(entry) = guard.get(&key) {
+                if !missing_primary || entry.cached_at.elapsed() < std::time::Duration::from_secs(3) {
+                    return entry.status.clone();
+                }
+            }
+        }
+        let computed = status_with_uncached(agent, port, record);
+        if let Ok(mut guard) = WIRING_STATUS_CACHE.lock() {
+            if guard.len() > 128 {
+                guard.clear();
+            }
+            guard.insert(
+                key,
+                CachedWiringStatus {
+                    status: computed.clone(),
+                    cached_at: std::time::Instant::now(),
+                },
+            );
+        }
+        return computed;
+    }
+    status_with_uncached(agent, port, record)
+}
+
+fn status_with_uncached(agent: &str, port: u16, record: Option<&WiringRecord>) -> WiringStatus {
     let codex_mode = (agent == "codex").then(|| {
         if codex_oauth_logged_in() { "oauth" } else { "provider" }.to_string()
     });
+    let supports_direct = specs::spec(agent).and_then(|spec| spec.direct).is_some();
+    let direct_rec = record.filter(|r| r.is_direct() && r.state != "idle");
+    let direct_applied = direct_rec.and_then(|r| r.applied());
+    let direct_connection_id = direct_applied.as_ref().and_then(|a| a.connection_id.clone());
+    let direct_connection_name = direct_applied.as_ref().and_then(|a| a.connection_name.clone());
+    let direct_kind = direct_applied.as_ref().and_then(|a| a.direct_kind.clone());
+    let direct_upstream_protocol = direct_applied.as_ref().and_then(|a| a.direct_upstream_protocol.clone());
+    let direct_caller_protocol = direct_applied.as_ref().and_then(|a| a.direct_caller_protocol.clone());
+
     if !is_agent(agent) {
         return WiringStatus {
             agent: agent.into(),
@@ -210,10 +357,9 @@ pub fn status_with(agent: &str, port: u16, record: Option<&WiringRecord>) -> Wir
             notice: None,
             reason: Some("该工具不在接线范围".into()),
             state: record.map(|r| r.state.clone()),
-            drift: None,
             codex_mode,
-            current_model: None,
-            current_resolved: None,
+            supports_direct,
+            ..Default::default()
         };
     }
     let Some(path) = config_path(agent) else {
@@ -224,10 +370,12 @@ pub fn status_with(agent: &str, port: u16, record: Option<&WiringRecord>) -> Wir
             notice: None,
             reason: Some("未找到用户目录".into()),
             state: record.map(|r| r.state.clone()),
-            drift: None,
             codex_mode,
-            current_model: None,
-            current_resolved: None,
+            supports_direct,
+            direct_connection_id,
+            direct_connection_name,
+            direct_kind,
+            ..Default::default()
         };
     };
     let display = path.display().to_string();
@@ -237,22 +385,39 @@ pub fn status_with(agent: &str, port: u16, record: Option<&WiringRecord>) -> Wir
             && gemini_settings_path().is_some_and(|p| p.exists()))
         || (specs::spec(agent)
             .is_some_and(|spec| spec.extra == specs::WiredExtra::AntigravityModel)
-            && crate::creds::home().is_some_and(|home| crate::gateway::wiring_antigravity::installed(&home)));
+            && crate::creds::home().is_some_and(|home| crate::agents::wiring::antigravity::installed(&home)))
+        || (specs::spec(agent)
+            .is_some_and(|spec| spec.extra == specs::WiredExtra::AntigravityDesktop)
+            && crate::creds::home().is_some_and(|home| crate::agents::wiring::antigravity_desktop::installed(&home)));
     if !installed {
-        return WiringStatus {
-            agent: agent.into(),
-            wired: false,
-            config_path: Some(display),
-            notice: None,
-            reason: Some("尚未安装或未生成配置文件".into()),
-            state: record.map(|r| r.state.clone()),
-            drift: None,
-            codex_mode,
-            current_model: None,
-            current_resolved: None,
-        };
+        let can_create_direct = !record.is_some_and(|r| r.state != "idle")
+            && supports_direct
+            && crate::agent_discovery::has_cli(agent);
+        if !can_create_direct {
+            return WiringStatus {
+                agent: agent.into(),
+                wired: false,
+                config_path: Some(display),
+                notice: None,
+                reason: Some("尚未安装或未生成配置文件".into()),
+                state: record.map(|r| r.state.clone()),
+                drift: direct_rec.map(|_| "removed".to_string()),
+                codex_mode,
+                supports_direct,
+                direct_connection_id,
+                direct_connection_name,
+                direct_kind,
+                direct_upstream_protocol,
+                direct_caller_protocol,
+                ..Default::default()
+            };
+        }
     }
-    let text = crate::steady::read_to_string(&path).unwrap_or_default();
+    let text = if installed {
+        crate::steady::read_to_string(&path).unwrap_or_default()
+    } else {
+        String::new()
+    };
     if record.is_some_and(|r| r.state == "pending") {
         return WiringStatus {
             agent: agent.into(),
@@ -263,9 +428,25 @@ pub fn status_with(agent: &str, port: u16, record: Option<&WiringRecord>) -> Wir
             state: Some("pending".into()),
             drift: Some("pending".into()),
             codex_mode,
-            current_model: None,
-            current_resolved: None,
+            supports_direct,
+            direct_connection_id,
+            direct_connection_name,
+            direct_kind,
+            direct_upstream_protocol,
+            direct_caller_protocol,
+            ..Default::default()
         };
+    }
+    if let Some(rec) = direct_rec {
+        return direct_status_with(
+            agent,
+            &text,
+            display,
+            codex_mode,
+            supports_direct,
+            rec,
+            direct_applied,
+        );
     }
     // 状态以文件里实际写下的值为准；旧版记录（无实例后缀）按本机网关端口判断。
     let instance = record.map(|r| r.instance_id.chars().take(8).collect::<String>()).unwrap_or_default();
@@ -289,7 +470,8 @@ pub fn status_with(agent: &str, port: u16, record: Option<&WiringRecord>) -> Wir
     let (current_model, current_resolved) = match (agent, wired) {
         ("claude-code", true) => claude_read_model(&text).map_or((None, None), |(raw, resolved)| (Some(raw), resolved)),
         // Antigravity 的模型选择在 settings.json 的 `model`（`jolu/<模型>`），没有别的回读入口。
-        ("antigravity", true) => crate::gateway::wiring_antigravity::current_model(&text).map_or((None, None), |model| (Some(model), None)),
+        ("antigravity", true) => crate::agents::wiring::antigravity::current_model(&text).map_or((None, None), |model| (Some(model), None)),
+        ("antigravity-desktop", true) => crate::agents::wiring::antigravity_desktop::current_model(&text).map_or((None, None), |model| (Some(model), None)),
         _ => (None, None),
     };
     let applied_model = record.and_then(|r| r.applied()).and_then(|a| a.model);
@@ -298,23 +480,128 @@ pub fn status_with(agent: &str, port: u16, record: Option<&WiringRecord>) -> Wir
         let written = applied_model.as_deref()?;
         (model_key(now) != model_key(written)).then(|| "model_changed".to_string())
     });
+    let notice = if agent == "antigravity-desktop" {
+        match antigravity_desktop::conflict_notice() {
+            Some(warn) => Some(format!("{}；{warn}", restart_notice(agent))),
+            None => Some(restart_notice(agent).to_string()),
+        }
+    } else {
+        Some(restart_notice(agent).to_string())
+    };
     WiringStatus {
         agent: agent.into(),
         wired,
         config_path: Some(display),
-        notice: Some(restart_notice(agent).to_string()),
+        notice,
         reason: None,
         state: record.map(|r| r.state.clone()),
         drift,
         codex_mode,
         current_model,
         current_resolved,
+        supports_direct,
+        wiring_mode: wired.then(|| "relay".to_string()),
+        direct_connection_id: None,
+        direct_connection_name: None,
+        direct_kind: None,
+        is_relay_wired: wired,
+        is_direct_wired: false,
+        is_native_direct: false,
+        is_direct_bridge: false,
+        direct_transport: None,
+        direct_upstream_protocol: None,
+        direct_caller_protocol: None,
     }
+}
+
+fn direct_status_with(
+    agent: &str,
+    text: &str,
+    display: String,
+    codex_mode: Option<String>,
+    supports_direct: bool,
+    rec: &WiringRecord,
+    direct_applied: Option<Applied>,
+) -> WiringStatus {
+    let is_bridge_rec = rec.is_direct_bridge();
+    let is_direct_wired = direct_is_wired(agent, text, rec);
+    let is_native_direct = is_direct_wired && !is_bridge_rec;
+    let is_direct_bridge = is_direct_wired && is_bridge_rec;
+    let drift = if !is_direct_wired {
+        Some(if text.trim().is_empty() { "removed" } else { "changed" }.to_string())
+    } else {
+        None
+    };
+    let (current_model, current_resolved) = match (agent, is_direct_wired) {
+        ("claude-code", true) => claude_read_model(text).map_or((None, None), |(raw, resolved)| (Some(raw), resolved)),
+        _ => (None, None),
+    };
+    let applied_model = direct_applied.as_ref().and_then(|a| a.model.as_deref());
+    let drift = drift.or_else(|| {
+        let now = current_resolved.as_deref().or(current_model.as_deref())?;
+        let written = applied_model?;
+        (model_key(now) != model_key(written)).then(|| "model_changed".to_string())
+    });
+    WiringStatus {
+        agent: agent.into(),
+        wired: is_direct_wired,
+        config_path: Some(display),
+        notice: Some(restart_notice(agent).to_string()),
+        reason: None,
+        state: Some(rec.state.clone()),
+        drift,
+        codex_mode,
+        current_model,
+        current_resolved,
+        supports_direct,
+        wiring_mode: is_direct_wired.then(|| {
+            if is_bridge_rec { "direct_bridge" } else { "direct" }.to_string()
+        }),
+        direct_connection_id: direct_applied.as_ref().and_then(|a| a.connection_id.clone()),
+        direct_connection_name: direct_applied.as_ref().and_then(|a| a.connection_name.clone()),
+        direct_kind: direct_applied.as_ref().and_then(|a| a.direct_kind.clone()),
+        is_relay_wired: false,
+        is_direct_wired,
+        is_native_direct,
+        is_direct_bridge,
+        direct_transport: is_direct_wired.then(|| {
+            if is_bridge_rec { "bridge" } else { "native" }.to_string()
+        }),
+        direct_upstream_protocol: direct_applied.as_ref().and_then(|a| a.direct_upstream_protocol.clone()),
+        direct_caller_protocol: direct_applied.as_ref().and_then(|a| a.direct_caller_protocol.clone()),
+    }
+}
+
+fn direct_bridge_ours(agent: &str, record: Option<&WiringRecord>) -> bool {
+    let Some(rec) = record.filter(|r| r.is_direct_bridge()) else {
+        return false;
+    };
+    let Some(path) = config_path(agent) else {
+        return false;
+    };
+    let Ok(text) = crate::steady::read_to_string(&path) else {
+        return false;
+    };
+    direct_bridge::is_bridge_ours_any_port(agent, &text, rec)
+}
+
+fn direct_is_wired(agent: &str, text: &str, record: &WiringRecord) -> bool {
+    direct::is_wired_direct(agent, text, record)
+}
+
+fn direct_plan_unwire(
+    agent: &str,
+    path: &Path,
+    original: &str,
+    saved: Option<serde_json::Value>,
+    record: &WiringRecord,
+) -> Result<Option<Vec<(PathBuf, Vec<u8>)>>, String> {
+    direct::plan_unwire_direct(agent, path, original, saved, record)
 }
 
 /// 比较两个模型名时忽略 `[1m]` 标记与 `:effort` 后缀和大小写。
 pub(crate) fn model_key(model: &str) -> String {
-    let (bare, _) = crate::gateway::wiring_store::split_tier_value(model.trim());
+    let (bare, _) = crate::agents::wiring::store::split_tier_value(model.trim());
     bare.trim().trim_end_matches("[1m]").trim_end_matches("[1M]").to_ascii_lowercase()
 }
 
@@ -340,7 +627,11 @@ pub(crate) fn reusable_snapshot<'a>(agent: &str, port: u16, record: Option<&'a W
     let still_ours = match record.state.as_str() {
         "pending" => reconcile_pending(agent, port, record) == "wired",
         "idle" => false,
-        _ => status_with(agent, port, Some(record)).wired || token_still_ours(agent, Some(record)),
+        _ => {
+            status_with(agent, port, Some(record)).wired
+                || token_still_ours(agent, Some(record))
+                || direct_bridge_ours(agent, Some(record))
+        }
     };
     still_ours.then_some(snapshot)
 }
@@ -489,35 +780,42 @@ pub(crate) fn plan_unwire(agent: &str, port: u16, record: Option<&WiringRecord>)
     if !instance.is_empty() && foreign_marker(agent, &original, &instance).is_some() {
         return Ok(None);
     }
-    // 记录里存的是接线前的原值；没有记录时按「原来没有该键」处理。
-    let saved: Option<serde_json::Value> = record
-        .and_then(|r| r.original_json.as_deref())
-        .and_then(|s| serde_json::from_str(s).ok());
+    // 记录里存的是接线前的原值（直连快照经加密保存）；没有记录时按「原来没有该键」处理。
+    let saved: Option<serde_json::Value> = match record.and_then(|r| r.original_json.as_deref()) {
+        Some(s) => match serde_json::from_str::<serde_json::Value>(s) {
+            Ok(val) => Some(files::decrypt_snapshot_value(&val)?),
+            Err(_) => None,
+        },
+        None => None,
+    };
+    if let Some(rec) = record.filter(|r| r.is_direct()) {
+        return direct_plan_unwire(agent, &path, &original, saved, rec);
+    }
     let input = adapters::UnwireInput { path, original, saved, port, record };
     (spec.unwire)(agent, &input)
 }
 
 /// 已接入时「写入的改动」：每个文件按「断开会还原成的内容 → 现在的内容」对比，即 Jolu 改了什么。
 /// 不是我们的配置时返回空列表。
-pub(crate) fn preview_wired(agent: &str, port: u16, record: Option<&WiringRecord>) -> Result<Vec<crate::gateway::wiring_diff::FileDiff>, String> {
+pub(crate) fn preview_wired(agent: &str, port: u16, record: Option<&WiringRecord>) -> Result<Vec<crate::agents::wiring::diff::FileDiff>, String> {
     let Some(files) = plan_unwire(agent, port, record)? else { return Ok(Vec::new()) };
     Ok(files
         .iter()
         .map(|(path, restored)| {
             let current = crate::steady::read_optional(path).ok().flatten().unwrap_or_default();
             let restored = String::from_utf8_lossy(restored);
-            crate::gateway::wiring_diff::diff_file(path, Some(&restored), &current)
+            crate::agents::wiring::diff::diff_file(path, Some(&restored), &current)
         })
         .collect())
 }
 
 /// 接入前「写入预览」：现在的内容 → 将要写成的内容。
-pub(crate) fn preview_plan(plan: &WirePlan) -> Vec<crate::gateway::wiring_diff::FileDiff> {
+pub(crate) fn preview_plan(plan: &WirePlan) -> Vec<crate::agents::wiring::diff::FileDiff> {
     plan.files
         .iter()
         .map(|(path, next)| {
             let current = crate::steady::read_optional(path).ok().flatten();
-            crate::gateway::wiring_diff::diff_file(path, current.as_deref(), &String::from_utf8_lossy(next))
+            crate::agents::wiring::diff::diff_file(path, current.as_deref(), &String::from_utf8_lossy(next))
         })
         .collect()
 }
@@ -530,6 +828,15 @@ pub(crate) fn reconcile_pending(agent: &str, port: u16, record: &WiringRecord) -
     }
     let Some(path) = config_path(agent) else { return "idle" };
     let Ok(text) = crate::steady::read_to_string(&path) else { return "idle" };
+    if record.is_direct() {
+        return if direct_is_wired(agent, &text, record)
+            || (record.is_direct_bridge() && direct_bridge::is_bridge_ours_any_port(agent, &text, record))
+        {
+            "wired"
+        } else {
+            "idle"
+        };
+    }
     let applied = record.applied();
     let wrote = applied
         .as_ref()

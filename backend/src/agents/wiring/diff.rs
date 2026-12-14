@@ -163,8 +163,15 @@ pub fn redact_line(line: &str) -> String {
         let name = &lower[..at];
         let value = line[at..].trim();
         let bare = value.trim_matches(|c: char| c == '"' || c == '\'' || c == ',' || c.is_whitespace());
-        let is_secret_name = named.iter().any(|word| name.contains(word));
-        if is_secret_name && !bare.is_empty() && !bare.starts_with("jolu-") && !crate::gateway::wiring::is_gateway_value(bare) && bare != "{" && bare != "[" {
+        let key_name = name
+            .trim()
+            .trim_end_matches(|c: char| c == ':' || c == '=' || c.is_whitespace())
+            .trim_matches(|c: char| c == '"' || c == '\'');
+        let non_secret_key = matches!(key_name, "requires_openai_auth" | "auth_mode" | "selectedtype")
+            || bare.eq_ignore_ascii_case("true")
+            || bare.eq_ignore_ascii_case("false");
+        let is_secret_name = !non_secret_key && named.iter().any(|word| name.contains(word));
+        if is_secret_name && !bare.is_empty() && !bare.starts_with("jolu-") && !crate::agents::wiring::is_gateway_value(bare) && bare != "{" && bare != "[" {
             text = format!("{}{}", &line[..at], mask_value(&line[at..], bare));
         }
     }

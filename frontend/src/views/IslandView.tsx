@@ -23,7 +23,7 @@ import { IslandHubView } from "./island/IslandHubView"
 
 type IslandRoute = "hub" | "capsule" | "classic"
 
-export function IslandView() {
+export function IslandView({ visible = true }: { visible?: boolean } = {}) {
   const { t } = useI18n()
   const toast = useToast()
   const cfg = useSettings()
@@ -115,7 +115,7 @@ export function IslandView() {
 
   return (
     <div className="@container flex w-full flex-col gap-3.5">
-      <PageActions>
+      <PageActions active={visible}>
         <IslandActionButton action="reset_layout" icon="scan" label={t("重置位置")} done={t("已重置窗口位置")} />
         {route === "hub" ? (
           <Button

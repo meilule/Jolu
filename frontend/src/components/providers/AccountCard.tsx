@@ -7,16 +7,7 @@ import { useBalance, useQuota } from "@/hooks/useQuota"
 import { translateDynamic, useI18n } from "@/i18n"
 import { Icon, UI_ICONS } from "@/icons"
 import { accountCardPolicy, quotaBreakdown } from "@/lib/accountCardPolicy"
-import {
-  accountQueries,
-  formatMoney,
-  formatResetAt,
-  formatSyncedAt,
-  quotaTitle,
-  quotaValue,
-  redactAccountMessage,
-  subscriptionDisplay
-} from "@/lib/accountDisplay"
+import { accountQueries, formatMoney, formatResetAt, formatSyncedAt, quotaTitle, quotaValue, redactAccountMessage, subscriptionDisplay } from "@/lib/accountDisplay"
 import { isTauri } from "@/lib/api"
 import { connectionLogoId, connectionProviderEntry, protocolLabel, quotaExtrasKindForUrl } from "@/lib/providerCatalog"
 import { isPlanWindowKey } from "@/lib/providers/registry"
@@ -26,27 +17,16 @@ import { CardFlip } from "@/motion"
 import type { Connection } from "@/types"
 import { StatusPill, Button as UiButton, Checkbox as UiCheckbox, type StatusTone } from "@/ui"
 import { useContext, useMemo, useState } from "react"
+import {
+  AccountCardDirectBadge,
+  AccountCardDirectButton,
+  normalizeDirectBindings,
+  type DirectBindingBadgeItem,
+} from "./AccountCardDirectBadge"
 import { RoutingCardRow, ZcodeChannelRow, type RoutingIndex } from "./RoutingBlock"
-
 import { ConfirmShell } from "./AccountDialogs"
-import {
-  ApiMetrics,
-  MiniRefreshButton,
-  QuotaBar,
-  ResetCreditsMetrics,
-  Stat,
-  SubscriptionExpiry,
-  SubscriptionMetrics
-} from "./AccountMetrics"
-import {
-  CLI_PLATFORMS,
-  PrivacyContext,
-  PrivacyMosaic,
-  SensitiveValue,
-  badgeToneFor,
-  billingSummaryText,
-  displayName
-} from "./AccountPrivacy"
+import { ApiMetrics, MiniRefreshButton, QuotaBar, ResetCreditsMetrics, Stat, SubscriptionExpiry, SubscriptionMetrics } from "./AccountMetrics"
+import { CLI_PLATFORMS, PrivacyContext, PrivacyMosaic, SensitiveValue, badgeToneFor, billingSummaryText, displayName } from "./AccountPrivacy"
 
 const { globe: Globe, key: KeyRound, edit: Pencil, delete: Trash2 } = UI_ICONS
 export function AccountFlipCard({
@@ -66,6 +46,9 @@ export function AccountFlipCard({
   onReauth,
   onOpenPool,
   onResume,
+  onDirectConnect,
+  directAgents,
+  directBindings,
   routing,
   onRoutingChanged,
 }: {
@@ -87,6 +70,9 @@ export function AccountFlipCard({
   onReauth: () => void
   onOpenPool?: (poolSlug: string | null) => void
   onResume: () => void
+  onDirectConnect?: () => void
+  directAgents?: readonly string[]
+  directBindings?: readonly DirectBindingBadgeItem[]
 }) {
   const { t } = useI18n()
   const hidden = useContext(PrivacyContext)
@@ -167,6 +153,10 @@ export function AccountFlipCard({
     : null
 
   const badgeTone = badgeToneFor(logoId, account.platformId, unauthorized)
+  const resolvedDirectBindings = useMemo(
+    () => normalizeDirectBindings(directBindings, directAgents),
+    [directBindings, directAgents],
+  )
 
   const frontFace = (
     <div
@@ -181,22 +171,13 @@ export function AccountFlipCard({
         located && "ring-2 ring-jn-primary ring-inset",
       )}
     >
-      {/* 1 · 1px 高光内框 */}
       <span aria-hidden className="pointer-events-none absolute inset-[1px] rounded-[21px] border border-white/65 dark:border-white/10" />
-      {/* 2 · 工牌挂孔暗纹 */}
       <span aria-hidden className="pointer-events-none absolute top-[7px] left-1/2 h-[4.5px] w-9 -translate-x-1/2 rounded-full bg-jn-text/10" />
-      {/* 3 · 右上珠光球 */}
       <span aria-hidden className="jn-badge-orb pointer-events-none absolute -top-[58px] -right-[42px] h-[180px] w-[190px] rounded-full" />
-      {/* 4 · Glare 双道 24° 斜向高光带 */}
       <span aria-hidden className="jn-badge-glare-main pointer-events-none absolute -top-[44px] left-[18px] h-[430px] w-[82px] rotate-[24deg]" />
       <span aria-hidden className="jn-badge-glare-sub pointer-events-none absolute -top-[44px] left-[118px] h-[430px] w-[20px] rotate-[24deg]" />
-      {/* 5 · 双层 -12° 品牌大水印（柔雾 + 锐廓） */}
-      <span aria-hidden className="pointer-events-none absolute top-[92px] -right-[14px] -rotate-[12deg] opacity-[0.20] blur-[12px] transition-transform duration-300 group-hover:scale-105">
-        <PlatformLogo platform={logoId} size={146} />
-      </span>
-      <span aria-hidden className="pointer-events-none absolute top-[98px] -right-[8px] -rotate-[12deg] opacity-[0.14] blur-[0.8px] transition-transform duration-300 group-hover:scale-105">
-        <PlatformLogo platform={logoId} size={132} />
-      </span>
+      <span aria-hidden className="pointer-events-none absolute top-[92px] -right-[14px] -rotate-[12deg] opacity-[0.20] blur-[12px] transition-transform duration-300 group-hover:scale-105"><PlatformLogo platform={logoId} size={146} /></span>
+      <span aria-hidden className="pointer-events-none absolute top-[98px] -right-[8px] -rotate-[12deg] opacity-[0.14] blur-[0.8px] transition-transform duration-300 group-hover:scale-105"><PlatformLogo platform={logoId} size={132} /></span>
 
       {/* 正面顶栏：状态胶囊 + 翻面按钮 */}
       <div className="relative z-10 flex items-center justify-between gap-2">
@@ -209,15 +190,14 @@ export function AccountFlipCard({
           <StatusPill tone={statusTone}>{statusText}</StatusPill>
         </div>
         {!selecting && (
-          <button
-            type="button"
-            aria-label={t("翻转 {name} 查看背面详情", { name: account.baseName })}
-            onClick={(e) => { e.stopPropagation(); onFlip(true) }}
-            className="jn-interactive inline-flex h-6 items-center gap-1 rounded-full border border-white/80 bg-white/85 px-2.5 text-[10.5px] font-semibold text-jn-text-2 shadow-[0_1px_4px_rgba(11,31,21,0.06)] backdrop-blur-xs hover:bg-white hover:text-jn-text dark:border-white/10 dark:bg-jn-surface/85 dark:hover:bg-jn-surface"
-          >
-            <Icon name="refresh" size="xs" />
-            {t("翻面")}
-          </button>
+          <div className="flex items-center gap-1.5">
+            {onDirectConnect && !disabled && (
+              <AccountCardDirectButton bindings={resolvedDirectBindings} variant="front" onClick={onDirectConnect} />
+            )}
+            <button type="button" aria-label={t("翻转 {name} 查看背面详情", { name: account.baseName })} onClick={(e) => { e.stopPropagation(); onFlip(true) }} className="jn-interactive inline-flex h-6 items-center gap-1 rounded-full border border-white/80 bg-white/85 px-2.5 text-[10.5px] font-semibold text-jn-text-2 shadow-[0_1px_4px_rgba(11,31,21,0.06)] backdrop-blur-xs hover:bg-white hover:text-jn-text dark:border-white/10 dark:bg-jn-surface/85 dark:hover:bg-jn-surface">
+              <Icon name="refresh" size="xs" />{t("翻面")}
+            </button>
+          </div>
         )}
       </div>
 
@@ -243,13 +223,16 @@ export function AccountFlipCard({
               : (email ?? hostText ?? account.masked)}
           </span>
         </div>
-        {account.serve_enabled && (
-          <span className="inline-flex max-w-full items-center gap-1 self-start rounded-full border border-jn-primary-soft/90 bg-white/80 px-2.5 py-0.5 text-[10.5px] font-semibold text-jn-primary-ink backdrop-blur-xs dark:bg-jn-primary-wash/90">
-            <Icon name="layers" size="xs" className="shrink-0 text-jn-primary" />
-            <span className="truncate">
-              {poolPeers > 1 ? (isApi ? t("已入模型池 · {count} Key 轮替", { count: poolPeers }) : t("已入模型池 · {count} 号轮替", { count: poolPeers })) : t("已加入模型池")}
-            </span>
-          </span>
+        {(account.serve_enabled || resolvedDirectBindings.length > 0) && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {account.serve_enabled && (
+              <span className="inline-flex max-w-full items-center gap-1 rounded-full border border-jn-primary-soft/90 bg-white/80 px-2.5 py-0.5 text-[10.5px] font-semibold text-jn-primary-ink backdrop-blur-xs dark:bg-jn-primary-wash/90">
+                <Icon name="layers" size="xs" className="shrink-0 text-jn-primary" />
+                <span className="truncate">{poolPeers > 1 ? (isApi ? t("已入模型池 · {count} Key 轮替", { count: poolPeers }) : t("已入模型池 · {count} 号轮替", { count: poolPeers })) : t("已加入模型池")}</span>
+              </span>
+            )}
+            <AccountCardDirectBadge bindings={resolvedDirectBindings} />
+          </div>
         )}
       </div>
 
@@ -489,62 +472,33 @@ export function AccountFlipCard({
         onOpenPool={onOpenPool}
       />
 
-      {/* 4 · 操作底栏（S-04：当前使用 / 设为使用 + 详情 / 刷新 / 编辑 / 删除） */}
+      {/* 4 · 操作底栏（当前/直连 + 详情/刷新/编辑/删除） */}
       <div className="flex h-[25px] shrink-0 items-center gap-1">
-        {current ? (
-          <span className="inline-flex h-6 items-center gap-1 rounded-full bg-jn-primary-soft px-2 text-[10px] font-bold text-jn-primary-ink">
+        {current && (
+          <span className="inline-flex h-6 items-center gap-1 rounded-full bg-jn-primary-soft px-2 text-[10px] font-bold text-jn-primary-ink" title={t("当前使用")}>
             <Icon name="check" size="xs" />
-            {t("当前使用")}
+            {onDirectConnect ? t("当前") : t("当前使用")}
           </span>
-        ) : canPromote && !selecting && !disabled ? (
-          <button
-            type="button"
-            disabled={!isTauri}
-            onClick={onPromote}
-            className="jn-interactive inline-flex h-6 items-center gap-1 rounded-full border border-jn-line bg-jn-well px-2.5 text-[10px] font-semibold text-jn-text hover:border-jn-primary hover:text-jn-primary-ink disabled:opacity-45"
-          >
+        )}
+        {onDirectConnect && !selecting && !disabled ? (
+          <AccountCardDirectButton bindings={resolvedDirectBindings} variant="back" onClick={onDirectConnect} />
+        ) : !current && canPromote && !selecting && !disabled ? (
+          <button type="button" disabled={!isTauri} onClick={onPromote} className="jn-interactive inline-flex h-6 items-center gap-1 rounded-full border border-jn-line bg-jn-well px-2.5 text-[10px] font-semibold text-jn-text hover:border-jn-primary hover:text-jn-primary-ink disabled:opacity-45">
             <Icon name="terminal" size="xs" />
             {t("设为使用")}
           </button>
-        ) : (
+        ) : !current ? (
           <span className={cn("min-w-0 truncate text-[9.5px]", refresh?.stale ? "text-jn-danger" : "text-jn-text-3")}>
             {paused ? t("已暂停") : refresh?.stale ? t("刷新失败") : refresh?.fetchedAt ? formatSyncedAt(refresh.fetchedAt, new Date(), policy.showQuota ? "" : t("余额")) : (account.lastSyncText ? translateDynamic(account.lastSyncText) : account.lastSyncText)}
           </span>
-        )}
+        ) : null}
         <span className="min-w-0 flex-1" />
         {!selecting && !disabled && (
           <div className="flex shrink-0 items-center gap-1">
-            <Tip label={t("查看完整详情")}>
-              <button
-                type="button"
-                aria-label={t("查看账号详情")}
-                onClick={() => setDetailsOpen(true)}
-                className="jn-interactive grid size-6 place-items-center rounded-[7px] bg-jn-well text-jn-text-2 hover:bg-jn-track hover:text-jn-text"
-              >
-                <Icon name="fileText" size="xs" />
-              </button>
-            </Tip>
+            <Tip label={t("查看完整详情")}><button type="button" aria-label={t("查看账号详情")} onClick={() => setDetailsOpen(true)} className="jn-interactive grid size-6 place-items-center rounded-[7px] bg-jn-well text-jn-text-2 hover:bg-jn-track hover:text-jn-text"><Icon name="fileText" size="xs" /></button></Tip>
             {refresh && <MiniRefreshButton label={policy.showQuota ? t("刷新当前账号") : t("刷新余额")} result={refresh} />}
-            <Tip label={t("编辑连接")}>
-              <button
-                type="button"
-                aria-label={t("编辑连接")}
-                onClick={onEdit}
-                className="jn-interactive grid size-6 place-items-center rounded-[7px] bg-jn-well text-jn-text-2 hover:bg-jn-track hover:text-jn-text"
-              >
-                <Pencil aria-hidden className="size-3" />
-              </button>
-            </Tip>
-            <Tip label={t("删除账号")}>
-              <button
-                type="button"
-                aria-label={t("删除账号")}
-                onClick={onRemove}
-                className="jn-interactive grid size-6 place-items-center rounded-[7px] bg-jn-danger-soft text-jn-danger hover:brightness-95"
-              >
-                <Trash2 aria-hidden className="size-3" />
-              </button>
-            </Tip>
+            <Tip label={t("编辑连接")}><button type="button" aria-label={t("编辑连接")} onClick={onEdit} className="jn-interactive grid size-6 place-items-center rounded-[7px] bg-jn-well text-jn-text-2 hover:bg-jn-track hover:text-jn-text"><Pencil aria-hidden className="size-3" /></button></Tip>
+            <Tip label={t("删除账号")}><button type="button" aria-label={t("删除账号")} onClick={onRemove} className="jn-interactive grid size-6 place-items-center rounded-[7px] bg-jn-danger-soft text-jn-danger hover:brightness-95"><Trash2 aria-hidden className="size-3" /></button></Tip>
           </div>
         )}
       </div>
@@ -571,7 +525,12 @@ export function AccountFlipCard({
               </>
             )}
             {account.baseUrl && <SensitiveValue label="Base URL" icon={Globe} value={account.baseUrl} />}
-            {account.protocol && <Stat label={t("服务协议")} value={protocolLabel(account.protocol)} />}
+            {account.protocol && (
+              <Stat
+                label={t("服务协议")}
+                value={account.supportedProtocols?.length ? account.supportedProtocols.map((p) => protocolLabel(p)).join(" / ") : protocolLabel(account.protocol)}
+              />
+            )}
             {account.model && <Stat label={t("默认模型")} value={account.model} />}
             {account.kind === "api" && account.masked && <SensitiveValue label={t("Key 标识")} icon={KeyRound} value={account.masked} />}
           </div>
@@ -581,13 +540,7 @@ export function AccountFlipCard({
   )
 
   return (
-    <article
-      role="listitem"
-      data-account-card
-      data-account-id={account.id}
-      data-account-located={located ? "true" : undefined}
-      className="h-[340px] min-w-0"
-    >
+    <article role="listitem" data-account-card data-account-id={account.id} data-account-located={located ? "true" : undefined} className="h-[340px] min-w-0">
       <CardFlip flipped={flipped} front={frontFace} back={backFace} className="h-full w-full" />
     </article>
   )

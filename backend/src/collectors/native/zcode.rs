@@ -137,6 +137,38 @@ fn migrations_done(conn: &rusqlite::Connection, keys: &[&str; 4]) -> bool {
     keys.iter().all(|k| crate::db::get_scan_state(conn, k) == Some((1, 1)))
 }
 
+fn ptr_non_neg(v: &Value, pointer: &str) -> Option<i64> {
+    v.pointer(pointer).and_then(Value::as_i64).filter(|n| *n >= 0)
+}
+
+fn nested_cache_write(v: &Value, base: &str) -> Option<i64> {
+    let cw_5m = ptr_non_neg(v, &format!("{base}/ephemeral_5m_input_tokens"));
+    let cw_1h = ptr_non_neg(v, &format!("{base}/ephemeral_1h_input_tokens"));
+    match (cw_5m, cw_1h) {
+        (Some(a), Some(b)) => Some(a + b),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
+}
+
+fn extract_zcode_cache_write(
+    col_val: Option<i64>,
+    raw: &Value,
+    provider_meta: &Value,
+) -> (Option<i64>, Option<i64>) {
+    let cache_write = col_val
+        .or_else(|| ptr_non_neg(raw, "/cacheWriteTokens"))
+        .or_else(|| ptr_non_neg(raw, "/cache_creation_input_tokens"))
+        .or_else(|| nested_cache_write(raw, "/cache_creation"))
+        .or_else(|| nested_cache_write(provider_meta, "/anthropic/usage/cache_creation"));
+    let cache_write_1h = ptr_non_neg(provider_meta, "/anthropic/usage/cache_creation/ephemeral_1h_input_tokens")
+        .or_else(|| ptr_non_neg(provider_meta, "/anthropic/cache_creation/ephemeral_1h_input_tokens"))
+        .or_else(|| ptr_non_neg(raw, "/cache_creation/ephemeral_1h_input_tokens"))
+        .filter(|n| *n > 0);
+    (cache_write, cache_write_1h)
+}
+
 fn read_zcode_rows_since(
     source: &Source,
     since_ms: Option<i64>,
@@ -155,6 +187,11 @@ fn read_zcode_rows_since(
     let time_updated_expr = if has_time_updated { "s.time_updated" } else { "NULL" };
     let variant_expr = if has_column(&input, "model_usage", "variant") {
         "u.variant"
+    } else {
+        "NULL"
+    };
+    let provider_meta_expr = if has_column(&input, "model_usage", "provider_metadata_json") {
+        "u.provider_metadata_json"
     } else {
         "NULL"
     };
@@ -186,7 +223,7 @@ fn read_zcode_rows_since(
             "SELECT u.id,u.session_id,u.model_id,u.status,u.started_at,u.completed_at,
         u.input_tokens,u.output_tokens,u.cache_read_input_tokens,u.cache_creation_input_tokens,
         u.provider_total_tokens,u.computed_total_tokens,u.reasoning_tokens,u.raw_usage_json,s.title,{directory_expr},
-        {provider_expr},{time_updated_expr},{variant_expr}
+        {provider_expr},{time_updated_expr},{variant_expr},{provider_meta_expr}
         FROM model_usage u LEFT JOIN session s ON s.id=u.session_id{where_sql}",
         ))
         .map_err(|e| e.to_string())?;
@@ -213,19 +250,17 @@ fn read_zcode_rows_since(
                 ));
             };
             let raw: Option<String> = row.get(13)?;
-            let raw: Value = raw
-                .and_then(|s| serde_json::from_str(&s).ok())
-                .unwrap_or(Value::Null);
+            let raw: Value = raw.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null);
+            let provider_meta: Value = row.get::<_, Option<String>>(19)?
+                .and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null);
             let known = raw.is_object() && raw.as_object().is_some_and(|v| !v.is_empty());
             let number = |i| -> rusqlite::Result<Option<i64>> {
-                Ok(row
-                    .get::<_, Option<i64>>(i)?
-                    .filter(|n| *n >= 0 && (known || *n > 0)))
+                Ok(row.get::<_, Option<i64>>(i)?.filter(|n| *n >= 0 && (known || *n > 0)))
             };
             let input = number(6)?;
             let output = number(7)?;
             let cache_read = number(8)?;
-            let cache_write = number(9)?;
+            let (cache_write, cache_write_1h) = extract_zcode_cache_write(number(9)?, &raw, &provider_meta);
             let provider_total = row.get::<_, Option<i64>>(10)?;
             let total = provider_total.or(if known { row.get(11)? } else { None });
             let semantics = if raw.get("prompt_tokens").is_some()
@@ -281,6 +316,7 @@ fn read_zcode_rows_since(
                     tool: None,
                     duration_ms,
                     first_token_ms: None,
+                    cache_write_1h,
                 },
                 status,
                 row.get::<_, Option<String>>(14)?,

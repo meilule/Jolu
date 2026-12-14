@@ -38,15 +38,18 @@ export interface NavItemProps {
   active: boolean
   collapsed?: boolean
   onClick: () => void
+  onPrefetch?: () => void
 }
 
-export function NavItem({ label, icon, active, collapsed = false, onClick }: NavItemProps) {
+export function NavItem({ label, icon, active, collapsed = false, onClick, onPrefetch }: NavItemProps) {
   const button = (
     <button
       type="button"
       aria-current={active ? "page" : undefined}
       aria-label={collapsed ? label : undefined}
       onClick={onClick}
+      onMouseEnter={onPrefetch}
+      onFocus={onPrefetch}
       className={cn(
         "jn-interactive jn-no-press relative isolate flex h-[42px] w-full shrink-0 items-center gap-3 rounded-[14px] text-left whitespace-nowrap",
         collapsed ? "justify-center px-3" : "px-3.5",

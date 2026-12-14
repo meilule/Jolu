@@ -100,6 +100,7 @@ pub(crate) struct GatewaySnapshot {
     pub profiles: Vec<Profile>,
     pub mcp_servers: Vec<McpServerRecord>,
     pub mcp_targets: HashMap<String, Vec<TargetRow>>,
+    pub direct_bridges: HashMap<String, crate::gateway::direct_bridge::snapshot::DirectBridgeTarget>,
 }
 
 fn sha256_bytes(s: &str) -> [u8; 32] {
@@ -558,6 +559,7 @@ fn load_snapshot(
     let needs_recovery = load_snapshot_pool_and_catalog(conn, &mut snap);
     load_snapshot_routing_and_profiles(conn, &mut snap);
     load_snapshot_mcp_hub(conn, &mut snap);
+    snap.direct_bridges = crate::gateway::direct_bridge::snapshot::load_targets(conn);
     (snap, needs_recovery)
 }
 

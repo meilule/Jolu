@@ -300,6 +300,7 @@ fn includes_cache_subtracts_cache_write_consistently() {
             tool: None,
             duration_ms: None,
             first_token_ms: None,
+            cache_write_1h: None,
         }],
     )
     .unwrap();

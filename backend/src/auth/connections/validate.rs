@@ -380,13 +380,17 @@ pub fn models_endpoint(base_url: &str, protocol: &str, model: Option<&str>) -> R
     api_endpoint(base_url, protocol, &tail)
 }
 
-/// 判断已去尾斜杠的 `base_url` 是否已携带版本或协议根路径，无需再补 `/v1`。
+/// 判断已去尾斜杠的 `base_url` 是否已携带版本或协议根路径，无需再补 `/v1` 或 `/v1beta`。
 ///
+/// - Gemini 兼容：仅 `/v1beta`、`/v1`、`/v1alpha` 视为已带版本前缀；
 /// - OpenAI 兼容：以 `/v<数字>`（`/v1`、火山 `/api/v3`、智谱 `/paas/v4`、千帆 `/v2`、华为 `/plan/v2` 等）、
 ///   `/openai`（Gemini）、`/openrouter`（Kilo）或百度千帆 `/tokenplan/personal` / `/tokenplan/team` 结尾均视为已带前缀；
 /// - Anthropic 兼容：仅 `/v1` 与 `/openai` 不再补 `/v1`（`/api/coding`、`/anthropic` 等仍拼 `/v1/messages`）。
 pub fn base_has_version_prefix(trimmed_base: &str, protocol: &str) -> bool {
     let lower = trimmed_base.to_ascii_lowercase();
+    if protocol == "gemini" {
+        return lower.ends_with("/v1beta") || lower.ends_with("/v1") || lower.ends_with("/v1alpha");
+    }
     if lower.ends_with("/v1") || lower.ends_with("/openai") {
         return true;
     }
@@ -413,7 +417,7 @@ pub fn strip_redundant_v1<'a>(base_url: &str, protocol: &str, path_and_query: &'
     }
 }
 
-/// {base} → {base}/v1{tail}；已带版本前缀（如 /v1、/api/v3、/paas/v4、/openai、/tokenplan/personal）时直接拼接。仅接受 HTTP(S)。
+/// {base} → {base}/v1{tail}（Gemini 为 `/v1beta{tail}`）；已带版本前缀时直接拼接。仅接受 HTTP(S)。
 pub fn api_endpoint(base_url: &str, protocol: &str, tail: &str) -> Result<String, String> {
     let trimmed = base_url.trim().trim_end_matches('/');
     let parsed = reqwest::Url::parse(trimmed).map_err(|_| "网关地址格式无效".to_string())?;
@@ -422,6 +426,8 @@ pub fn api_endpoint(base_url: &str, protocol: &str, tail: &str) -> Result<String
     }
     if base_has_version_prefix(trimmed, protocol) {
         Ok(format!("{trimmed}{tail}"))
+    } else if protocol == "gemini" {
+        Ok(format!("{trimmed}/v1beta{tail}"))
     } else {
         Ok(format!("{trimmed}/v1{tail}"))
     }
@@ -435,14 +441,41 @@ pub fn verify_model(protocol: &str, base_url: &str, secret: &str, model: &str) -
     if model.is_empty() {
         return Err("请填写模型 ID".into());
     }
-    let anthropic = protocol == "anthropic";
-    let protocol = if anthropic { "anthropic" } else { "openai" };
-    let url = api_endpoint(base_url, protocol, if anthropic { "/messages" } else { "/chat/completions" })?;
-    let body = serde_json::json!({ "model": model, "max_tokens": 1, "messages": [{ "role": "user", "content": "ping" }] });
-    let resp = apply_auth(keyed_client(30)?.post(&url), protocol, secret)
+    let (url, proto, body) = if protocol == "gemini" {
+        let model_path = model.strip_prefix("models/").unwrap_or(model);
+        let url = api_endpoint(base_url, "gemini", &format!("/models/{model_path}:generateContent"))?;
+        let body = serde_json::json!({
+            "contents": [{ "role": "user", "parts": [{ "text": "ping" }] }],
+            "generationConfig": { "maxOutputTokens": 1 }
+        });
+        (url, "gemini", body)
+    } else if protocol == "openai_responses" {
+        let url = api_endpoint(base_url, "openai_responses", "/responses")?;
+        let body = serde_json::json!({
+            "model": model,
+            "input": "ping",
+            "max_output_tokens": 16
+        });
+        (url, "openai_responses", body)
+    } else {
+        let anthropic = protocol == "anthropic";
+        let proto = if anthropic { "anthropic" } else { "openai" };
+        let url = api_endpoint(base_url, proto, if anthropic { "/messages" } else { "/chat/completions" })?;
+        let body = serde_json::json!({
+            "model": model,
+            "max_tokens": 1,
+            "messages": [{ "role": "user", "content": "ping" }]
+        });
+        (url, proto, body)
+    };
+    let resp = apply_auth(keyed_client(30)?.post(&url), proto, secret)
         .json(&body)
         .send()
         .map_err(|e| format!("无法连接服务：{}", e.without_url()))?;
+    check_verify_response(resp, secret)
+}
+
+fn check_verify_response(resp: reqwest::blocking::Response, secret: &str) -> Result<(), String> {
     let status = resp.status();
     if status.is_success() {
         return Ok(());
@@ -489,15 +522,63 @@ pub fn check_custom_key_change(platform: &str, model: Option<&str>) -> Result<()
     Err("自定义供应商更换 API Key 后，请在「编辑」中用新密钥重新获取模型或验证手填模型，再保存".into())
 }
 
-/// 鉴权协议：Claude 固定为 anthropic；其他平台按保存的协议，未记录时按 OpenAI 兼容。
+/// 鉴权协议：Claude 固定为 anthropic；其余按保存的协议，未记录时按 OpenAI 兼容。
 pub fn auth_protocol(platform: &str, protocol: Option<&str>) -> &'static str {
-    if platform == "claude" || protocol == Some("anthropic") { "anthropic" } else { "openai" }
+    if platform == "claude" || protocol == Some("anthropic") {
+        "anthropic"
+    } else if protocol == Some("gemini") {
+        "gemini"
+    } else if protocol == Some("openai_responses") {
+        "openai_responses"
+    } else {
+        "openai"
+    }
 }
 
-/// 鉴权头：anthropic 走 x-api-key + anthropic-version，其余（OpenAI 兼容）走 Bearer。
+/// 按主协议与多协议/分协议地址覆盖顺序拉取可用模型；主协议成功后立即返回，失败时尝试其余已支持协议。
+pub fn fetch_models_with_urls(
+    platform: &str,
+    primary_protocol: Option<&str>,
+    supported_protocols: &[String],
+    base_url: Option<&str>,
+    protocol_urls: &std::collections::HashMap<String, String>,
+    secret: &str,
+) -> Result<Vec<String>, String> {
+    let primary = auth_protocol(platform, primary_protocol);
+    let mut order: Vec<String> = vec![primary.to_string()];
+    for proto in supported_protocols {
+        if !order.iter().any(|existing| existing == proto) {
+            order.push(proto.clone());
+        }
+    }
+    let mut first_err: Option<String> = None;
+    for proto in order {
+        let Some(url) = super::resolve_protocol_url(&proto, base_url, protocol_urls) else {
+            continue;
+        };
+        match fetch_models(platform, Some(&proto), &url, secret) {
+            Ok(list) if !list.is_empty() => return Ok(list),
+            Ok(_) => {
+                if first_err.is_none() {
+                    first_err = Some("网关返回了空模型列表".into());
+                }
+            }
+            Err(err) => {
+                if first_err.is_none() {
+                    first_err = Some(err);
+                }
+            }
+        }
+    }
+    Err(first_err.unwrap_or_else(|| "这个连接没有可用的地址，请先编辑连接补全".into()))
+}
+
+/// 鉴权头：anthropic 走 x-api-key + anthropic-version；gemini 走 x-goog-api-key；其余（OpenAI 兼容）走 Bearer。
 pub fn apply_auth(req: reqwest::blocking::RequestBuilder, protocol: &str, secret: &str) -> reqwest::blocking::RequestBuilder {
     if protocol == "anthropic" {
         req.header("x-api-key", secret).header("anthropic-version", "2023-06-01")
+    } else if protocol == "gemini" {
+        req.header("x-goog-api-key", secret)
     } else {
         req.header("Authorization", format!("Bearer {secret}"))
     }

@@ -182,8 +182,9 @@ pub fn parse(usage: &Value, source: &str, session: &str, id: &str, ts: i64) -> O
     let prompt = n("prompt_tokens");
     let completion = n("completion_tokens");
     let cached = n("cached_tokens");
-    // 三个字段都缺：这一行没有可用量，跳过而不是记一条全零
-    if prompt.is_none() && completion.is_none() && cached.is_none() {
+    let cache_write = n("cache_creation_input_tokens").or_else(|| n("cache_write_tokens"));
+    // 四个字段都缺：这一行没有可用量，跳过而不是记一条全零
+    if prompt.is_none() && completion.is_none() && cached.is_none() && cache_write.is_none() {
         return None;
     }
     // **存原始 prompt，不是扣减后的新鲜输入。** `source_store::write` 的约定是
@@ -205,7 +206,7 @@ pub fn parse(usage: &Value, source: &str, session: &str, id: &str, ts: i64) -> O
             input_tokens: input,
             output_tokens: completion,
             cache_read_tokens: cached,
-            cache_write_tokens: None,
+            cache_write_tokens: cache_write,
             total_tokens: total,
             effort: None,
         },
@@ -218,6 +219,7 @@ pub fn parse(usage: &Value, source: &str, session: &str, id: &str, ts: i64) -> O
         tool: None,
         duration_ms: None,
         first_token_ms: None,
+        cache_write_1h: None,
     })
 }
 
@@ -419,5 +421,41 @@ mod tests {
         assert_eq!(usage_stats(&db).unwrap(), (1, 100));
         insert(&db, "s1", "m3", "assistant", r#"{"prompt_tokens":20,"completion_tokens":10}"#, 450);
         assert_eq!(usage_stats(&db).unwrap(), (2, 450));
+    }
+
+    #[test]
+    fn cache_write_fields_are_parsed_when_present_and_none_when_absent() {
+        let r1 = parse(
+            &serde_json::json!({"prompt_tokens":1000,"completion_tokens":50,"cached_tokens":400,"cache_creation_input_tokens":150}),
+            "native:qoder:global",
+            "s1",
+            "m1",
+            100,
+        )
+        .unwrap();
+        assert_eq!(r1.request.cache_write_tokens, Some(150));
+        assert_eq!(r1.input_semantics, "includes_cache");
+
+        let r2 = parse(
+            &serde_json::json!({"prompt_tokens":1000,"completion_tokens":50,"cache_write_tokens":220}),
+            "native:qoder:global",
+            "s1",
+            "m2",
+            101,
+        )
+        .unwrap();
+        assert_eq!(r2.request.cache_write_tokens, Some(220));
+        assert_eq!(r2.input_semantics, "includes_cache");
+
+        let r3 = parse(
+            &serde_json::json!({"prompt_tokens":1000,"completion_tokens":50,"cached_tokens":400}),
+            "native:qoder:global",
+            "s1",
+            "m3",
+            102,
+        )
+        .unwrap();
+        assert_eq!(r3.request.cache_write_tokens, None);
+        assert_eq!(r3.input_semantics, "includes_cache");
     }
 }

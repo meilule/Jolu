@@ -25,6 +25,7 @@ test("编辑连接把必填 ID 和其他字段按 Tauri 命令签名传递", asy
         model: "model-1",
         effort: "medium",
         context1m: true,
+        syncDirect: null,
       },
     }])
   } finally {
