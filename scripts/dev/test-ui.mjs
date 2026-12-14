@@ -92,7 +92,8 @@ try {
   const call = (method, ...args) => page.evaluate(([method, args]) => window.fixture[method](...args), [method, args])
   const count = n => page.waitForFunction(n => window.fixture.count() === n, n)
   const state = expected => page.waitForFunction(expected => Object.entries(expected).every(([key, value]) => window.fixture.state()[key] === value), expected)
-  const settle = async (method, ...args) => { await call(method, ...args); await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))) }
+  const flushEffects = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  const settle = async (method, ...args) => { await call(method, ...args); await flushEffects() }
 
   await call('showQuery', 'A'); await count(1)
   await call('showQuery', 'B'); await count(2)
@@ -113,13 +114,15 @@ try {
   await call('showQuery', 'other', 'account2/platform1/search1'); await count(9)
   await state({data: null, error: null, isPlaceholderData: false})
   await call('showQuery', 'other', 'account2/platform1/search1', false)
+  await state({data: null, loading: false}); await flushEffects()
   await settle('resolve', 8, 'disabled late'); await state({data: null, loading: false})
   await call('showQuery', 'platform-other', 'account2/platform2/search1'); await count(10)
   await state({data: null, error: null, isPlaceholderData: false})
   await settle('resolve', 9, 'platform two'); await state({data: 'platform two'})
   await call('seed', 'cached', 'cached value'); await call('showQuery', 'cached'); await count(11)
   await state({data: 'cached value'})
-  await call('unmount'); await settle('reject', 10, 'unmounted late')
+  await call('unmount'); await page.waitForFunction(() => !document.getElementById('query-state')); await flushEffects()
+  await settle('reject', 10, 'unmounted late')
   console.log('PASS 查询隔离、缓存、分页占位、补刷新、禁用和卸载')
 
   await call('showAccounts')
