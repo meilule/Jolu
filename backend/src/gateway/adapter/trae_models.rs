@@ -250,27 +250,41 @@ pub(crate) fn cached_models(conn: &rusqlite::Connection, id: &str) -> Option<Vec
 }
 
 fn client(test: bool) -> Result<reqwest::Client, String> {
+    static CACHE: std::sync::LazyLock<std::sync::Mutex<Option<(String, reqwest::Client)>>> =
+        std::sync::LazyLock::new(Default::default);
+    let (key, proxy_url) = if test {
+        ("test".to_string(), None)
+    } else {
+        match crate::net::current_mode() {
+            crate::net::NetMode::Direct => ("direct".to_string(), None),
+            crate::net::NetMode::Manual(url) => (format!("manual:{url}"), Some(url)),
+            crate::net::NetMode::System => match crate::net::system_proxy_url() {
+                Some(url) => (format!("system:{url}"), Some(url)),
+                None => ("system:none".to_string(), None),
+            },
+        }
+    };
+    if let Ok(guard) = CACHE.lock() {
+        if let Some((cached_key, client)) = guard.as_ref() {
+            if cached_key == &key {
+                return Ok(client.clone());
+            }
+        }
+    }
     let builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(15));
-    let builder = if test {
-        builder.no_proxy()
-    } else {
-        match crate::net::current_mode() {
-            crate::net::NetMode::Direct => builder.no_proxy(),
-            crate::net::NetMode::Manual(url) => {
-                builder.proxy(reqwest::Proxy::all(url).map_err(|_| "Trae 代理配置无效")?)
-            }
-            crate::net::NetMode::System => match crate::net::system_proxy_url() {
-                Some(url) => {
-                    builder.proxy(reqwest::Proxy::all(url).map_err(|_| "Trae 系统代理无效")?)
-                }
-                None => builder,
-            },
-        }
+    let builder = match proxy_url {
+        Some(url) => builder.proxy(reqwest::Proxy::all(url).map_err(|_| "Trae 代理配置无效")?),
+        None if test || key == "direct" => builder.no_proxy(),
+        None => builder,
     };
-    builder.build().map_err(|_| "无法创建 Trae 目录连接".into())
+    let built = builder.build().map_err(|_| "无法创建 Trae 目录连接".to_string())?;
+    if let Ok(mut guard) = CACHE.lock() {
+        *guard = Some((key, built.clone()));
+    }
+    Ok(built)
 }
 
 struct QueryError {

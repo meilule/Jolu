@@ -85,7 +85,7 @@ fn fetch_profile(token: &str) -> Result<Value, String> {
         .redirect(reqwest::redirect::Policy::none()).timeout(std::time::Duration::from_secs(10))
         .build().map_err(|_| "无法创建 Claude 身份查询")?;
     let response = client.get(PROFILE_URL).bearer_auth(token)
-        .header("User-Agent", "claude-code/2.1.309")
+        .header("User-Agent", "claude-code/2.1.353")
         .header("Content-Type", "application/json").header("Cache-Control", "no-cache")
         .send().map_err(|_| "Claude 身份查询失败，请检查网络后重试")?;
     let status = response.status().as_u16();

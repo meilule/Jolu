@@ -6,9 +6,10 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use md5::{Digest, Md5};
 use rsa::{pkcs8::DecodePublicKey, Pkcs1v15Encrypt, RsaPublicKey};
 
-/// 信封声明的客户端版本：Qoder 桌面端内置 worker 的版本（app 0.4.8 的 1.1.69），
+/// 信封声明的客户端版本：Qoder 桌面端内置 worker 的版本（app 0.6.8 的 1.1.107-hotfix.5；
+/// 旧值 1.1.69 会导致国内版账号反复排队卡死，见 plugins#1560 / #2186），
 /// 与 Cosy-ClientType 10（桌面）一致；跟随桌面端，而不是 CLI。
-pub(super) const COSY_VERSION: &str = "1.1.69";
+pub(super) const COSY_VERSION: &str = "1.1.107-hotfix.5";
 
 /// Qoder 客户端内置的 1024 位 RSA 公钥，包裹每次请求的 AES 密钥。
 const RSA_KEY: &str = "-----BEGIN PUBLIC KEY-----

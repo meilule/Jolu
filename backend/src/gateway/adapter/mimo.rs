@@ -20,6 +20,32 @@ use crate::provider_browser_auth::{self, Credential};
 use crate::proxy::ProxyDeps;
 
 const DEFAULT_MODELS: &[&str] = &["mimo-pro", "mimo-flash"];
+const TP_KEY_TTL: std::time::Duration = std::time::Duration::from_secs(600);
+
+static TP_KEY_CACHE: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, (String, String, std::time::Instant)>>,
+> = std::sync::LazyLock::new(Default::default);
+
+async fn cached_token_plan_key(connection_id: &str, session: &Session, force_refresh: bool) -> Option<(String, String)> {
+    if !force_refresh {
+        if let Ok(guard) = TP_KEY_CACHE.lock() {
+            if let Some((key, base, at)) = guard.get(connection_id) {
+                if at.elapsed() < TP_KEY_TTL {
+                    return Some((key.clone(), base.clone()));
+                }
+            }
+        }
+    }
+    let s_clone = session.clone();
+    let fetched = tokio::task::spawn_blocking(move || crate::mimo_quota::fetch_token_plan_key(&s_clone))
+        .await
+        .ok()
+        .flatten()?;
+    if let Ok(mut guard) = TP_KEY_CACHE.lock() {
+        guard.insert(connection_id.to_string(), (fetched.0.clone(), fetched.1.clone(), std::time::Instant::now()));
+    }
+    Some(fetched)
+}
 
 pub(crate) fn bound(conn: &rusqlite::Connection, id: &str) -> Result<(String, Session), String> {
     let secret = crate::gateway::subscription::ConnectionSecretStore::auth_secret(
@@ -151,6 +177,31 @@ struct MimoTimedStream<S> {
     settled: bool,
 }
 
+impl<S> MimoTimedStream<S> {
+    fn settle(&mut self) {
+        if self.settled {
+            return;
+        }
+        self.settled = true;
+        crate::gateway::adapter::settle_gateway_timing_with_model(
+            &self.deps,
+            &self.connection_id,
+            "mimo",
+            Some(&self.model),
+            &self.head,
+            self.first_byte_ms,
+            self.started.elapsed().as_millis() as i64,
+            self.status,
+        );
+    }
+}
+
+impl<S> Drop for MimoTimedStream<S> {
+    fn drop(&mut self) {
+        self.settle();
+    }
+}
+
 impl<S> futures_util::Stream for MimoTimedStream<S>
 where
     S: futures_util::Stream<Item = Result<Bytes, reqwest::Error>> + Unpin,
@@ -174,19 +225,7 @@ where
                 }
             }
             std::task::Poll::Ready(None) | std::task::Poll::Ready(Some(Err(_))) => {
-                if !this.settled {
-                    this.settled = true;
-                    crate::gateway::adapter::settle_gateway_timing_with_model(
-                        &this.deps,
-                        &this.connection_id,
-                        "mimo",
-                        Some(&this.model),
-                        &this.head,
-                        this.first_byte_ms,
-                        this.started.elapsed().as_millis() as i64,
-                        this.status,
-                    );
-                }
+                this.settle();
             }
             std::task::Poll::Pending => {}
         }
@@ -251,21 +290,36 @@ pub(crate) async fn forward(
             .and_then(|v| v.pointer("/error/code").and_then(Value::as_str).map(|s| s == "membership_required"))
             .unwrap_or(false);
         if is_membership_req {
-            let s_clone = session.clone();
-            if let Ok(Some((tp_key, tp_base))) =
-                tokio::task::spawn_blocking(move || crate::mimo_quota::fetch_token_plan_key(&s_clone)).await
-            {
+            if let Some((tp_key, tp_base)) = cached_token_plan_key(&entry.connection_id, &session, false).await {
                 let (tp_payload, tp_model) = rewrite_model_for_mimo(&body, &requested_model, true);
                 let tp_url = format!("{}/chat/completions", tp_base.trim_end_matches('/'));
-                if let Ok(tp_resp) = deps
+                if let Ok(mut tp_resp) = deps
                     .client
                     .post(&tp_url)
                     .header("content-type", "application/json")
                     .header("authorization", format!("Bearer {tp_key}"))
-                    .body(tp_payload)
+                    .body(tp_payload.clone())
                     .send()
                     .await
                 {
+                    if matches!(tp_resp.status(), StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
+                        if let Some((fresh_key, fresh_base)) =
+                            cached_token_plan_key(&entry.connection_id, &session, true).await
+                        {
+                            let fresh_url = format!("{}/chat/completions", fresh_base.trim_end_matches('/'));
+                            if let Ok(retried) = deps
+                                .client
+                                .post(&fresh_url)
+                                .header("content-type", "application/json")
+                                .header("authorization", format!("Bearer {fresh_key}"))
+                                .body(tp_payload)
+                                .send()
+                                .await
+                            {
+                                tp_resp = retried;
+                            }
+                        }
+                    }
                     return stream_response(deps, entry, tp_model, started, tp_resp);
                 }
             }

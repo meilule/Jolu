@@ -613,6 +613,9 @@ pub fn wire_agents(
                     && files_unchanged
                     && crate::gateway::wiring::status_with(agent, port, Some(record)).is_relay_wired
                 {
+                    if agent == "antigravity-desktop" {
+                        tauri::async_runtime::spawn(crate::gateway::adapter::antigravity::shutdown_bridge());
+                    }
                     wired.push(agent.clone());
                     continue;
                 }
@@ -640,6 +643,9 @@ pub fn wire_agents(
                     );
                 })
                 .map_err(|error| format!("保存接线状态失败：{error}"))?;
+            if agent == "antigravity-desktop" {
+                tauri::async_runtime::spawn(crate::gateway::adapter::antigravity::shutdown_bridge());
+            }
             wired.push(agent.clone());
         }
         Ok(wired)

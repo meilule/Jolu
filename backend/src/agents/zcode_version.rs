@@ -103,7 +103,7 @@ pub fn installed_version() -> Option<String> {
 
 #[cfg(not(windows))]
 pub fn installed_version() -> Option<String> {
-    None
+    crate::zcode_quota::installed_runtime_version()
 }
 
 #[cfg(test)]

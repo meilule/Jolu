@@ -99,7 +99,6 @@ fn agy_path() -> Option<PathBuf> {
 }
 
 /// 优雅停止常驻 `agy acp --sandbox` 桥（供桌面端接入 / 后续官方多账号切号前调用）。
-#[allow(dead_code)]
 pub(crate) async fn shutdown_bridge() {
     let mut slot = BRIDGE.lock().await;
     if let Some(inner) = slot.take() {

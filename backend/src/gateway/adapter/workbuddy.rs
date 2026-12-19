@@ -54,8 +54,8 @@ pub(crate) fn bound(
 }
 
 // 两个版本的官方 API 与桌面客户端标识，依据 magpie-community/plugins 的
-// packages/workbuddy（MIT）SITES：国内版走 copilot.tencent.com，国际版走
-// www.workbuddy.ai，请求头按 WorkBuddy 5.9.3 / CLI 2.165.0 发出。
+// packages/workbuddy（MIT）SITES：国内版走 copilot.tencent.com（WorkBuddy 5.13.1 / CLI 2.185.0），
+// 国际版走 www.workbuddy.ai（WorkBuddy AI 5.12.5 / CLI 2.181.0）。
 // UA 不是 WorkBuddy 客户端的请求会被拒（10085；带 X-User-Id 时 12403）。
 struct Site {
     endpoint: &'static str,
@@ -69,27 +69,27 @@ struct Site {
 
 const CN: Site = Site {
     endpoint: "https://copilot.tencent.com",
-    app: "5.9.3",
-    cli: "2.165.0",
+    app: "5.13.1",
+    cli: "2.185.0",
     app_name: "WorkBuddy",
     runtime: "local-agent",
     models: &[
-        "auto", "hy4-preview-f", "hy3", "hy3-x", "deepseek-v4.1-flash", "glm-5.3", "glm-5.3-flash",
-        "glm-5.2", "glm-5.1", "glm-5v-turbo", "minimax-m3", "kimi-k3-1", "kimi-k2.7", "kimi-k2.6",
+        "auto", "hy4-preview-f", "hy3", "hy3-x", "deepseek-v4.1-flash", "glm-5.4", "glm-5.3", "glm-5.3-flash",
+        "glm-5.2", "glm-5.1", "glm-5v-turbo", "minimax-m4", "minimax-m3", "kimi-k3-1", "kimi-k2.7", "kimi-k2.6",
         "deepseek-v4-pro",
     ],
 };
 
 const AI: Site = Site {
     endpoint: "https://www.workbuddy.ai",
-    app: "5.9.3",
-    cli: "2.165.0",
+    app: "5.12.5",
+    cli: "2.181.0",
     app_name: "workbuddy-ai",
     runtime: "local-agent",
     models: &[
-        "default-model", "fast-model", "balanced-model", "primary-model", "deep-model", "gpt-5.5",
-        "gpt-5.4", "gpt-5.3-codex", "gemini-3.1-pro", "gemini-3.5-flash", "glm-5.3", "glm-5.2", "hy3",
-        "kimi-k3", "kimi-k2.6", "minimax-m3",
+        "default-model", "fast-model", "balanced-model", "primary-model", "deep-model", "gpt-6.2-sol", "gpt-5.5",
+        "gpt-5.4", "gpt-5.3-codex", "gemini-3.1-pro", "gemini-3.5-flash", "glm-5.4", "glm-5.3", "glm-5.2", "hy3",
+        "kimi-k3", "kimi-k2.6", "minimax-m4", "minimax-m3",
     ],
 };
 
@@ -132,8 +132,16 @@ fn sign(site: &Site, session: &crate::workbuddy_browser_auth::Session, headers: 
     Ok(())
 }
 
-/// magpie chatHeaders：官方 CLI 只在模型请求上加的 agent 与 OpenAI SDK 头。
-fn chat_headers(site: &Site, headers: &mut HeaderMap) {
+/// magpie chatHeaders：官方 CLI 只在模型请求上加的 agent 与 OpenAI SDK 头（CLI 2.181+ 打包 OpenAI SDK 7.39.0）。
+/// 内置模型带 `X-Private-Data: true`，企业自定义模型（`custom:` / `custom-local:`）去掉 `X-Private-Data` 与 `X-Agent-Intent`（plugins#2320）。
+fn chat_headers(site: &Site, model: &str, headers: &mut HeaderMap) {
+    let is_custom = model.starts_with("custom:") || model.starts_with("custom-local:");
+    if is_custom {
+        headers.remove("x-private-data");
+        headers.remove("x-agent-intent");
+    } else {
+        headers.insert("x-private-data", HeaderValue::from_static("true"));
+    }
     let os = match std::env::consts::OS {
         "windows" => "Windows",
         "macos" => "MacOS",
@@ -153,7 +161,7 @@ fn chat_headers(site: &Site, headers: &mut HeaderMap) {
         ("x-stainless-retry-count", "0"),
         ("x-stainless-timeout", "1200"),
         ("x-stainless-lang", "js"),
-        ("x-stainless-package-version", "6.25.0"),
+        ("x-stainless-package-version", "7.39.0"),
         ("x-stainless-os", os),
         ("x-stainless-arch", arch),
         ("x-stainless-runtime", "node"),
@@ -405,7 +413,7 @@ async fn forward_at(
     if let Err(e) = sign(site, &session, &mut headers) {
         return error_response(StatusCode::UNAUTHORIZED, &e);
     }
-    chat_headers(site, &mut headers);
+    chat_headers(site, &model, &mut headers);
     headers.insert("content-type", HeaderValue::from_static("application/json"));
     let mut target = entry.clone();
     target.secret = Some(session.token);
@@ -498,12 +506,21 @@ mod tests {
         assert!(cli_models(&json!({"agents":[{"name":"cli","models":[""]}]})).is_err());
         assert_eq!(
             cli_agent(site("cn")),
-            "WorkBuddy/5.9.3 WorkBuddy/5.9.3 CLI/2.165.0"
+            "WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0"
         );
         assert_eq!(
             cli_agent(site("ai")),
-            "WorkBuddy/5.9.3 workbuddy-ai/5.9.3 CLI/2.165.0"
+            "WorkBuddy/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0"
         );
+        let mut h = HeaderMap::new();
+        h.insert("x-agent-intent", HeaderValue::from_static("craft"));
+        chat_headers(site("cn"), "glm-5.4", &mut h);
+        assert_eq!(h["x-private-data"], "true");
+        assert_eq!(h["x-stainless-package-version"], "7.39.0");
+        assert_eq!(h["x-agent-intent"], "craft");
+        chat_headers(site("cn"), "custom:my-model", &mut h);
+        assert!(!h.contains_key("x-private-data"));
+        assert!(!h.contains_key("x-agent-intent"));
     }
     fn account(deps: &Arc<ProxyDeps>, id: &str, edition: &str, enterprise: Option<&str>) -> String {
         let credential = Credential::Workbuddy {
@@ -538,14 +555,15 @@ mod tests {
                 assert_eq!(headers["authorization"], format!("Bearer {id}-token"));
                 assert_eq!(headers["x-product"], "SaaS");
                 assert_eq!(headers["x-ide-type"], "WorkBuddy");
-                assert_eq!(headers["x-ide-version"], "5.9.3");
                 if id == "a" {
-                    assert_eq!(headers["user-agent"], "WorkBuddy/5.9.3 WorkBuddy/5.9.3 CLI/2.165.0");
+                    assert_eq!(headers["x-ide-version"], "5.13.1");
+                    assert_eq!(headers["user-agent"], "WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0");
                     assert_eq!(headers["x-domain"], "www.codebuddy.cn");
                     assert_eq!(headers["x-enterprise-id"], "enterprise-a");
                     assert_eq!(headers["x-tenant-id"], "enterprise-a");
                 } else {
-                    assert_eq!(headers["user-agent"], "WorkBuddy/5.9.3 workbuddy-ai/5.9.3 CLI/2.165.0");
+                    assert_eq!(headers["x-ide-version"], "5.12.5");
+                    assert_eq!(headers["user-agent"], "WorkBuddy/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0");
                     assert_eq!(headers["x-domain"], "www.workbuddy.ai");
                     assert!(!headers.contains_key("x-enterprise-id"));
                     assert!(!headers.contains_key("x-tenant-id"));
@@ -691,10 +709,11 @@ mod tests {
                 assert_eq!(headers["x-user-id"], "a");
                 assert_eq!(headers["x-enterprise-id"], "enterprise-a");
                 assert_eq!(headers["x-domain"], "www.codebuddy.cn");
-                assert_eq!(headers["user-agent"], "WorkBuddy/5.9.3 WorkBuddy/5.9.3 CLI/2.165.0");
+                assert_eq!(headers["user-agent"], "WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0");
+                assert_eq!(headers["x-private-data"], "true");
                 assert_eq!(headers["x-agent-type"], "main");
                 assert_eq!(headers["x-agent-runtime"], "local-agent");
-                assert_eq!(headers["x-stainless-package-version"], "6.25.0");
+                assert_eq!(headers["x-stainless-package-version"], "7.39.0");
                 let sent: serde_json::Value = serde_json::from_str(&body).unwrap();
                 // Claude Code 的身份提示不能原样发往 WorkBuddy（magpie #182）。
                 assert_eq!(sent["messages"][0]["content"], "You are Claude Code, Anthropic's CLI for Claude.\n保留中文任务约束。");
@@ -834,7 +853,7 @@ data: {\"choices\":[],\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":3}}\n
         let site = site(&edition);
         let mut headers = HeaderMap::new();
         sign(site, &session, &mut headers).unwrap();
-        chat_headers(site, &mut headers);
+        chat_headers(site, "hy3", &mut headers);
         let baseline = json!({"model":"hy3","stream":true,"max_tokens":32,"messages":[
             {"role":"system","content":"You are Claude Code, Anthropic's official CLI for Claude."},
             {"role":"user","content":"Reply with OK."}

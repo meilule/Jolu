@@ -98,6 +98,14 @@ pub(super) fn strip_effort_dash_suffix(model: &str) -> Option<String> {
     for suffix in EFFORTS {
         if let Some(rest) = model.strip_suffix(suffix) {
             if !rest.is_empty() {
+                // Qwen 与 Codex Max 系列的 `-max` 是官方型号档位名，而非思考强度后缀，禁止剥离防误退化到低价模型。
+                if *suffix == "-max"
+                    && (model.starts_with("qwen")
+                        || model.contains("/qwen")
+                        || model.ends_with("-codex-max"))
+                {
+                    continue;
+                }
                 return Some(rest.to_string());
             }
         }
@@ -272,5 +280,15 @@ mod tests {
             assert!((p.output - output).abs() < 1e-9, "{id} output");
             assert!(p.cache_write.is_none(), "{id} cache_write");
         }
+    }
+
+    #[test]
+    fn model_tier_max_suffix_is_not_stripped_as_reasoning_effort() {
+        assert!(!normalize_model_candidates("qwen4-max").iter().any(|c| c == "qwen4"));
+        assert!(!normalize_model_candidates("alibaba/qwen3.8-max").iter().any(|c| c == "qwen3.8"));
+        assert!(!normalize_model_candidates("gpt-5.1-codex-max").iter().any(|c| c == "gpt-5.1-codex"));
+        // 真正的思考强度后缀仍正常剥离
+        assert!(normalize_model_candidates("claude-opus-5-5-max").iter().any(|c| c == "claude-opus-5-5"));
+        assert!(normalize_model_candidates("gpt-6.3-astra-max").iter().any(|c| c == "gpt-6.3-astra"));
     }
 }

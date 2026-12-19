@@ -496,6 +496,9 @@ fn wire_direct_locked(
         store::mark_wired(&conn, agent, chrono::Local::now().timestamp_millis())
             .map_err(|e| format!("更新接线状态失败：{e}"))?;
         crate::gateway::profiles::set_active(&conn, None);
+        if agent == "antigravity-desktop" {
+            tauri::async_runtime::spawn(crate::gateway::adapter::antigravity::shutdown_bridge());
+        }
         let name = plan.applied.connection_name.clone().unwrap_or_default();
         Ok((name, plan.applied.is_direct_bridge()))
     })();

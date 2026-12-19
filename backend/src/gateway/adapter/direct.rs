@@ -245,6 +245,31 @@ struct GatewayTimedStream<S> {
     settled: bool,
 }
 
+impl<S> GatewayTimedStream<S> {
+    fn settle(&mut self) {
+        if self.settled {
+            return;
+        }
+        self.settled = true;
+        crate::gateway::adapter::settle_gateway_timing_with_model(
+            &self.timing.deps,
+            &self.timing.connection_id,
+            &self.timing.platform,
+            Some(&self.timing.upstream_model),
+            &self.head,
+            self.timing.first_byte_ms,
+            self.timing.started.elapsed().as_millis() as i64,
+            self.timing.status,
+        );
+    }
+}
+
+impl<S> Drop for GatewayTimedStream<S> {
+    fn drop(&mut self) {
+        self.settle();
+    }
+}
+
 impl<S> futures_util::Stream for GatewayTimedStream<S>
 where
     S: futures_util::Stream<Item = Result<axum::body::Bytes, reqwest::Error>> + Unpin,
@@ -268,19 +293,7 @@ where
                 }
             }
             std::task::Poll::Ready(None) | std::task::Poll::Ready(Some(Err(_))) => {
-                if !this.settled {
-                    this.settled = true;
-                    crate::gateway::adapter::settle_gateway_timing_with_model(
-                        &this.timing.deps,
-                        &this.timing.connection_id,
-                        &this.timing.platform,
-                        Some(&this.timing.upstream_model),
-                        &this.head,
-                        this.timing.first_byte_ms,
-                        this.timing.started.elapsed().as_millis() as i64,
-                        this.timing.status,
-                    );
-                }
+                this.settle();
             }
             std::task::Poll::Pending => {}
         }

@@ -202,6 +202,31 @@ struct MinimaxTimedStream<S> {
     settled: bool,
 }
 
+impl<S> MinimaxTimedStream<S> {
+    fn settle(&mut self) {
+        if self.settled {
+            return;
+        }
+        self.settled = true;
+        crate::gateway::adapter::settle_gateway_timing_with_model(
+            &self.deps,
+            &self.connection_id,
+            "minimax",
+            Some(&self.model),
+            &self.head,
+            self.first_byte_ms,
+            self.started.elapsed().as_millis() as i64,
+            self.status,
+        );
+    }
+}
+
+impl<S> Drop for MinimaxTimedStream<S> {
+    fn drop(&mut self) {
+        self.settle();
+    }
+}
+
 impl<S> futures_util::Stream for MinimaxTimedStream<S>
 where
     S: futures_util::Stream<Item = Result<Bytes, reqwest::Error>> + Unpin,
@@ -225,19 +250,7 @@ where
                 }
             }
             std::task::Poll::Ready(None) | std::task::Poll::Ready(Some(Err(_))) => {
-                if !this.settled {
-                    this.settled = true;
-                    crate::gateway::adapter::settle_gateway_timing_with_model(
-                        &this.deps,
-                        &this.connection_id,
-                        "minimax",
-                        Some(&this.model),
-                        &this.head,
-                        this.first_byte_ms,
-                        this.started.elapsed().as_millis() as i64,
-                        this.status,
-                    );
-                }
+                this.settle();
             }
             std::task::Poll::Pending => {}
         }

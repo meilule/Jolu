@@ -39,7 +39,7 @@ fn parse_turn(body: &serde_json::Value) -> Result<Turn, String> {
     }
     let model = body.get("model").and_then(|m| m.as_str()).unwrap_or_default().to_string();
     if body.get("tools").and_then(|t| t.as_array()).is_some_and(|t| !t.is_empty()) {
-        return Err("当前版本 Claude 订阅经网关仅支持纯文本对话；工具调用桥接已在网关就绪，待真机验证后开放".into());
+        return Err("Claude 订阅纯文本路径不支持 tools 参数（工具调用请走桥接路径）".into());
     }
     let messages = body
         .get("messages")

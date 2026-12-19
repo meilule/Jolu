@@ -411,8 +411,23 @@ fn plans_key(plans: &[Plan]) -> String {
     format!("zcode:{:x}", hash.finalize())[..20].to_string()
 }
 
+fn platform_tag_for(os: &str, arch: &str) -> String {
+    let node_os = match os {
+        "windows" => "win32",
+        "macos" => "darwin",
+        other => other,
+    };
+    let node_arch = match arch {
+        "x86_64" => "x64",
+        "aarch64" => "arm64",
+        "x86" => "ia32",
+        other => other,
+    };
+    format!("{node_os}-{node_arch}")
+}
+
 fn platform_tag() -> String {
-    format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
+    platform_tag_for(std::env::consts::OS, std::env::consts::ARCH)
 }
 
 /// 与 ZCode 客户端一致的错误码分类。
@@ -636,6 +651,13 @@ mod tests {
         let a = Plan { id: "a".into(), name: "A".into(), grant: 1.0, unit: "token".into() };
         let b = Plan { id: "b".into(), name: "B".into(), grant: 2.0, unit: "token".into() };
         assert_eq!(plans_key(&[a.clone(), b.clone()]), plans_key(&[b, a]));
+    }
+
+    #[test]
+    fn platform_tag_uses_node_os_and_arch_conventions() {
+        assert_eq!(platform_tag_for("windows", "x86_64"), "win32-x64");
+        assert_eq!(platform_tag_for("macos", "aarch64"), "darwin-arm64");
+        assert_eq!(platform_tag_for("linux", "x86_64"), "linux-x64");
     }
 
     #[test]

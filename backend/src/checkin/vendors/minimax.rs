@@ -24,12 +24,27 @@ const DAY_UPCOMING: i64 = 1;
 const DAY_CLAIMABLE: i64 = 2;
 const DAY_CLAIMED: i64 = 3;
 const DAY_DISABLED: i64 = 4;
+/// MiniMax Code 国际版已将每日签到改为付费套餐专享，非付费账号查状态时返回 HTTP 500 + code 1406011050（plugins#2450/#2326）。
+const GLOBAL_CHECKIN_PAID_CODE: &str = "1406011050";
 
 fn outcome_from_err(err: AccountCallErr) -> Outcome {
     match err {
         AccountCallErr::Unauthorized(m) => Outcome::new(State::Unauthorized, m),
         AccountCallErr::Failed(m) | AccountCallErr::HttpStatus(_, m) => Outcome::new(State::Failed, m),
     }
+}
+
+fn classify_status_err(edition: &str, err: AccountCallErr, paid_plan: impl FnOnce() -> Option<bool>) -> Outcome {
+    if edition.eq_ignore_ascii_case("global")
+        && err.has_http_code(500, GLOBAL_CHECKIN_PAID_CODE)
+        && paid_plan() != Some(true)
+    {
+        return Outcome::new(
+            State::Unsupported,
+            "MiniMax 国际版每日签到仅向有效付费套餐用户开放（code 1406011050）",
+        );
+    }
+    outcome_from_err(err)
 }
 
 /// 签到周期键按北京日期：面板的 `day_no` 是 7 日循环序号，每周重复，
@@ -83,36 +98,48 @@ fn call_with_refresh(
     session: &Session,
     path: &str,
     body: Option<&Value>,
-) -> Result<(Value, Option<Session>), AccountCallErr> {
+) -> (Result<Value, AccountCallErr>, Option<Session>) {
     let site = site_for(edition);
     match signed_account_call(site, path, &session.access_token, &session.user_id, CHECKIN_QUERY, body) {
-        Ok(v) => Ok((v, None)),
+        Ok(v) => (Ok(v), None),
         Err(AccountCallErr::Unauthorized(_)) if !session.refresh_token.is_empty() => {
-            let next = minimax::refresh_session(session).map_err(AccountCallErr::Unauthorized)?;
-            let v = signed_account_call(site, path, &next.access_token, &next.user_id, CHECKIN_QUERY, body)?;
-            Ok((v, Some(next)))
+            let next = match minimax::refresh_session(session) {
+                Ok(next) => next,
+                Err(e) => return (Err(AccountCallErr::Unauthorized(e)), None),
+            };
+            let res = signed_account_call(site, path, &next.access_token, &next.user_id, CHECKIN_QUERY, body);
+            (res, Some(next))
         }
-        Err(e) => Err(e),
+        Err(e) => (Err(e), None),
     }
 }
 
 pub(crate) fn status(edition: &str, session: &Session) -> (Outcome, Option<Session>) {
-    match call_with_refresh(edition, session, "/minimax-cloud/api/v1/signin/status", None) {
-        Ok((v, renewed)) => (parse_status_panel(&v, chrono::Utc::now().timestamp_millis()), renewed),
-        Err(e) => (outcome_from_err(e), None),
-    }
+    let (res, renewed) = call_with_refresh(edition, session, "/minimax-cloud/api/v1/signin/status", None);
+    let active_access = renewed
+        .as_ref()
+        .map_or(session.access_token.as_str(), |s| s.access_token.as_str());
+    let outcome = match res {
+        Ok(v) => parse_status_panel(&v, chrono::Utc::now().timestamp_millis()),
+        Err(e) => classify_status_err(edition, e, || {
+            minimax::has_active_paid_plan(site_for(edition), active_access)
+        }),
+    };
+    (outcome, renewed)
 }
 
 pub(crate) fn claim(edition: &str, session: &Session) -> (Outcome, Option<Session>) {
-    match call_with_refresh(
+    let (res, renewed) = call_with_refresh(
         edition,
         session,
         "/minimax-cloud/api/v1/signin/claim",
         Some(&serde_json::json!({})),
-    ) {
-        Ok((v, renewed)) => (parse_claim_reply(&v, chrono::Utc::now().timestamp_millis()), renewed),
-        Err(e) => (outcome_from_err(e), None),
-    }
+    );
+    let outcome = match res {
+        Ok(v) => parse_claim_reply(&v, chrono::Utc::now().timestamp_millis()),
+        Err(e) => outcome_from_err(e),
+    };
+    (outcome, renewed)
 }
 
 #[cfg(test)]
@@ -158,5 +185,30 @@ mod tests {
         let after_midnight = 1_765_555_260_000; // 2025-12-13T00:01:00+08:00
         let claim = parse_claim_reply(&json!({"data": {"claim_result": 1, "day_no": 2, "points": 30}}), after_midnight);
         assert_eq!(claim.period_key.as_deref(), Some("minimax-2025-12-13"));
+    }
+
+    #[test]
+    fn global_http_500_code_1406011050_maps_to_unsupported_for_non_subscribers() {
+        let err = AccountCallErr::HttpStatus(
+            500,
+            "MiniMax Code 国际版 接口返回 HTTP 500（code 1406011050）".into(),
+        );
+        let free = classify_status_err("global", err, || Some(false));
+        assert_eq!(free.state, State::Unsupported);
+        assert!(free.message.contains("1406011050"));
+
+        let err2 = AccountCallErr::HttpStatus(
+            500,
+            "MiniMax Code 国际版 接口返回 HTTP 500（code 1406011050）".into(),
+        );
+        let paid = classify_status_err("global", err2, || Some(true));
+        assert_eq!(paid.state, State::Failed);
+
+        let err3 = AccountCallErr::HttpStatus(
+            500,
+            "MiniMax Code 国内版 接口返回 HTTP 500（code 1406011050）".into(),
+        );
+        let cn = classify_status_err("cn", err3, || Some(false));
+        assert_eq!(cn.state, State::Failed);
     }
 }

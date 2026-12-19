@@ -351,6 +351,52 @@ pub(crate) enum AccountCallErr {
     HttpStatus(u16, String),
 }
 
+impl AccountCallErr {
+    pub(crate) fn has_http_code(&self, expected_status: u16, expected_code: &str) -> bool {
+        matches!(self, Self::HttpStatus(status, msg) if *status == expected_status && msg.contains(&format!("code {expected_code}")))
+    }
+}
+
+pub(crate) fn extract_error_code(text: &str) -> Option<String> {
+    let env: Value = serde_json::from_str(text).ok()?;
+    for ptr in ["/statusInfo/code", "/base_resp/status_code", "/code"] {
+        let Some(v) = env.pointer(ptr) else { continue };
+        if let Some(n) = v.as_i64().filter(|n| *n != 0) {
+            return Some(n.to_string());
+        }
+        if let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty() && *s != "0") {
+            return Some(s.to_string());
+        }
+    }
+    None
+}
+
+/// 查询账号是否持有有效付费 Token Plan（对应上游 `hasPaidPlan`：`coding_plan/remains`）。
+/// 返回 `Some(true)` 有有效套餐、`Some(false)` 无有效套餐（2062）、`None` 接口无法确认。
+pub(crate) fn has_active_paid_plan(site: &Site, access: &str) -> Option<bool> {
+    let client = no_redirect_client(15).ok()?;
+    let url = format!("{}/v1/api/openplatform/coding_plan/remains", site.platform.trim_end_matches('/'));
+    let resp = client
+        .get(&url)
+        .header("Accept", "application/json")
+        .header("Authorization", format!("Bearer {access}"))
+        .send()
+        .ok()?;
+    check_cross_host_redirect(site, &url, &resp).ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let body: Value = resp.json().ok()?;
+    let code = body.pointer("/base_resp/status_code").and_then(Value::as_i64).unwrap_or(0);
+    if code == 2062 {
+        return Some(false);
+    }
+    if code == 0 && body.get("model_remains").and_then(Value::as_array).is_some_and(|a| !a.is_empty()) {
+        return Some(true);
+    }
+    None
+}
+
 /// 发起带签名的 MiniMax 账号 API 请求（中国站自动在 `agent.minimaxi.com` 与 `agent.minimax.cn` 之间传输容错）。
 pub(crate) fn signed_account_call(
     site: &Site,
@@ -408,7 +454,11 @@ pub(crate) fn signed_account_call(
     }
     let text = resp.text().unwrap_or_default();
     if status >= 300 {
-        return Err(AccountCallErr::HttpStatus(status, format!("{} 接口返回 HTTP {status}", site.name)));
+        let msg = match extract_error_code(&text) {
+            Some(code) => format!("{} 接口返回 HTTP {status}（code {code}）", site.name),
+            None => format!("{} 接口返回 HTTP {status}", site.name),
+        };
+        return Err(AccountCallErr::HttpStatus(status, msg));
     }
     let env: Value = serde_json::from_str(&text)
         .map_err(|_| AccountCallErr::Failed(format!("{} 接口返回无法解析", site.name)))?;
@@ -612,5 +662,19 @@ mod tests {
         assert_eq!(map["x-timestamp"], "1700000000");
         assert_eq!(map["x-signature"], md5_hex(&format!("1700000000{SIGN_SECRET}")));
         assert_eq!(map["yy"].len(), 32);
+    }
+
+    #[test]
+    fn extract_error_code_reads_status_info_and_base_resp_codes() {
+        assert_eq!(
+            extract_error_code(r#"{"statusInfo":{"code":1406011050,"message":"paid only"}}"#).as_deref(),
+            Some("1406011050")
+        );
+        assert_eq!(
+            extract_error_code(r#"{"base_resp":{"status_code":"1406011050"}}"#).as_deref(),
+            Some("1406011050")
+        );
+        assert_eq!(extract_error_code(r#"{"statusInfo":{"code":0}}"#), None);
+        assert_eq!(extract_error_code("not json"), None);
     }
 }

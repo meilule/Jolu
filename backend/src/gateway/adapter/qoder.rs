@@ -117,24 +117,42 @@ fn machine_id(id: &str, session: &Session) -> String {
     format!("{}-{}-4{}-8{}-{}", &h[..8], &h[8..12], &h[13..16], &h[17..20], &h[20..32])
 }
 
-/// 仅固定官方端点；重定向禁止，不能把 Bearer 转交给另一站点。代理跟随 Jolu 网络设置。
+/// 仅固定官方端点；重定向禁止，不能把 Bearer 转交给另一站点。按当前代理配置复用连接池。
 fn http_client(test: bool) -> Result<reqwest::Client, String> {
-    let builder = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(15));
-    let builder = if test {
-        builder.no_proxy()
+    static CACHE: std::sync::LazyLock<std::sync::Mutex<Option<(String, reqwest::Client)>>> =
+        std::sync::LazyLock::new(Default::default);
+    let (key, proxy_url) = if test {
+        ("test".to_string(), None)
     } else {
         match crate::net::current_mode() {
-            crate::net::NetMode::Direct => builder.no_proxy(),
-            crate::net::NetMode::Manual(url) => builder.proxy(reqwest::Proxy::all(url).map_err(|_| "Qoder 代理配置无效")?),
+            crate::net::NetMode::Direct => ("direct".to_string(), None),
+            crate::net::NetMode::Manual(url) => (format!("manual:{url}"), Some(url)),
             crate::net::NetMode::System => match crate::net::system_proxy_url() {
-                Some(url) => builder.proxy(reqwest::Proxy::all(url).map_err(|_| "Qoder 系统代理无效")?),
-                None => builder,
+                Some(url) => (format!("system:{url}"), Some(url)),
+                None => ("system:none".to_string(), None),
             },
         }
     };
-    builder.build().map_err(|_| "无法创建 Qoder 请求".into())
+    if let Ok(guard) = CACHE.lock() {
+        if let Some((cached_key, client)) = guard.as_ref() {
+            if cached_key == &key {
+                return Ok(client.clone());
+            }
+        }
+    }
+    let builder = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(15));
+    let builder = match proxy_url {
+        Some(url) => builder.proxy(reqwest::Proxy::all(url).map_err(|_| "Qoder 代理配置无效")?),
+        None if test || key == "direct" => builder.no_proxy(),
+        None => builder,
+    };
+    let client = builder.build().map_err(|_| "无法创建 Qoder 请求".to_string())?;
+    if let Ok(mut guard) = CACHE.lock() {
+        *guard = Some((key, client.clone()));
+    }
+    Ok(client)
 }
 
 /// 读取有大小上限的 JSON 响应，返回状态码与内容。
@@ -566,7 +584,11 @@ async fn complete(mut reader: Reader, first: Event, meter: Meter) -> Response {
         meter.record(u);
         body["usage"] = u.clone();
     }
-    Response::builder().status(StatusCode::OK).header("content-type", "application/json").body(Body::from(body.to_string())).unwrap()
+    Response::builder()
+        .status(StatusCode::OK)
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap_or_else(|_| error_response(StatusCode::INTERNAL_SERVER_ERROR, "构造 Qoder 响应失败"))
 }
 
 struct Streaming {
@@ -634,7 +656,7 @@ fn stream(reader: Reader, first: Event, meter: Meter) -> Response {
         .header("content-type", "text/event-stream")
         .header("cache-control", "no-cache")
         .body(Body::from_stream(body))
-        .unwrap()
+        .unwrap_or_else(|_| error_response(StatusCode::INTERNAL_SERVER_ERROR, "构造 Qoder 流式响应失败"))
 }
 
 pub(crate) async fn forward(deps: Arc<ProxyDeps>, entry: &PoolEntry, protocol: CallerProtocol, body: Bytes) -> Response {

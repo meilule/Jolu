@@ -257,7 +257,7 @@ async fn forward_at(
         .status(StatusCode::OK)
         .header("content-type", "application/json")
         .body(Body::from(result.to_string()))
-        .unwrap()
+        .unwrap_or_else(|_| error_response(StatusCode::INTERNAL_SERVER_ERROR, "构造 Gemini 响应失败"))
 }
 
 /// 取授权与项目，向 Code Assist 发一次生成请求。失败时返回给调用方的错误响应。
@@ -369,7 +369,7 @@ where
         .header("content-type", "text/event-stream; charset=utf-8")
         .header("cache-control", "no-cache")
         .body(Body::from_stream(stream))
-        .unwrap()
+        .unwrap_or_else(|_| error_response(StatusCode::INTERNAL_SERVER_ERROR, "构造 Gemini 流式响应失败"))
 }
 
 /// Chat 调用方（Responses / Anthropic 调用方在 wire 里先转成 Chat，3.2）。
@@ -431,7 +431,7 @@ async fn forward_chat_at(deps: Arc<ProxyDeps>, entry: &PoolEntry, model: &str, b
         .status(StatusCode::OK)
         .header("content-type", "application/json")
         .body(Body::from(reply.to_string()))
-        .unwrap()
+        .unwrap_or_else(|_| error_response(StatusCode::INTERNAL_SERVER_ERROR, "构造 Gemini Chat 响应失败"))
 }
 
 #[cfg(all(test, windows))]

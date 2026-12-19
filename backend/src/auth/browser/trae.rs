@@ -201,7 +201,7 @@ fn login_url(
         ("device_id", device),
         ("x_device_id", device),
         ("x_machine_id", machine),
-        ("x_device_type", "Windows"),
+        ("x_device_type", os_label()),
         ("x_app_version", version(edition)),
         ("x_app_type", "stable"),
         (
@@ -211,6 +211,14 @@ fn login_url(
         ("code_challenge_method", "S256"),
     ]);
     Ok(url.into())
+}
+
+fn os_label() -> &'static str {
+    match std::env::consts::OS {
+        "macos" => "macOS",
+        "linux" => "Linux",
+        _ => "Windows",
+    }
 }
 
 fn version(edition: &str) -> &'static str {
@@ -492,7 +500,7 @@ fn exchange(pending: &Pending, values: &HashMap<String, String>) -> Result<Sessi
             "IDEVersion": version(&pending.edition), "DeviceInfo": {
                 "DeviceID": pending.device, "MachineID": pending.machine, "PlatformCode": "IDE_PC",
                 "DeviceType": "PC", "DeviceName": "Jolu", "DeviceModel": "", "ClientVersion": version(&pending.edition),
-                "DevicePublicKey": pending.public_key, "DeviceBrand": "", "DeviceCPU": "", "OSInfo": "Windows", "OSVersion": ""
+                "DevicePublicKey": pending.public_key, "DeviceBrand": "", "DeviceCPU": "", "OSInfo": os_label(), "OSVersion": ""
             }
         }),
         None,

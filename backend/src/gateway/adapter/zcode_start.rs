@@ -390,8 +390,8 @@ pub(crate) async fn forward(
     let mut headers = HeaderMap::new();
     headers.insert("content-type", HeaderValue::from_static("application/json"));
     headers.insert("HTTP-Referer", HeaderValue::from_static(ZCODE_SITE));
-    headers.insert("user-agent", HeaderValue::from_str(&user_agent()).unwrap_or_else(|_| HeaderValue::from_static("ZCode/4.0.0 ai-sdk/anthropic/3.0.81")));
-    headers.insert("X-ZCode-App-Version", HeaderValue::from_str(&crate::zcode_quota::app_version()).unwrap_or_else(|_| HeaderValue::from_static("4.0.0")));
+    headers.insert("user-agent", HeaderValue::from_str(&user_agent()).unwrap_or_else(|_| HeaderValue::from_static("ZCode/4.2.0 ai-sdk/anthropic/3.0.81")));
+    headers.insert("X-ZCode-App-Version", HeaderValue::from_str(&crate::zcode_quota::app_version()).unwrap_or_else(|_| HeaderValue::from_static("4.2.0")));
     headers.insert("X-Device-Mid", HeaderValue::from_str(&device).unwrap_or(HeaderValue::from_static("")));
     headers.insert(
         "x-session-id",
@@ -661,12 +661,47 @@ fn refused_answer(kind: Refusal, until_ms: i64) -> Response {
     }
 }
 
-/// 把 Start Plan 的上游回应按边缘保持规则收尾：成功清除保持；拒绝改写成可读的
-/// 可转移错误（拦截页同时开始保持）；其他失败原样交回。
+/// 检测 ZCode 停止服务旧客户端版本时返回的空 200 信封（`{"code":0,"msg":"","logid":"…"}`），
+/// 见 magpie-community/plugins#1639：没有业务内容也没有错误信息，若直接透传会被调用方当成静默空流。
+fn is_refused_empty_envelope(body: &str) -> bool {
+    let Ok(Value::Object(map)) = serde_json::from_str::<Value>(body) else {
+        return false;
+    };
+    let code_zero = matches!(map.get("code"), Some(Value::Number(n)) if n.as_i64() == Some(0))
+        || matches!(map.get("code"), Some(Value::String(s)) if s == "0");
+    let msg_empty = map.get("msg").is_none_or(|v| v.as_str().is_some_and(str::is_empty));
+    if !code_zero || !msg_empty {
+        return false;
+    }
+    !["data", "error", "content", "choices", "result", "usage", "parts", "candidates"]
+        .iter()
+        .any(|k| map.contains_key(*k))
+}
+
+/// 把 Start Plan 的上游回应按边缘保持规则收尾：成功清除保持（并拦截旧版本空 200 信封）；
+/// 拒绝改写成可读的可转移错误（拦截页同时开始保持）；其他失败原样交回。
 async fn settle(response: Response, device: &str, model: &str) -> Response {
     if response.status().is_success() {
+        let is_sse = response
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/event-stream"));
+        if is_sse {
+            EDGE.clear();
+            return response;
+        }
+        let (parts, body) = response.into_parts();
+        let bytes = axum::body::to_bytes(body, 256 * 1024).await.unwrap_or_default();
+        if is_refused_empty_envelope(&String::from_utf8_lossy(&bytes)) {
+            let ver = crate::zcode_quota::app_version();
+            return error_response(
+                StatusCode::BAD_GATEWAY,
+                &format!("ZCode 返回了空响应 {{\"code\":0,\"msg\":\"\"}}：当前客户端版本号（{ver}）可能已不再被服务端支持，请更新 Jolu 或升级本机 ZCode 后重试"),
+            );
+        }
         EDGE.clear();
-        return response;
+        return Response::from_parts(parts, axum::body::Body::from(bytes));
     }
     if response.status().as_u16() < 400 {
         return response;
@@ -959,6 +994,15 @@ mod tests {
         assert_eq!(restricted.status(), StatusCode::FORBIDDEN);
         let text = String::from_utf8(axum::body::to_bytes(restricted.into_body(), 4096).await.unwrap().to_vec()).unwrap();
         assert!(text.contains("3012"), "{text}");
+    }
+
+    #[test]
+    fn refused_empty_envelope_is_detected_and_not_confused_with_real_replies() {
+        assert!(is_refused_empty_envelope(r#"{"code":0,"msg":"","logid":"abc"}"#));
+        assert!(is_refused_empty_envelope(r#"{"code":"0","msg":""}"#));
+        assert!(!is_refused_empty_envelope(r#"{"code":0,"msg":"","content":[{"type":"text","text":"hi"}]}"#));
+        assert!(!is_refused_empty_envelope(r#"{"code":0,"msg":"ok"}"#));
+        assert!(!is_refused_empty_envelope(r#"{"id":"msg_1","type":"message","content":[]}"#));
     }
 }
 

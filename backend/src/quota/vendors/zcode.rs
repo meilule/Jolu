@@ -25,30 +25,47 @@ use sha2::{Digest, Sha256};
 use serde_json::Value;
 use std::path::Path;
 
-/// 冒充的 ZCode 客户端版本：额度查询与 Start Plan 着装请求（`gateway::adapter::zcode_start`）
-/// 共用这一处。余额端点按真实 `app_version` 判定能力（来源 zai-org/ZCode `zaiStartPlanBilling.ts`），
-/// 旧版本号可能拿到不同的礼包结论。
-/// **ZCode 升级后同步更新**，并按 `gateway::zcode_start_prompt` 模块头核对着装常量。
-pub(crate) const ZCODE_APP_VERSION: &str = "4.0.0";
+/// 冒充的 ZCode 客户端版本（4.0.0 已被服务端静默拒答空 200，4.2.0 头字段与提示不变，见 plugins#1635/#1639）。
+pub(crate) const ZCODE_APP_VERSION: &str = "4.2.0";
 
-/// 读取本机 ZCode.exe 的真实版本（前三段，如 `3.18.2`）。
-///
-/// **为什么必须动态读**：服务端按 `app_version` 精确匹配决定是否下发活动
-/// （2026-11-20 实测：3.17.2 拿不到 banner，3.18.2 才拿到 WEEKEND BUILD；
-/// 3.18.0 也拿不到）。写死的版本号一旦落后，用户在客户端看得到礼包、Jolu 却查不到，
-/// 表现为「明明有活动却说没有」。
-///
-/// 来源优先级（都只读本机文件，不联网）：
-///   1. `ZCode.exe` 的 `ProductVersion`（Windows 文件版本信息，最准）；
-///   2. 退回 [`ZCODE_APP_VERSION`] 内置值（非 Windows 或读不到时）。
+fn semver_triple(raw: &str) -> Option<(u64, u64, u64)> {
+    let mut p = raw.trim().split('.');
+    let v = (p.next()?.parse().ok()?, p.next()?.parse().ok()?, p.next()?.parse().ok()?);
+    p.next().is_none().then_some(v)
+}
+
+fn semver_gt(a: &str, b: &str) -> bool {
+    matches!((semver_triple(a), semver_triple(b)), (Some(x), Some(y)) if x > y)
+}
+
+fn installed_runtime_version_in(root: &Path) -> Option<String> {
+    std::fs::read_dir(root).ok()?.flatten()
+        .filter_map(|p| std::fs::read_dir(p.path()).ok())
+        .flatten().flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|name| semver_triple(name).is_some())
+        .max_by(|a, b| semver_triple(a).cmp(&semver_triple(b)))
+}
+
+/// 跨平台扫描 `<zcode_data_dir>/runtime/provider/<platform>/<semver>`，取最高已解包引擎版本。
+pub(crate) fn installed_runtime_version() -> Option<String> {
+    let root = crate::creds::zcode_data_dir(&crate::creds::home()?).join("runtime").join("provider");
+    installed_runtime_version_in(&root)
+}
+
+fn resolve_app_version(candidates: &[Option<String>]) -> String {
+    candidates.iter().flatten().fold(ZCODE_APP_VERSION.to_string(), |best, v| {
+        if semver_gt(v, &best) { v.clone() } else { best }
+    })
+}
+
+/// 读取本机 ZCode 客户端版本（不低于 [`ZCODE_APP_VERSION`]，避免旧版客户端把版本号拉低被服务端拒答）。
 pub(crate) fn app_version() -> String {
     #[cfg(windows)]
-    {
-        if let Some(version) = exe_product_version() {
-            return version;
-        }
-    }
-    ZCODE_APP_VERSION.to_string()
+    let exe = exe_product_version();
+    #[cfg(not(windows))]
+    let exe: Option<String> = None;
+    resolve_app_version(&[installed_runtime_version(), exe])
 }
 
 /// Windows：用 PowerShell 读文件版本信息（避免为这一处引入 windows crate 的版本资源解析）。
@@ -1680,6 +1697,21 @@ mod tests {
             }
             other => panic!("balance 只读查询未成功：{other:?}"),
         }
+    }
+
+    #[test]
+    fn app_version_never_downgrades_below_fallback_and_scans_runtime_provider() {
+        assert_eq!(resolve_app_version(&[Some("3.18.2".into()), Some("4.0.0".into())]), ZCODE_APP_VERSION);
+        assert_eq!(resolve_app_version(&[Some("4.3.1".into()), Some("4.2.5".into())]), "4.3.1");
+        assert_eq!(resolve_app_version(&[None, Some("invalid".into())]), ZCODE_APP_VERSION);
+        let dir = std::env::temp_dir().join(format!("jolu-zcode-ver-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("windows-x86_64").join("4.0.0")).unwrap();
+        std::fs::create_dir_all(dir.join("windows-x86_64").join("4.2.10")).unwrap();
+        std::fs::create_dir_all(dir.join("windows-x86_64").join("4.2.3")).unwrap();
+        std::fs::create_dir_all(dir.join("windows-x86_64").join("tmp")).unwrap();
+        assert_eq!(installed_runtime_version_in(&dir).as_deref(), Some("4.2.10"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

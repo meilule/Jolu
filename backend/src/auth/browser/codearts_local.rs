@@ -32,10 +32,24 @@ pub(crate) struct ImportedLocal {
 }
 
 fn appdata_dir() -> Option<PathBuf> {
-    std::env::var_os("APPDATA")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| crate::creds::home().map(|h| h.join("AppData").join("Roaming")))
+    #[cfg(windows)]
+    {
+        std::env::var_os("APPDATA")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| crate::creds::home().map(|h| h.join("AppData").join("Roaming")))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        crate::creds::home().map(|h| h.join("Library").join("Application Support"))
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| crate::creds::home().map(|h| h.join(".config")))
+    }
 }
 
 fn ide_state_path() -> Option<PathBuf> {

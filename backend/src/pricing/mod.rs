@@ -77,6 +77,24 @@ const GEMINI_LONG: &[LongTier] = &[
     LongTier { model: "gemini-3.1-pro-preview", input: 4.0, cached_input: 0.4, output: 18.0 },
 ];
 
+/// 按请求时间生效的已公告调价（保留调价前历史账单不变，到达生效点自动切换新价）。
+#[derive(Debug, Clone, Copy)]
+struct ScheduledPrice {
+    model: &'static str,
+    effective_ts: i64,
+    input: f64,
+    cached_input: f64,
+    output: f64,
+}
+
+/// 2027-01-01T00:00:00Z：Google 官方公告 Gemini 3.6–3.8 Flash 标准价由 $0.75/$3.75 翻倍至 $1.50/$7.50。
+const GEMINI_2027_EFFECTIVE_TS: i64 = 1_798_761_600;
+const SCHEDULED_PRICES: &[ScheduledPrice] = &[
+    ScheduledPrice { model: "gemini-3.6-flash", effective_ts: GEMINI_2027_EFFECTIVE_TS, input: 1.5, cached_input: 0.15, output: 7.5 },
+    ScheduledPrice { model: "gemini-3.7-flash", effective_ts: GEMINI_2027_EFFECTIVE_TS, input: 1.5, cached_input: 0.15, output: 7.5 },
+    ScheduledPrice { model: "gemini-3.8-flash", effective_ts: GEMINI_2027_EFFECTIVE_TS, input: 1.5, cached_input: 0.15, output: 7.5 },
+];
+
 /// 网关路由计价模型基准（`upstream` | `request`），启动与保存设置时同步。
 static MODEL_SOURCE: OnceLock<RwLock<String>> = OnceLock::new();
 
@@ -174,6 +192,7 @@ struct ResolvedTariff {
     long_context: Option<LongContext>,
     off_peak: Option<OffPeak>,
     gemini_long_model: Option<&'static str>,
+    scheduled: Option<ScheduledPrice>,
     is_claude: bool,
     is_gemini: bool,
     /// 连接专属覆盖价已含最终到手价，不乘 `price_multiplier`
@@ -232,6 +251,7 @@ impl ResolvedTariff {
                     long_context,
                     off_peak: p.off_peak,
                     gemini_long_model,
+                    scheduled: None,
                     is_claude,
                     is_gemini,
                     scale_by_multiplier: true,
@@ -268,6 +288,7 @@ impl ResolvedTariff {
             long_context: p.long_context,
             off_peak: p.off_peak,
             gemini_long_model,
+            scheduled: SCHEDULED_PRICES.iter().copied().find(|s| s.model == p.model),
             is_claude,
             is_gemini,
             scale_by_multiplier: true,
@@ -299,6 +320,7 @@ impl ResolvedTariff {
             long_context: None,
             off_peak: None,
             gemini_long_model: None,
+            scheduled: None,
             is_claude,
             is_gemini,
             scale_by_multiplier: true,
@@ -342,6 +364,7 @@ impl ResolvedTariff {
             long_context: None,
             off_peak: None,
             gemini_long_model: None,
+            scheduled: None,
             is_claude,
             is_gemini,
             scale_by_multiplier,
@@ -768,6 +791,14 @@ fn compute_tariff_cost(
     let mut base_write = tariff.cache_write;
     let mut base_write_1h = tariff.cache_write_1h;
     let mut long_context = false;
+
+    if let Some(next) = tariff.scheduled {
+        if at.timestamp() >= next.effective_ts {
+            base_input = next.input;
+            base_output = next.output;
+            base_read = next.cached_input;
+        }
+    }
 
     if let Some(gmodel) = tariff.gemini_long_model {
         if force_gemini_long || prompt_tokens > GEMINI_LONG_PROMPT_TOKENS {
@@ -1824,5 +1855,68 @@ mod tests {
         assert!(applied.long_context);
         assert!((applied.input - 0.5).abs() < 1e-6);
         assert!((applied.output - 2.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn gemini_36_to_38_flash_doubles_on_2027_01_01_utc_while_keeping_2026_history() {
+        let db = crate::db::open(std::path::Path::new(":memory:")).unwrap();
+        let mut resolver = PriceResolver::load(&db);
+        let before = at_utc(2026, 12, 31, 23);
+        let after = at_utc(2027, 1, 1, 0);
+        assert_eq!(after.timestamp(), GEMINI_2027_EFFECTIVE_TS);
+
+        for model in ["gemini-3.6-flash", "gemini-3.7-flash", "gemini-3.8-flash"] {
+            let old = resolver
+                .price_request(&PriceRequest {
+                    platform: "gemini",
+                    model: Some(model),
+                    upstream_model: None,
+                    served_model: None,
+                    connection_id: None,
+                    input_semantics: "excludes_cache",
+                    input: Some(1_000_000),
+                    output: Some(1_000_000),
+                    cache_read: Some(0),
+                    cache_write: Some(0),
+                    cache_write_1h: 0,
+                    reasoning: 0,
+                    tool: 0,
+                    at: before,
+                })
+                .applied
+                .unwrap();
+            assert!((old.input - 0.75).abs() < 1e-6, "{model} 2026 input");
+            assert!((old.output - 3.75).abs() < 1e-6, "{model} 2026 output");
+
+            let new_price = resolver
+                .price_request(&PriceRequest {
+                    platform: "gemini",
+                    model: Some(model),
+                    upstream_model: None,
+                    served_model: None,
+                    connection_id: None,
+                    input_semantics: "excludes_cache",
+                    input: Some(1_000_000),
+                    output: Some(1_000_000),
+                    cache_read: Some(0),
+                    cache_write: Some(0),
+                    cache_write_1h: 0,
+                    reasoning: 0,
+                    tool: 0,
+                    at: after,
+                })
+                .applied
+                .unwrap();
+            assert!((new_price.input - 1.5).abs() < 1e-6, "{model} 2027 input");
+            assert!((new_price.cached_input - 0.15).abs() < 1e-6, "{model} 2027 cached");
+            assert!((new_price.output - 7.5).abs() < 1e-6, "{model} 2027 output");
+
+            // 小时聚合同步遵循生效日期
+            let spec = resolver.resolve_spec(None, "gemini", Some(model), None, None);
+            let rollup_old = spec.rollup_cost(before, 0, 1_000_000, 1_000_000, 0, 0, 0, 0, 0).unwrap().0;
+            let rollup_new = spec.rollup_cost(after, 0, 1_000_000, 1_000_000, 0, 0, 0, 0, 0).unwrap().0;
+            assert!((rollup_old - 4.5).abs() < 1e-6);
+            assert!((rollup_new - 9.0).abs() < 1e-6);
+        }
     }
 }

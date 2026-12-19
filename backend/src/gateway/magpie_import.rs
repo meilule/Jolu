@@ -640,6 +640,7 @@ fn preset_urls(preset: &str, plan: &str) -> (Option<&'static str>, Option<&'stat
         ("synthetic", _) => (Some("https://api.synthetic.new/openai/v1"), Some("https://api.synthetic.new/anthropic")),
         ("clinepass", _) => (Some("https://api.cline.bot/api/v1"), None),
         ("opencode-zen", _) => (Some("https://opencode.ai/zen/v1"), Some("https://opencode.ai/zen")),
+        ("opencode-go", _) => (Some("https://opencode.ai/inference/go/openai/v1"), Some("https://opencode.ai/inference/go/anthropic")),
         ("kilo", _) => (Some("https://api.kilo.ai/api/openrouter"), None),
         ("commandcode", _) => (Some("https://api.commandcode.ai/provider/v1"), Some("https://api.commandcode.ai/provider")),
         ("together", _) => (Some("https://api.together.xyz/v1"), None),

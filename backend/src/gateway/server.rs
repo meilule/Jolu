@@ -799,6 +799,16 @@ async fn gemini_models(State(deps): State<Arc<ProxyDeps>>) -> Response {
     let now = now_ms();
     let mut models: Vec<serde_json::Value> = Vec::new();
     for entry in &pool {
+        // 与 POST /v1beta/models/*（adapter/gemini.rs）保持一致：仅暴露 API Key 与 Gemini 订阅来源
+        if entry.kind != "api" && entry.platform != "gemini" {
+            continue;
+        }
+        let pslug = snap
+            .pool_slugs
+            .get(&entry.connection_id)
+            .cloned()
+            .unwrap_or_else(|| entry.slug.clone());
+        let disabled = snap.pool_configs.get(&pslug).map(|cfg| &cfg.disabled_models);
         let list: Vec<String> = if entry.kind == "api" {
             MODEL_CACHE
                 .lock()
@@ -821,6 +831,9 @@ async fn gemini_models(State(deps): State<Arc<ProxyDeps>>) -> Response {
             })
         };
         for model in list {
+            if disabled.is_some_and(|set| set.contains(&model)) {
+                continue;
+            }
             models.push(serde_json::json!({
                 "name": format!("models/{}/{}", entry.slug, model),
                 "displayName": format!("{} · {model}", entry.name),
