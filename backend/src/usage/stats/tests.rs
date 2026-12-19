@@ -41,7 +41,7 @@
         let rows = overview(&conn, &filter).unwrap().models;
         let known = rows.iter().find(|row| row.model.as_deref() == Some("claude-sonnet-4-5")).unwrap();
         assert!(known.price_source.as_deref().is_some_and(|url| url.starts_with("https://")));
-        assert_eq!(known.price_checked.as_deref(), Some("2026-11-03"));
+        assert_eq!(known.price_checked.as_deref(), Some("2026-12-19"));
         let unknown = rows.iter().find(|row| row.model.as_deref() == Some("made-up-model")).unwrap();
         assert_eq!((unknown.price_source.as_deref(), unknown.price_checked.as_deref()), (None, None), "未收录不编出处");
     }

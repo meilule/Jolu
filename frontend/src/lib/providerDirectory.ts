@@ -47,7 +47,7 @@ export interface ProviderEntry {
   baseUrlChoices?: readonly BaseUrlChoice[]
 }
 
-/** 火山方舟 Coding Plan / Agent Plan 内置模型清单（对照 Magpie presets.go 2026-12-06） */
+/** 火山方舟 Coding Plan / Agent Plan 内置模型清单（对照 Magpie / models.dev 2026-12-19） */
 export const VOLCENGINE_PLAN_MODELS: readonly string[] = [
   "ark-code-latest",
   "doubao-seed-evolving",
@@ -57,6 +57,7 @@ export const VOLCENGINE_PLAN_MODELS: readonly string[] = [
   "glm-5.4",
   "glm-5.3-flash",
   "glm-5.3",
+  "deepseek-v4.1-flash-1214",
   "deepseek-v4.1-flash",
   "deepseek-v4.1-flash-economy",
   "deepseek-v4-flash",
@@ -66,7 +67,7 @@ export const VOLCENGINE_PLAN_MODELS: readonly string[] = [
   "kimi-k2.8-preview",
 ]
 
-/** 阿里百炼 / 千问 AI 平台 / Qwen Cloud Token Plan 兜底文本模型清单（对照 Magpie presets.go 2026-12-06） */
+/** 阿里百炼 / 千问 AI 平台 / Qwen Cloud Token Plan 兜底文本模型清单（对照 Magpie / models.dev 2026-12-19） */
 export const ALIBABA_PLAN_MODELS: readonly string[] = [
   "auto",
   "qwen4-max",
@@ -76,6 +77,7 @@ export const ALIBABA_PLAN_MODELS: readonly string[] = [
   "qwen3.7-max",
   "qwen3.7-plus",
   "qwen3.6-flash",
+  "deepseek-v4.1-flash-1214",
   "deepseek-v4.1-flash",
   "deepseek-v4.1-flash-1017",
   "deepseek-v4-pro",
@@ -84,6 +86,7 @@ export const ALIBABA_PLAN_MODELS: readonly string[] = [
   "glm-5.4",
   "glm-5.3",
   "glm-5.2",
+  "kimi-k3.1-pro",
 ]
 
 /** 百度千帆个人 / 企业 Token Plan 内置模型清单（对照 Magpie presets.go） */
@@ -102,7 +105,7 @@ export const QIANFAN_PLAN_MODELS: readonly string[] = [
   "glm-5",
 ]
 
-/** 腾讯云 Token Plan 国内站（个人与企业已统一迁至 tokenhub.tencentmaas.com/plan/*，对照 Magpie presets.go 2026-12-06） */
+/** 腾讯云 Token Plan 国内站（个人与企业已统一迁至 tokenhub.tencentmaas.com/plan/*，对照 Magpie / models.dev 2026-12-19） */
 export const TENCENT_CHINA_PLAN_MODELS: readonly string[] = [
   "tc-code-latest",
   "auto",
@@ -117,27 +120,33 @@ export const TENCENT_CHINA_PLAN_MODELS: readonly string[] = [
   "kimi-k3.1-pro",
   "kimi-k3.1-pro-highspeed",
   "kimi-k3",
+  "kimi-k2.8-preview",
   "kimi-k2.7-code",
   "kimi-k2.7-code-highspeed",
   "kimi-k2.6",
+  "deepseek-v4.1-flash-1214",
   "deepseek-v4.1-flash-1017",
   "deepseek-v4.1-flash",
   "deepseek-v4-pro",
   "deepseek-v4-pro-0813",
   "deepseek-v4-pro-202606",
+  "minimax-m4",
+  "minimax-m4-highspeed",
   "minimax-m3.1-flash",
   "minimax-m3",
   "mimo-v2.6-pro",
   "mimo-v2.6-flash",
+  "step-5",
 ]
 export const TENCENT_PERSONAL_PLAN_MODELS: readonly string[] = TENCENT_CHINA_PLAN_MODELS
 export const TENCENT_ENTERPRISE_PLAN_MODELS: readonly string[] = TENCENT_CHINA_PLAN_MODELS
 
-/** 腾讯云企业 Token Plan 国际站内置模型清单（对照 Magpie presets.go 2026-12-06） */
+/** 腾讯云企业 Token Plan 国际站内置模型清单（对照 Magpie / models.dev 2026-12-19） */
 export const TENCENT_ENTERPRISE_INTL_PLAN_MODELS: readonly string[] = [
   "auto",
   "hy4",
   "hy4-flash",
+  "glm-5.4",
   "glm-5.3",
   "glm-5.3-flash",
   "glm-5.3-flashx",
@@ -145,24 +154,33 @@ export const TENCENT_ENTERPRISE_INTL_PLAN_MODELS: readonly string[] = [
   "kimi-k3.1-pro",
   "kimi-k3.1-pro-highspeed",
   "kimi-k3",
+  "kimi-k2.8-preview",
   "kimi-k2.7-code",
   "kimi-k2.7-code-highspeed",
+  "deepseek-v4.1-flash-1214",
   "deepseek-v4.1-flash-1017",
   "deepseek-v4.1-flash",
   "deepseek-v4-pro",
   "deepseek-v4-pro-0813",
   "deepseek-v4-pro-202606",
+  "minimax-m4",
+  "minimax-m4-highspeed",
   "minimax-m3.1-flash",
   "minimax-m3",
   "mimo-v2.6-pro",
   "mimo-v2.6-flash",
+  "step-5",
 ]
 
-/** 华为云 MaaS Token Plan 兜底模型清单（对照 Magpie presets.go） */
+/** 华为云 MaaS Token Plan 兜底模型清单（对照 Magpie / models.dev 2026-12-19） */
 export const HUAWEICLOUD_PLAN_MODELS: readonly string[] = [
+  "openpangu-2.0-pro",
+  "openpangu-2.0-flash",
   "glm-5.3",
+  "glm-5.2",
   "glm-5.1",
   "kimi-k2.6",
+  "deepseek-v4.1-flash-1017",
   "deepseek-v4.1-flash",
   "deepseek-v4-flash",
 ]
@@ -256,6 +274,7 @@ export const PROVIDERS: readonly ProviderEntry[] = [
     ] },
   { id: "tencent-cloud", platformId: "custom", name: i18nKey("腾讯云混元 / TokenHub"), access: i18nKey("Token Plan / TokenHub 按量"), subscription: "none", apiKey: "ready",
     /* i18n-ignore */ keywords: ["tencent", "hunyuan", "tokenhub", "lkeap", "混元"],
+    hostPatterns: ["tokenhub-intl.tencentcloudmaas.com"],
     legacyHosts: ["api.lkeap.cloud.tencent.com"],
     baseUrl: { value: "https://tokenhub.tencentmaas.com/plan/v3", locked: false },
     baseUrlChoices: [
@@ -348,8 +367,8 @@ export const PROVIDERS: readonly ProviderEntry[] = [
   { id: "openrouter", platformId: "custom", name: "OpenRouter", access: i18nKey("OpenAI / Anthropic 兼容 API Key"), subscription: "none", apiKey: "ready",
     baseUrl: { value: "https://openrouter.ai/api/v1", locked: false },
     baseUrlChoices: [
-      { label: i18nKey("OpenAI 兼容"), value: "https://openrouter.ai/api/v1", protocol: "openai" },
-      { label: i18nKey("Anthropic 兼容"), value: "https://openrouter.ai/api", protocol: "anthropic" },
+      { label: i18nKey("OpenAI 兼容"), value: "https://openrouter.ai/api/v1", protocol: "openai", quotaSupport: "balance" },
+      { label: i18nKey("Anthropic 兼容"), value: "https://openrouter.ai/api", protocol: "anthropic", quotaSupport: "balance" },
     ] },
   { id: "together", platformId: "custom", name: "Together", access: i18nKey("名称 / Base URL / API Key"), subscription: "none", apiKey: "ready", baseUrl: { value: "https://api.together.xyz/v1", locked: false } },
   { id: "fireworks", platformId: "custom", name: "Fireworks", access: i18nKey("名称 / Base URL / API Key"), subscription: "none", apiKey: "ready", baseUrl: { value: "https://api.fireworks.ai/inference/v1", locked: false } },
@@ -413,6 +432,7 @@ export const PLATFORM_NAMES: Record<string, string> = {
 const LOCAL_PLATFORM_NAMES: Readonly<Record<string, string>> = {
   antigravity: "Antigravity",
   kimi: "Kimi Code",
+  qwen: "Qwen Code",
   pi: "Pi",
   dsh: "DeepSeek Harness",
 }

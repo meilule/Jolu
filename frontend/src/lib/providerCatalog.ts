@@ -135,7 +135,7 @@ export function quotaExtrasKindForUrl(baseUrl?: string | null): QuotaExtrasKind 
     if (host.startsWith("ark.") && host.endsWith(".volces.com") && (under("/api/coding") || under("/api/plan"))) {
       return "volcengine"
     }
-    if ((host === "tokenhub.tencentmaas.com" || host === "tokenhub-intl.tencentmaas.com") && under("/plan")) {
+    if ((host === "tokenhub.tencentmaas.com" || host === "tokenhub-intl.tencentmaas.com" || host === "tokenhub-intl.tencentcloudmaas.com") && under("/plan")) {
       return "tencent"
     }
     if ((host === "api.stepfun.com" || host === "api.stepfun.ai") && under("/step_plan")) {

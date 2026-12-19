@@ -73,8 +73,10 @@ pub(crate) fn kind_for_base(base_url: &str) -> Option<ExtrasKind> {
     {
         return Some(ExtrasKind::Volcengine);
     }
-    if matches!(host.as_str(), "tokenhub.tencentmaas.com" | "tokenhub-intl.tencentmaas.com")
-        && under(path, "/plan")
+    if matches!(
+        host.as_str(),
+        "tokenhub.tencentmaas.com" | "tokenhub-intl.tencentmaas.com" | "tokenhub-intl.tencentcloudmaas.com"
+    ) && under(path, "/plan")
     {
         return Some(ExtrasKind::TencentEnterprise);
     }

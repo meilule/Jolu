@@ -426,7 +426,7 @@ async fn material_at(deps: &Arc<ProxyDeps>, id: &str, origin: &str) -> Result<St
         client
             .post(token_url)
             .bearer_auth(&session.access_token)
-            .json(&json!({"clientType":"zcode","clientVersion":"3.17.1"}))
+            .json(&json!({"clientType":"zcode","clientVersion":crate::zcode_quota::app_version()}))
             .send()
             .await
             .map_err(|_| "ZCode 短期凭据签发失败")?,
@@ -689,9 +689,9 @@ pub(crate) async fn forward(
     session: &str,
 ) -> Response {
     // 3.4：Start Plan 通道对三种调用方协议都可用——非 Anthropic 的先转换成 Anthropic
-    // Messages 再发（回复在下方按调用方协议转回）。本机没有会话 JWT 时 Start Plan
+    // Messages 再发（回复在下方按调用方协议转回）。没有可用会话 JWT 时 Start Plan
     // 不可用，只走 Coding Plan。
-    let start_available = super::zcode_start::jwt_at().is_some();
+    let start_available = super::zcode_start::jwt_for_connection(&deps, &entry.connection_id).is_some();
     // 手动锁定的订阅通道（账号卡切换）：NULL = 自动双通道失败转移
     let forced = match deps.db.lock() {
         Err(_) => return error_response(StatusCode::SERVICE_UNAVAILABLE, "数据库不可用"),
@@ -746,19 +746,28 @@ pub(crate) async fn forward(
 
 /// Coding Plan 通道的一次转发（不含换通道——那由 [`forward_channels`] 决定）。
 async fn coding_plan_forward(deps: Arc<ProxyDeps>, entry: &PoolEntry, body: Bytes, protocol: CallerProtocol) -> Response {
-    // 凭据走三条链（对齐 magpie zcodeOwn）：个人 Coding Plan Key 先取；ZCode 切到
-    // 团队套餐时项目 Key **覆盖**（团队额度在项目 Key 上，个人 Key 会 1113）；
-    // 两条都拿不到再退回 `material_at` 的 OAuth 换取链——供应商页登录的产品功能
-    // 仍依赖它。各链失败静默换链，不打断请求。
-    let mut credential = forward_credential(&entry.connection_id).ok().map(|(key, base, _jwt)| (key, base));
-    if let Ok((team_key, team_base)) = team_credential(&deps, &entry.connection_id).await {
-        credential = Some((team_key, team_base));
-    }
+    // 绑定了独立浏览器授权的连接优先使用自身凭据，避免多账号时被本机全局登录劫持串号；
+    // 本机登录连接（无独立浏览器授权）走原有三条链：个人 Coding Plan Key → 团队项目 Key → OAuth 换取链。
+    let browser_bound = deps
+        .db
+        .lock()
+        .ok()
+        .and_then(|conn| bound(&conn, &entry.connection_id).ok().map(|(_, s)| (s.origin(), s.anthropic_base())));
+    let credential = if browser_bound.is_some() {
+        None
+    } else {
+        let mut local = forward_credential(&entry.connection_id).ok().map(|(key, base, _jwt)| (key, base));
+        if let Ok((team_key, team_base)) = team_credential(&deps, &entry.connection_id).await {
+            local = Some((team_key, team_base));
+        }
+        local
+    };
     let (token, base) = match credential {
         Some((key, base)) => (key, base),
         None => {
-            let (origin, base) = {
-                match deps.db.lock() {
+            let (origin, base) = match browser_bound {
+                Some(pair) => pair,
+                None => match deps.db.lock() {
                     Ok(conn) => match bound(&conn, &entry.connection_id) {
                         Ok((_, session)) => (session.origin(), session.anthropic_base()),
                         Err(e) => return error_response(StatusCode::UNAUTHORIZED, &e),
@@ -766,7 +775,7 @@ async fn coding_plan_forward(deps: Arc<ProxyDeps>, entry: &PoolEntry, body: Byte
                     Err(_) => {
                         return error_response(StatusCode::SERVICE_UNAVAILABLE, "无法读取 ZCode 授权")
                     }
-                }
+                },
             };
             match material_at(&deps, &entry.connection_id, origin).await {
                 Ok(v) => (v, base),

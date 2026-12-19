@@ -117,7 +117,12 @@ fn build_api_save_plan(local: &LocalConnection) -> Result<ApiSavePlan, String> {
         }
     }
 
-    if local.platform == "opencode" && raw_base.as_deref() == Some("https://opencode.ai/zen/go/v1") {
+    if local.platform == "opencode"
+        && matches!(
+            raw_base.as_deref(),
+            Some("https://opencode.ai/zen/go/v1" | "https://opencode.ai/inference/go/openai/v1" | "https://opencode.ai/inference/go/v1")
+        )
+    {
         return Ok(ApiSavePlan {
             platform: "opencode".into(),
             service: Some("opencode-go".into()),

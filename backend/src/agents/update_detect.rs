@@ -127,9 +127,13 @@ pub(crate) fn resolve_plan(
 
 /// 桌面客户端（ZCode / WorkBuddy / Qoder Desktop / VS Code）的 winget 更新方案。
 pub(crate) fn resolve_desktop_plan(
+    spec: &CliSpec,
     installed: &DesktopInstall,
     home: &Path,
 ) -> (Option<UpdatePlan>, String, LatestSource) {
+    if !spec.updatable {
+        return (None, "由工具自身或桌面客户端管理升级".into(), LatestSource::None);
+    }
     let Some(winget) = desktop::find_winget(home) else {
         return (
             None,
@@ -737,5 +741,17 @@ mod tests {
         assert!(note.contains("uv"));
         assert_eq!(src, LatestSource::PyPi("kimi-cli".into()));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn desktop_plan_honors_updatable_false() {
+        let spec = super::super::version::spec_for("antigravity-desktop").unwrap();
+        let installed = super::super::desktop::DesktopInstall {
+            version: "1.0.0".into(),
+            winget_id: "Google.Antigravity",
+        };
+        let (plan, _, src) = resolve_desktop_plan(spec, &installed, Path::new("."));
+        assert!(plan.is_none());
+        assert_eq!(src, LatestSource::None);
     }
 }

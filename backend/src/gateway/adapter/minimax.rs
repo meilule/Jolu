@@ -22,6 +22,8 @@ use crate::provider_browser_auth::{self, Credential};
 use crate::proxy::ProxyDeps;
 
 const FALLBACK_MODELS: &[&str] = &[
+    "MiniMax-M4",
+    "MiniMax-M4-Highspeed",
     "MiniMax-M3.1-Flash-Preview",
     "MiniMax-M3",
     "MiniMax-M2.7",

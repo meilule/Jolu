@@ -281,7 +281,7 @@ mod tests {
             .filter(|v| v.slug == "codex-empty")
             .map(|v| v.model)
             .collect();
-        assert_eq!(fallback_ids, vec!["gpt-5.5", "gpt-5-codex"]);
+        assert_eq!(fallback_ids, vec!["gpt-6.3-astra", "gpt-6.2-sol", "gpt-5.3-codex"]);
 
         conn.execute(
             "UPDATE connections SET models_json='[\"gpt-6.2-sol\",\"gpt-6.2-astra\"]' WHERE id='codex-empty'",

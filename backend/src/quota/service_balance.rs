@@ -35,7 +35,7 @@ fn route(base: &str) -> Result<Option<(Provider, String)>, BalanceState> {
         ("api.stepfun.ai", "" | "/v1" | "/step_plan/v1" | "/step_plan" | "/anthropic") => (Provider::StepFunEn, "https://api.stepfun.ai/v1/accounts".to_string()),
         ("api.siliconflow.cn", "" | "/v1") => (Provider::SiliconFlowCn, "https://api.siliconflow.cn/v1/user/info".to_string()),
         ("api.siliconflow.com", "" | "/v1") => (Provider::SiliconFlowEn, "https://api.siliconflow.com/v1/user/info".to_string()),
-        ("openrouter.ai", "" | "/api/v1") => (Provider::OpenRouter, "https://openrouter.ai/api/v1/credits".to_string()),
+        ("openrouter.ai", "" | "/api" | "/api/v1") => (Provider::OpenRouter, "https://openrouter.ai/api/v1/credits".to_string()),
         ("api.novita.ai", "" | "/v3" | "/v3/openai" | "/openai") => (Provider::Novita, "https://api.novita.ai/v3/user/balance".to_string()),
         ("api.xiaomimimo.com", "" | "/v1" | "/anthropic") => (Provider::Mimo, "https://api.xiaomimimo.com/v1/platform/balance".to_string()),
         _ => return Ok(None),
@@ -337,5 +337,11 @@ mod tests {
         assert!(matches!(state, BalanceState::Failed { .. }));
         assert!(!serde_json::to_string(&state).unwrap().contains("synthetic-balance-token"));
         server.join().unwrap();
+    }
+
+    #[test]
+    fn openrouter_anthropic_compat_base_routes_to_credits() {
+        let hit = route("https://openrouter.ai/api").unwrap();
+        assert_eq!(hit, Some((Provider::OpenRouter, "https://openrouter.ai/api/v1/credits".to_string())));
     }
 }

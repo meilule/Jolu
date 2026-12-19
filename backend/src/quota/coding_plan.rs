@@ -57,7 +57,7 @@ pub(crate) fn detect_provider(base_url: &str) -> Option<PlanProvider> {
         "api.kimi.ai" if under("/coding") => Some(PlanProvider::KimiEn),
         "open.bigmodel.cn" | "bigmodel.cn" => Some(PlanProvider::ZhipuCn),
         "api.z.ai" => Some(PlanProvider::ZhipuEn),
-        "api.minimaxi.com" | "api.minimax.cn" => Some(PlanProvider::MiniMaxCn),
+        "api.minimaxi.com" | "api.minimax.cn" | "api.minimax.chat" => Some(PlanProvider::MiniMaxCn),
         "api.minimax.io" => Some(PlanProvider::MiniMaxEn),
         "zenmux.ai" | "api.zenmux.ai" => Some(PlanProvider::ZenMux),
         "opencode.ai" if under("/zen/go") || under("/inference/go") => Some(PlanProvider::OpencodeGo),
@@ -66,7 +66,11 @@ pub(crate) fn detect_provider(base_url: &str) -> Option<PlanProvider> {
         | "token-plan-sgp.xiaomimimo.com"
         | "token-plan-ams.xiaomimimo.com" => Some(PlanProvider::MimoTokenPlan),
         host if host.ends_with(".volces.com") && (under("/api/plan") || under("/api/coding")) => Some(PlanProvider::Volcengine),
-        "api.lkeap.cloud.tencent.com" | "tokenhub.tencentmaas.com" | "tokenhub-intl.tencentmaas.com" if under("/plan") => Some(PlanProvider::TencentPlan),
+        "api.lkeap.cloud.tencent.com"
+        | "tokenhub.tencentmaas.com"
+        | "tokenhub-intl.tencentmaas.com"
+        | "tokenhub-intl.tencentcloudmaas.com"
+            if under("/plan") => Some(PlanProvider::TencentPlan),
         "qianfan.baidubce.com" if under("/v2/tokenplan/personal") || under("/v2/tokenplan/team") || under("/anthropic/tokenplan/personal") || under("/anthropic/tokenplan/team") => Some(PlanProvider::QianfanPlan),
         "api.modelarts-maas.com" if under("/plan") => Some(PlanProvider::HuaweiPlan),
         host if (host.starts_with("token-plan.") && host.ends_with(".maas.aliyuncs.com"))
@@ -907,6 +911,7 @@ mod tests {
         assert!(matches!(detect_provider("https://api.z.ai/api/anthropic"), Some(PlanProvider::ZhipuEn)));
         assert!(matches!(detect_provider("https://api.minimaxi.com/v1"), Some(PlanProvider::MiniMaxCn)));
         assert!(matches!(detect_provider("https://api.minimax.cn/v1"), Some(PlanProvider::MiniMaxCn)));
+        assert!(matches!(detect_provider("https://api.minimax.chat/v1"), Some(PlanProvider::MiniMaxCn)));
         assert!(matches!(detect_provider("https://api.minimax.io/v1"), Some(PlanProvider::MiniMaxEn)));
         assert!(matches!(detect_provider("https://zenmux.ai/api/example"), Some(PlanProvider::ZenMux)));
         assert!(matches!(detect_provider("https://opencode.ai/zen/go"), Some(PlanProvider::OpencodeGo)));
@@ -926,6 +931,7 @@ mod tests {
         assert!(matches!(detect_provider("https://api.lkeap.cloud.tencent.com/plan/v3"), Some(PlanProvider::TencentPlan)));
         assert!(matches!(detect_provider("https://tokenhub.tencentmaas.com/plan/anthropic"), Some(PlanProvider::TencentPlan)));
         assert!(matches!(detect_provider("https://tokenhub-intl.tencentmaas.com/plan/v3"), Some(PlanProvider::TencentPlan)));
+        assert!(matches!(detect_provider("https://tokenhub-intl.tencentcloudmaas.com/plan/v3"), Some(PlanProvider::TencentPlan)));
         assert!(matches!(detect_provider("https://qianfan.baidubce.com/v2/tokenplan/personal"), Some(PlanProvider::QianfanPlan)));
         assert!(matches!(detect_provider("https://qianfan.baidubce.com/anthropic/tokenplan/team"), Some(PlanProvider::QianfanPlan)));
         assert!(matches!(detect_provider("https://api.modelarts-maas.com/plan/v2"), Some(PlanProvider::HuaweiPlan)));

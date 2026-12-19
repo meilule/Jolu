@@ -565,7 +565,7 @@ async fn probe_async(spec: &'static CliSpec, check_latest: bool, home: &Path) ->
             .flatten();
         if let Some(installed) = installed {
             let (plan, update_note, latest_source) =
-                update::resolve_desktop_plan(&installed, home);
+                update::resolve_desktop_plan(spec, &installed, home);
             return finalize_probe_async(
                 spec,
                 true,

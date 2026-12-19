@@ -28,7 +28,7 @@ fn native_edition(id: &str, platform: &str) -> Option<&'static str> {
         | ("monitor:native:trae:cn", "trae") => Some("cn"),
         ("monitor:native:workbuddy:ai", "workbuddy") => Some("ai"),
         // ZCode 本机登录：礼包领取（不是每日签到），见 checkin_zcode 的头注释
-        ("monitor:native:zcode:main", "zcode") => Some("main"),
+        ("monitor:native:zcode:main" | "monitor:native:zcode:account", "zcode") => Some("main"),
         ("monitor:native:qoder:global", "qoder") | ("monitor:native:trae:ide", "trae") => {
             Some("global")
         }
@@ -343,7 +343,8 @@ enum Account {
     Zcode(crate::checkin_zcode::Account),
     Minimax {
         edition: String,
-        session: crate::minimax_browser_auth::Session,
+        session: Mutex<crate::minimax_browser_auth::Session>,
+        rotated: Mutex<Option<crate::minimax_browser_auth::Session>>,
     },
     Codearts {
         edition: String,
@@ -363,13 +364,14 @@ impl Account {
             Self::Trae(account) => account.account_label(),
             // ZCode 的账号名在会话 JWT 里，签到不用展示，交给额度卡
             Self::Zcode(_) => None,
-            Self::Minimax { session, .. } => session.account.as_deref(),
+            Self::Minimax { .. } => None,
             Self::Codearts { .. } => None,
             Self::Croli { .. } => None,
         }
     }
     fn owned_account_label(&self) -> Option<String> {
         match self {
+            Self::Minimax { session, .. } => session.lock().ok().and_then(|s| s.account.clone()),
             Self::Codearts { session, .. } => session.lock().ok().and_then(|s| s.account.clone()),
             Self::Croli { session, .. } => session.lock().ok().and_then(|s| s.account.clone()),
             _ => self.account_label().map(str::to_string),
@@ -377,6 +379,14 @@ impl Account {
     }
     fn take_rotated_credential(&self) -> Option<crate::provider_browser_auth::Credential> {
         match self {
+            Self::Minimax { edition, rotated, .. } => rotated
+                .lock()
+                .ok()
+                .and_then(|mut slot| slot.take())
+                .map(|session| crate::provider_browser_auth::Credential::Minimax {
+                    edition: edition.clone(),
+                    session,
+                }),
             Self::Codearts { edition, rotated, .. } => rotated
                 .lock()
                 .ok()
@@ -399,7 +409,10 @@ impl Account {
             Self::Qoder(a) => a.identity().to_string(),
             Self::Trae(a) => a.identity().to_string(),
             Self::Zcode(a) => a.identity().to_string(),
-            Self::Minimax { session, .. } => session.user_id.clone(),
+            Self::Minimax { session, .. } => session
+                .lock()
+                .map(|s| s.user_id.clone())
+                .unwrap_or_default(),
             Self::Codearts { session, .. } => session
                 .lock()
                 .map(|s| s.account_id.clone())
@@ -416,7 +429,18 @@ impl Account {
             Self::Qoder(a) => a.status(),
             Self::Trae(a) => a.status(),
             Self::Zcode(a) => a.status(),
-            Self::Minimax { edition, session } => crate::checkin_minimax::status(edition, session).0,
+            Self::Minimax { edition, session, rotated } => {
+                let current = match session.lock() {
+                    Ok(s) => s.clone(),
+                    Err(_) => return Outcome::new(State::Failed, "MiniMax 会话状态暂不可用"),
+                };
+                let (out, next) = crate::checkin_minimax::status(edition, &current);
+                if let Some(updated) = next {
+                    if let Ok(mut s) = session.lock() { *s = updated.clone(); }
+                    if let Ok(mut r) = rotated.lock() { *r = Some(updated); }
+                }
+                out
+            }
             Self::Codearts { edition, session, rotated } => {
                 let current = match session.lock() {
                     Ok(s) => s.clone(),
@@ -449,11 +473,22 @@ impl Account {
             Self::Qoder(a) => a.claim(before_post),
             Self::Trae(a) => a.claim(before_post),
             Self::Zcode(a) => a.claim(before_post),
-            Self::Minimax { edition, session } => {
+            Self::Minimax { edition, session, rotated } => {
                 let (outcome, _) = perform(
-                    || crate::checkin_minimax::status(edition, session).0,
+                    || self.status(),
                     before_post,
-                    || crate::checkin_minimax::claim(edition, session).0,
+                    || {
+                        let current = match session.lock() {
+                            Ok(s) => s.clone(),
+                            Err(_) => return Outcome::new(State::Failed, "MiniMax 会话状态暂不可用"),
+                        };
+                        let (out, next) = crate::checkin_minimax::claim(edition, &current);
+                        if let Some(updated) = next {
+                            if let Ok(mut s) = session.lock() { *s = updated.clone(); }
+                            if let Ok(mut r) = rotated.lock() { *r = Some(updated); }
+                        }
+                        out
+                    },
                 );
                 outcome
             }
@@ -556,9 +591,18 @@ fn resolve(id: &str, c: &crate::connections::Creds) -> Result<(String, Account),
             )?);
             Ok((edition, account))
         }
-        crate::provider_browser_auth::Credential::Minimax { edition, session } => {
-            Ok((edition.clone(), Account::Minimax { edition, session }))
+        crate::provider_browser_auth::Credential::Zcode { session } => {
+            let account = Account::Zcode(crate::checkin_zcode::Account::from_browser(&session)?);
+            Ok(("main".into(), account))
         }
+        crate::provider_browser_auth::Credential::Minimax { edition, session } => Ok((
+            edition.clone(),
+            Account::Minimax {
+                edition,
+                session: Mutex::new(session),
+                rotated: Mutex::new(None),
+            },
+        )),
         crate::provider_browser_auth::Credential::Codearts { edition, session } => {
             Ok((
                 edition.clone(),

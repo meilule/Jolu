@@ -62,6 +62,27 @@ pub(crate) fn jwt_at() -> Option<String> {
     (!jwt.trim().is_empty()).then_some(jwt)
 }
 
+/// 优先取当前连接绑定的浏览器授权 `zcode_token`，避免多账号时被本机全局登录覆盖；
+/// 仅在连接未绑定浏览器授权（如本机 ZCode 连接）时回退读取本机 `jwt_at()`。
+pub(crate) fn jwt_for_connection(deps: &crate::proxy::ProxyDeps, connection_id: &str) -> Option<String> {
+    if let Ok(conn) = deps.db.lock() {
+        if let Ok(secret) = crate::gateway::subscription::ConnectionSecretStore::auth_secret(
+            &conn,
+            connection_id,
+            "zcode",
+            "",
+        ) {
+            if let Ok(crate::provider_browser_auth::Credential::Zcode { session }) =
+                crate::provider_browser_auth::load(connection_id, "zcode", &secret)
+            {
+                let token = session.zcode_token.trim();
+                return (!token.is_empty()).then(|| token.to_string());
+            }
+        }
+    }
+    jwt_at()
+}
+
 /// Start Plan 的设备号：从 JWT 派生稳定 UUID（同账号每次一致，prompt cache 按
 /// metadata.user_id 的设备落地——随机设备会让缓存命中率趋近于零）。
 fn device_of(jwt: &str) -> String {
@@ -91,13 +112,29 @@ fn today() -> String {
 
 use chrono::Datelike;
 
+fn host_platform_label() -> &'static str {
+    match std::env::consts::OS {
+        "windows" => "win32",
+        "macos" => "darwin",
+        other => other,
+    }
+}
+
+fn host_os_version_label() -> &'static str {
+    match std::env::consts::OS {
+        "windows" => "10.0",
+        "macos" => "15.0",
+        _ => "6.0",
+    }
+}
+
 /// 运行时环境公告（4.0.0 改为随用户侧 `<system-reminder>` 下发，包含 Desktop 上下文段）。
 fn environment() -> String {
     let lines = vec![
         prompt::ENV_HEADING.to_string(),
         prompt::ENV_INVOKED_LINE.to_string(),
-        format!(" - {}: {}", prompt::ENV_PLATFORM_LABEL, "win32"),
-        format!(" - {}: 10.0", prompt::ENV_OS_VERSION_LABEL),
+        format!(" - {}: {}", prompt::ENV_PLATFORM_LABEL, host_platform_label()),
+        format!(" - {}: {}", prompt::ENV_OS_VERSION_LABEL, host_os_version_label()),
         format!(" - {}", prompt::ENV_UNTRUSTED_NOTE),
     ];
     format!("{}\n\n{}", lines.join("\n"), prompt::DESKTOP_CONTEXT)
@@ -321,7 +358,7 @@ pub(crate) async fn forward(
     if let Some(until) = EDGE.until(chrono::Utc::now().timestamp_millis()) {
         return refused_answer(Refusal::Edge, until);
     }
-    let Some(jwt) = jwt_at() else {
+    let Some(jwt) = jwt_for_connection(&deps, &entry.connection_id) else {
         return error_response(StatusCode::UNAUTHORIZED, "ZCode 会话凭据缺失：请在原工具重新登录");
     };
     let device = device_of(&jwt);

@@ -423,7 +423,7 @@ pub fn check_gateway_connection_budget(
     if action != "block" || (daily_limit.is_none() && monthly_limit.is_none()) {
         return None;
     }
-    if BillingMode::resolve(&mode_raw, &kind) == BillingMode::Free {
+    if BillingMode::resolve(&mode_raw, &kind) != BillingMode::Api {
         return None;
     }
 
@@ -538,6 +538,13 @@ mod tests {
         let blocked = check_gateway_connection_budget(&db, "c-api", now);
         assert!(blocked.is_some(), "开启 block 且超限的连接应被网关拦截");
         assert!(check_gateway_connection_budget(&db, "c-sub", now).is_none(), "alert 模式连接不拦截");
+
+        // 订阅连接即便设为 block，也与月消费统计一致跳过网关拦截
+        db.execute("UPDATE connections SET budget_action='block' WHERE id='c-sub'", []).unwrap();
+        assert!(
+            check_gateway_connection_budget(&db, "c-sub", now).is_none(),
+            "Subscription 连接不应被 API 实付预算拦截"
+        );
     }
 
     #[test]

@@ -117,7 +117,7 @@ pub fn models_url_candidates(base_url: &str, protocol: &str) -> Result<Vec<Strin
     Ok(out)
 }
 
-/// 火山方舟 Coding Plan / Agent Plan 内置模型列表（对照 Magpie `presets.go` 2026-12-06）。
+/// 火山方舟 Coding Plan / Agent Plan 内置模型列表（对照 Magpie / models.dev 2026-12-19）。
 /// Coding 的 `/models` 会返回方舟通用大盘而非套餐模型，Agent 的 `/models` 直接 404；按量 `/api/v3` 仍走实时拉取。
 const VOLCENGINE_PLAN_MODELS: &[&str] = &[
     "ark-code-latest",
@@ -128,6 +128,7 @@ const VOLCENGINE_PLAN_MODELS: &[&str] = &[
     "glm-5.4",
     "glm-5.3-flash",
     "glm-5.3",
+    "deepseek-v4.1-flash-1214",
     "deepseek-v4.1-flash",
     "deepseek-v4.1-flash-economy",
     "deepseek-v4-flash",
@@ -137,7 +138,7 @@ const VOLCENGINE_PLAN_MODELS: &[&str] = &[
     "kimi-k2.8-preview",
 ];
 
-/// 阿里百炼 / 千问平台 / Qwen Cloud Token Plan 兜底文本模型列表（对照 Magpie `presets.go` 2026-12-06）。
+/// 阿里百炼 / 千问平台 / Qwen Cloud Token Plan 兜底文本模型列表（对照 Magpie / models.dev 2026-12-19）。
 const ALIBABA_PLAN_MODELS: &[&str] = &[
     "auto",
     "qwen4-max",
@@ -147,6 +148,7 @@ const ALIBABA_PLAN_MODELS: &[&str] = &[
     "qwen3.7-max",
     "qwen3.7-plus",
     "qwen3.6-flash",
+    "deepseek-v4.1-flash-1214",
     "deepseek-v4.1-flash",
     "deepseek-v4.1-flash-1017",
     "deepseek-v4-pro",
@@ -155,6 +157,7 @@ const ALIBABA_PLAN_MODELS: &[&str] = &[
     "glm-5.4",
     "glm-5.3",
     "glm-5.2",
+    "kimi-k3.1-pro",
 ];
 
 /// 百度千帆个人 / 企业 Token Plan 内置模型列表（`/models` 返 404，按量 `/v2` 仍实时拉取）。
@@ -173,7 +176,7 @@ const QIANFAN_PLAN_MODELS: &[&str] = &[
     "glm-5",
 ];
 
-/// 腾讯云 Token Plan 国内站（个人与企业已统一迁至 `tokenhub.tencentmaas.com/plan*`，对照 Magpie `presets.go` 2026-12-06）。
+/// 腾讯云 Token Plan 国内站（个人与企业已统一迁至 `tokenhub.tencentmaas.com/plan*`，对照 Magpie / models.dev 2026-12-19）。
 const TENCENT_CHINA_PLAN_MODELS: &[&str] = &[
     "tc-code-latest",
     "auto",
@@ -188,25 +191,31 @@ const TENCENT_CHINA_PLAN_MODELS: &[&str] = &[
     "kimi-k3.1-pro",
     "kimi-k3.1-pro-highspeed",
     "kimi-k3",
+    "kimi-k2.8-preview",
     "kimi-k2.7-code",
     "kimi-k2.7-code-highspeed",
     "kimi-k2.6",
+    "deepseek-v4.1-flash-1214",
     "deepseek-v4.1-flash-1017",
     "deepseek-v4.1-flash",
     "deepseek-v4-pro",
     "deepseek-v4-pro-0813",
     "deepseek-v4-pro-202606",
+    "minimax-m4",
+    "minimax-m4-highspeed",
     "minimax-m3.1-flash",
     "minimax-m3",
     "mimo-v2.6-pro",
     "mimo-v2.6-flash",
+    "step-5",
 ];
 
-/// 腾讯云企业 Token Plan（国际站 `tokenhub-intl.tencentmaas.com/plan*`）兜底模型列表（对照 Magpie `presets.go` 2026-12-06）。
+/// 腾讯云企业 Token Plan（国际站 `tokenhub-intl.tencentmaas.com/plan*` / `tokenhub-intl.tencentcloudmaas.com/plan*`）兜底模型列表（对照 Magpie / models.dev 2026-12-19）。
 const TENCENT_ENTERPRISE_INTL_PLAN_MODELS: &[&str] = &[
     "auto",
     "hy4",
     "hy4-flash",
+    "glm-5.4",
     "glm-5.3",
     "glm-5.3-flash",
     "glm-5.3-flashx",
@@ -214,24 +223,33 @@ const TENCENT_ENTERPRISE_INTL_PLAN_MODELS: &[&str] = &[
     "kimi-k3.1-pro",
     "kimi-k3.1-pro-highspeed",
     "kimi-k3",
+    "kimi-k2.8-preview",
     "kimi-k2.7-code",
     "kimi-k2.7-code-highspeed",
+    "deepseek-v4.1-flash-1214",
     "deepseek-v4.1-flash-1017",
     "deepseek-v4.1-flash",
     "deepseek-v4-pro",
     "deepseek-v4-pro-0813",
     "deepseek-v4-pro-202606",
+    "minimax-m4",
+    "minimax-m4-highspeed",
     "minimax-m3.1-flash",
     "minimax-m3",
     "mimo-v2.6-pro",
     "mimo-v2.6-flash",
+    "step-5",
 ];
 
-/// 华为云 MaaS Token Plan 兜底模型列表。
+/// 华为云 MaaS Token Plan 兜底模型列表（对照 Magpie / models.dev 2026-12-19）。
 const HUAWEICLOUD_PLAN_MODELS: &[&str] = &[
+    "openpangu-2.0-pro",
+    "openpangu-2.0-flash",
     "glm-5.3",
+    "glm-5.2",
     "glm-5.1",
     "kimi-k2.6",
+    "deepseek-v4.1-flash-1017",
     "deepseek-v4.1-flash",
     "deepseek-v4-flash",
 ];
@@ -281,7 +299,7 @@ pub(super) fn fallback_plan_models(base_url: &str) -> Option<&'static [&'static 
         | "token-plan.maas.qianwenaiapi.com"
         | "token-plan.maas.qwencloudapi.com" => Some(ALIBABA_PLAN_MODELS),
         "tokenhub.tencentmaas.com" if under_path(path, "/plan") => Some(TENCENT_CHINA_PLAN_MODELS),
-        "tokenhub-intl.tencentmaas.com" if under_path(path, "/plan") => Some(TENCENT_ENTERPRISE_INTL_PLAN_MODELS),
+        "tokenhub-intl.tencentmaas.com" | "tokenhub-intl.tencentcloudmaas.com" if under_path(path, "/plan") => Some(TENCENT_ENTERPRISE_INTL_PLAN_MODELS),
         "api.modelarts-maas.com" if under_path(path, "/plan") => Some(HUAWEICLOUD_PLAN_MODELS),
         _ => None,
     }

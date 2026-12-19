@@ -70,6 +70,25 @@ impl Account {
         Ok(Self { jwt, identity })
     }
 
+    /// ZCode 浏览器授权连接：使用授权结果中的 `zcode_token`（JWT）查询礼包与生效套餐。
+    pub(crate) fn from_browser(session: &crate::zcode_browser_auth::Session) -> Result<Self, Outcome> {
+        if crate::validation::isolated() {
+            return Err(Outcome::new(
+                State::Unauthorized,
+                "隔离验收不读取真实登录或请求官方签到接口",
+            ));
+        }
+        let jwt = session.zcode_token.trim();
+        if jwt.is_empty() {
+            return Err(Outcome::new(
+                State::Unsupported,
+                "此 ZCode 浏览器授权未包含礼包会话令牌，请在 ZCode 客户端登录或重新授权",
+            ));
+        }
+        let identity = crate::zcode_quota::browser_zcode_identity(session.family(), jwt);
+        Ok(Self { jwt: jwt.to_string(), identity })
+    }
+
     pub(crate) fn identity(&self) -> &str {
         &self.identity
     }

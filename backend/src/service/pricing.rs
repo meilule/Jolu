@@ -436,7 +436,7 @@ mod tests {
     fn fresher_models_dev_entry_is_not_overwritten_by_stale_builtin_in_catalog_view() {
         use crate::gateway::models_dev::{CachedCatalog, ModelCost, ModelMeta};
         let conn = crate::db::open(std::path::Path::new(":memory:")).unwrap();
-        let after_verified = chrono::NaiveDate::from_ymd_opt(2026, 12, 7)
+        let after_verified = chrono::NaiveDate::from_ymd_opt(2026, 12, 20)
             .unwrap()
             .and_hms_opt(12, 0, 0)
             .unwrap()

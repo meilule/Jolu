@@ -660,6 +660,10 @@ fn identity_of(family: &str, kind: TokenKind, token: &str) -> String {
     format!("{:x}", digest.finalize())
 }
 
+pub(crate) fn browser_zcode_identity(family: &str, token: &str) -> String {
+    identity_of(family, TokenKind::ZcodeJwt, token)
+}
+
 pub(crate) fn account_identity() -> Result<String, QuotaState> {
     if crate::validation::isolated() {
         return Err(QuotaState::Unauthorized { reason: "隔离验证模式不读取真实 ZCode 登录".into() });
@@ -838,10 +842,18 @@ pub(crate) fn local_zcode_account_quota() -> QuotaState {
     }
 }
 
-/// BigModel 官方设备流返回的独立业务 token；不读取原工具登录文件。
-/// 设备流只申请 `provider=bigmodel`，因此这里保持仅中国站。
+/// ZCode 浏览器设备流授权的独立额度查询；不读取原工具登录文件。
+/// 按账号家族分流：`zai`（国际版）使用 `zcode_token` 查 `zcode.z.ai` 余额，
+/// `bigmodel`（国内版）使用 `access_token` 查 BigModel 个人套餐与监控额度。
 pub(crate) fn authorized_quota(session: &crate::zcode_browser_auth::Session) -> QuotaState {
     if crate::validation::isolated() { return QuotaState::Unauthorized { reason: "隔离验收不查询真实 ZCode 授权".into() }; }
+    if session.family() == crate::zcode_browser_auth::FAMILY_ZAI {
+        let token = session.zcode_token.trim();
+        if token.is_empty() {
+            return QuotaState::Unauthorized { reason: "ZCode 国际版授权缺少账号令牌，请重新授权".into() };
+        }
+        return query_zcode_plan_balance(token, session.account.clone(), || true);
+    }
     query_personal(&session.access_token, session.account.clone(), || true)
 }
 

@@ -92,7 +92,7 @@ pub fn run_update(agent_id: &str) -> Result<AgentUpdateResult, String> {
         let installed = desktop::detect_installed(spec.desktop)
             .ok_or_else(|| format!("未在本机检测到 {} 客户端，无法执行更新", spec.name))?;
         let before_version = Some(installed.version.clone());
-        let (plan, note, _) = resolve_desktop_plan(&installed, &home);
+        let (plan, note, _) = resolve_desktop_plan(spec, &installed, &home);
         let plan = plan.ok_or_else(|| format!("{} 暂不支持一键更新：{}", spec.name, note))?;
         let (latest_before, _) = fetch_latest_cached(&plan.source, &home);
         let output = execute_update_argv(&plan)?;

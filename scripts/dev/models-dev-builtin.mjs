@@ -5,7 +5,7 @@
 import { readFile, writeFile } from "node:fs/promises"
 import { resolve } from "node:path"
 
-const VENDORS = ["anthropic", "openai", "google", "deepseek", "moonshotai", "zhipuai", "zai", "xai", "alibaba", "minimax", "mistral"]
+const VENDORS = ["anthropic", "openai", "google", "deepseek", "moonshotai", "zhipuai", "zai", "xai", "alibaba", "minimax", "mistral", "cohere", "xiaomi", "volcengine", "stepfun"]
 const LEVELS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 
 function parseCost(cost) {
@@ -34,7 +34,7 @@ function parseCost(cost) {
       })
     }
   }
-  if (cost.context_over_200k && typeof cost.context_over_200k === "object" && !tiers.some((t) => t.above === 200000)) {
+  if (!tiers.length && cost.context_over_200k && typeof cost.context_over_200k === "object") {
     const t = cost.context_over_200k
     tiers.push({
       above: 200000,

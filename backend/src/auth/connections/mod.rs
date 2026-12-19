@@ -483,7 +483,7 @@ pub fn prepare_new(mut c: NewConnection) -> Result<NewConnection, String> {
     if c.platform=="opencode" {
         if c.kind!="api" {return Err("OpenAI 订阅请从 OpenCode 本机登录获取".into())}
         if !matches!(c.service.as_deref(),Some("opencode-go"|"openai-compatible")){return Err("请选择 OpenCode 模型服务".into())}
-        if c.service.as_deref()==Some("opencode-go") && c.base_url.as_deref()!=Some("https://opencode.ai/zen/go/v1"){return Err("OpenCode Go 必须使用所选服务的官方地址".into())}
+        if c.service.as_deref()==Some("opencode-go") && !matches!(c.base_url.as_deref(), Some("https://opencode.ai/zen/go/v1" | "https://opencode.ai/inference/go/openai/v1" | "https://opencode.ai/inference/go/v1")){return Err("OpenCode Go 必须使用所选服务的官方地址".into())}
         if c.secret.as_deref().is_none_or(|s|s.trim().is_empty()){return Err("请填写 API Key".into())}
     } else { c.service=None; }
     if let Some(ref raw_supported) = c.supported_protocols {

@@ -130,11 +130,15 @@ pub fn pool_slug_for(platform: &str, base_url: Option<&str>, fallback: Option<&s
                 ("127.0.0.1" | "localhost", Some(1234)) => Some("lmstudio"),
                 ("127.0.0.1" | "localhost", Some(11434)) => Some("ollama"),
                 ("api.deepseek.com" | "deepseek.com", _) => Some("deepseek"),
-                ("api.moonshot.cn" | "api.moonshot.ai" | "moonshot.cn", _) => Some("kimi"),
-                ("api.minimax.chat" | "api.minimaxi.com", _) => Some("minimax"),
+                ("api.moonshot.cn" | "api.moonshot.ai" | "moonshot.cn" | "api.kimi.com" | "api.kimi.ai", _) => Some("kimi"),
+                ("api.minimax.chat" | "api.minimaxi.com" | "api.minimax.cn" | "api.minimax.io", _) => Some("minimax"),
                 (h, _) if h == "api.modelarts-maas.com" || (h.starts_with("api-") && h.ends_with(".modelarts-maas.com")) => Some("codearts"),
-                ("api.stepfun.com", _) => Some("stepfun"),
+                ("api.stepfun.com" | "api.stepfun.ai", _) => Some("stepfun"),
                 ("dashscope.aliyuncs.com" | "dashscope-intl.aliyuncs.com", _) => Some("qwen"),
+                (h, _) if h == "api.xiaomimimo.com" || h.ends_with(".xiaomimimo.com") => Some("mimo"),
+                ("api.x.ai" | "cli-chat-proxy.grok.com", _) => Some("grok"),
+                ("api.trae.cn" | "trae-api-cn.mchost.guru" | "coresg-normal.trae.ai" | "core-normal.traeapi.us", _) => Some("trae"),
+                ("generativelanguage.googleapis.com", _) => Some("gemini"),
                 ("openrouter.ai", _) => Some("openrouter"),
                 ("api.together.xyz", _) => Some("together"),
                 ("api.fireworks.ai", _) => Some("fireworks"),
@@ -650,5 +654,10 @@ mod tests {
             pool_slug_for("custom", Some("https://api.modelarts-maas.com/plan/v2"), None),
             "codearts"
         );
+        assert_eq!(pool_slug_for("custom", Some("https://token-plan-cn.xiaomimimo.com/v1"), None), "mimo");
+        assert_eq!(pool_slug_for("custom", Some("https://api.x.ai/v1"), None), "grok");
+        assert_eq!(pool_slug_for("custom", Some("https://api.trae.cn/v1"), None), "trae");
+        assert_eq!(pool_slug_for("custom", Some("https://api.kimi.com/coding/v1"), None), "kimi");
+        assert_eq!(pool_slug_for("custom", Some("https://api.minimax.io/v1"), None), "minimax");
     }
 }

@@ -35,15 +35,15 @@ fn now_ms() -> u64 {
 pub fn usd_cny(client: &reqwest::blocking::Client) -> ExchangeRate {
     if let Ok(guard) = CACHE.lock() {
         if let Some((rate, at)) = guard.as_ref() {
-            if now_ms() - at < CACHE_TTL_MS {
+            if now_ms().saturating_sub(*at) < CACHE_TTL_MS {
                 return rate.clone();
             }
         }
     }
     let last = LAST_ATTEMPT_MS.load(Ordering::Relaxed);
     let now = now_ms();
-    if now - last < 10 * 60 * 1000 {
-        // 刚失败过：直接用兜底，不要每个请求都打一次超时
+    if now.saturating_sub(last) < 10 * 60 * 1000 {
+        // 刚失败过：优先复用旧的真实汇率，没有则返回兜底价，避免重复触发超时
         if let Ok(guard) = CACHE.lock() {
             if let Some((rate, _)) = guard.as_ref() {
                 return rate.clone();
@@ -63,11 +63,13 @@ pub fn usd_cny(client: &reqwest::blocking::Client) -> ExchangeRate {
         }
         Err(error) => {
             eprintln!("[汇率] 拉取失败，使用内置参考价：{error}");
-            let rate = fallback_rate();
-            if let Ok(mut guard) = CACHE.lock() {
-                *guard = Some((rate.clone(), now));
+            // 失败不写入 24h CACHE，保持 10 分钟冷却后自动重试；若此前已有真实缓存则继续兜底返回。
+            if let Ok(guard) = CACHE.lock() {
+                if let Some((rate, _)) = guard.as_ref() {
+                    return rate.clone();
+                }
             }
-            rate
+            fallback_rate()
         }
     }
 }

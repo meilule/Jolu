@@ -255,8 +255,8 @@ fn error_json(status: StatusCode, message: &str) -> Response {
 /// 名称取自设计稿（Jolu.pen 模块 J 连接池卡片），不得凭空增删。
 pub(crate) fn builtin_subscription_models(platform: &str) -> &'static [&'static str] {
     match platform {
-        "claude" => &["claude-sonnet-5", "claude-opus-5"],
-        "codex" | "opencode" => &["gpt-5.5", "gpt-5-codex"],
+        "claude" => &["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5"],
+        "codex" | "opencode" => &["gpt-6.3-astra", "gpt-6.2-sol", "gpt-5.3-codex"],
         _ => &[],
     }
 }
@@ -580,7 +580,7 @@ async fn fetch_entry_models(
         }
     } else if matches!(
         entry.platform.as_str(),
-        "codex" | "grok" | "gemini" | "zcode" | "croli" | "mimo" | "minimax" | "codearts"
+        "codex" | "grok" | "gemini" | "zcode" | "croli" | "mimo" | "minimax" | "codearts" | "antigravity"
     ) && connected(&entry.status)
     {
         fetch_cached_subscription_models(deps, entry, now).await
@@ -998,7 +998,7 @@ mod tests {
             .iter().map(|m| m["id"].as_str().unwrap()).collect();
         assert!(ids.contains(&"kimi/kimi-k2"), "{ids:?}");
         assert!(ids.contains(&"kimi/kimi-k2-turbo"), "{ids:?}");
-        assert!(ids.contains(&"claude/claude-sonnet-5"), "订阅连接用内置清单：{ids:?}");
+        assert!(ids.contains(&"claude/claude-sonnet-5-5"), "订阅连接用内置清单：{ids:?}");
         let unavailable = value["unavailable"].as_array().unwrap();
         assert_eq!(unavailable.len(), 1, "拉取失败的连接要单独标出：{body}");
         assert_eq!(unavailable[0], "dead");

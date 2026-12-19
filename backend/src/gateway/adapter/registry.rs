@@ -62,6 +62,9 @@ pub(crate) fn check_protocol_support(platform: &str, protocol: CallerProtocol) -
         "codex" | "opencode" if protocol == CallerProtocol::Anthropic => {
             Err(error_response(StatusCode::BAD_REQUEST, "Codex 订阅只服务 OpenAI 协议请求"))
         }
+        "grok" if protocol == CallerProtocol::Anthropic => {
+            Err(error_response(StatusCode::BAD_REQUEST, "Grok 订阅支持 Chat / Responses 协议"))
+        }
         "claude" if protocol != CallerProtocol::Anthropic => {
             Err(error_response(StatusCode::BAD_REQUEST, "Claude 订阅当前只服务 Anthropic Messages 协议请求"))
         }

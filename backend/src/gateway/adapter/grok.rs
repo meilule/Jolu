@@ -182,8 +182,8 @@ pub(crate) async fn forward(
     if resp.status() == StatusCode::UNAUTHORIZED {
         if let Ok(fresh) = token_at_with_force(&deps, &entry.connection_id, ISSUER, true).await {
             target.secret = Some(fresh);
-            return super::direct::forward(
-                deps,
+            let retried = super::direct::forward(
+                deps.clone(),
                 &target,
                 model.into(),
                 Method::POST,
@@ -192,6 +192,15 @@ pub(crate) async fn forward(
                 body,
             )
             .await;
+            if retried.status().is_success() {
+                if let Ok(conn) = deps.db.lock() {
+                    let _ = conn.execute(
+                        "UPDATE connections SET status = 'connected' WHERE id = ?1 AND status = 'invalid'",
+                        [&entry.connection_id],
+                    );
+                }
+            }
+            return retried;
         }
     }
     resp

@@ -194,10 +194,10 @@ pub(super) fn cached_route(
     let value: Value = serde_json::from_str(&text).ok()?;
     let route: ModelRoute = serde_json::from_value(value["routes"].get(model)?.clone()).ok()?;
     if !FUNCTIONS.contains(&route.function.as_str())
-        || route
-            .model_name
-            .as_deref()
-            .is_some_and(|s| !identifier(s) || !s.ends_with("__dev"))
+        || route.model_name.as_deref().is_some_and(|s| {
+            !identifier(s)
+                || !(s.ends_with("__dev") || (route.max_base.is_some() && s.ends_with("__max")))
+        })
         || route.max_tokens == Some(0)
         || route
             .reasoning
@@ -938,5 +938,54 @@ mod tests {
             .unwrap();
         assert!(cached.is_none());
         task.abort();
+    }
+
+    #[test]
+    fn cached_route_accepts_max_derived_model_and_rejects_unmarked_max_suffix() {
+        let deps = crate::proxy::test_support::bare_deps();
+        let _selected = insert(&deps, "trae-max-cache");
+        let conn = deps.db.lock().unwrap();
+        let (secret, edition, _) = super::super::trae::bound(&conn, "trae-max-cache").unwrap();
+        let payload = json!({
+            "credential_hash": credential_hash(&secret),
+            "edition": edition,
+            "fetched_ms": chrono::Utc::now().timestamp_millis(),
+            "models": ["claude-sonnet-5-5", "claude-sonnet-5-5-max", "bad-model"],
+            "routes": {
+                "claude-sonnet-5-5": {
+                    "function": "chat_v3",
+                    "model_name": "claude-sonnet-5-5__dev",
+                    "max_tokens": 64000,
+                    "images": true,
+                    "reasoning": []
+                },
+                "claude-sonnet-5-5-max": {
+                    "function": "chat_v3",
+                    "model_name": "claude-sonnet-5-5__max",
+                    "max_tokens": 64000,
+                    "images": true,
+                    "reasoning": [],
+                    "max_base": "claude-sonnet-5-5",
+                    "max_window": 1000000
+                },
+                "bad-model": {
+                    "function": "chat_v3",
+                    "model_name": "bad-model__max",
+                    "max_tokens": 64000,
+                    "images": false,
+                    "reasoning": []
+                }
+            }
+        });
+        conn.execute(
+            "UPDATE connections SET models_json=?1 WHERE id='trae-max-cache'",
+            [payload.to_string()],
+        )
+        .unwrap();
+        let dev = cached_route(&conn, "trae-max-cache", "claude-sonnet-5-5").expect("dev route valid");
+        assert_eq!(dev.model_name.as_deref(), Some("claude-sonnet-5-5__dev"));
+        let max = cached_route(&conn, "trae-max-cache", "claude-sonnet-5-5-max").expect("max route valid");
+        assert_eq!(max.model_name.as_deref(), Some("claude-sonnet-5-5__max"));
+        assert!(cached_route(&conn, "trae-max-cache", "bad-model").is_none(), "非 Max 派生模型不得使用 __max 路由");
     }
 }

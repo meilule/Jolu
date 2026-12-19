@@ -580,3 +580,22 @@ test("华为云码道国际版提供国际站独立端点，切换版本时同�
   assert.equal(catalog.modeAfterPlatformSwitch(cn, providerEntry("claude"), "apiKey"), "subscription")
   assert.equal(catalog.modeAfterPlatformSwitch(cn, providerEntry("opencode"), "subscription"), "apiKey")
 })
+
+test("阶段 A 回归：qwen 用量筛选、OpenRouter 余额标注、腾讯云国际新域名与新套餐模型", () => {
+  assert.equal(providerName("qwen"), "Qwen Code")
+  const usageOpts = catalog.usagePlatformOptions()
+  assert.equal(usageOpts.find((o) => o.value === "qwen")?.label, "Qwen Code")
+
+  assert.deepEqual(catalog.entryCapabilityTags(providerEntry("openrouter")), ["余额查询"])
+  assert.equal(catalog.quotaSupportFor(providerEntry("openrouter"), "https://openrouter.ai/api"), "balance")
+
+  assert.equal(catalog.quotaExtrasKindForUrl("https://tokenhub-intl.tencentcloudmaas.com/plan/v3"), "tencent")
+  assert.equal(
+    catalog.connectionProviderId({ platformId: "custom", baseUrl: "https://tokenhub-intl.tencentcloudmaas.com/plan/v3" }),
+    "tencent-cloud",
+  )
+
+  assert.ok(catalog.presetModelsFor(providerEntry("tencent-cloud"), "https://tokenhub.tencentmaas.com/plan/v3").includes("minimax-m4"))
+  assert.ok(catalog.presetModelsFor(providerEntry("volcengine"), "https://ark.cn-beijing.volces.com/api/coding/v3").includes("deepseek-v4.1-flash-1214"))
+  assert.ok(catalog.presetModelsFor(providerEntry("codearts"), "https://api.modelarts-maas.com/plan/v2").includes("openpangu-2.0-pro"))
+})

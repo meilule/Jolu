@@ -343,6 +343,7 @@ fn read_cache(path: &PathBuf) -> Option<CachedCatalog> {
 const PREFERRED_VENDORS: &[&str] = &[
     "anthropic", "openai", "google", "deepseek", "xai",
     "moonshotai", "zai", "zhipuai", "alibaba", "minimax", "mistral", "cohere",
+    "xiaomi", "volcengine", "stepfun",
 ];
 
 fn is_membership_vendor(vendor: &str) -> bool {
@@ -391,8 +392,8 @@ fn parse_cost(cost: Option<&Value>, membership_vendor: bool) -> Option<ModelCost
             });
         }
     }
-    if let Some(tmap) = obj.get("context_over_200k").and_then(Value::as_object) {
-        if !tiers.iter().any(|t| t.above == 200_000) {
+    if tiers.is_empty() {
+        if let Some(tmap) = obj.get("context_over_200k").and_then(Value::as_object) {
             tiers.push(ModelCostTier {
                 above: 200_000,
                 input: num(tmap, "input").unwrap_or(base_input),
@@ -586,5 +587,28 @@ mod tests {
         let loaded = read_cache(&path).unwrap();
         assert_eq!(loaded.models["glm-5.3"].context_window, 200_000);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn parse_cost_does_not_inject_200k_when_explicit_tiers_present() {
+        let raw = serde_json::json!({
+            "input": 8.0,
+            "output": 40.0,
+            "cache_read": 0.4,
+            "tiers": [{
+                "tier": { "type": "context", "size": 272000 },
+                "input": 16.0,
+                "output": 60.0,
+                "cache_read": 0.8
+            }],
+            "context_over_200k": {
+                "input": 16.0,
+                "output": 60.0,
+                "cache_read": 0.8
+            }
+        });
+        let cost = parse_cost(Some(&raw), false).expect("cost should parse");
+        assert_eq!(cost.tiers.len(), 1);
+        assert_eq!(cost.tiers[0].above, 272_000);
     }
 }

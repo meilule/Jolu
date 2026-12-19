@@ -830,23 +830,14 @@ fn compute_tariff_cost(
     let write_5m_unit = eff_write.unwrap_or(eff_input);
     let write_1h_unit = eff_write_1h.unwrap_or(write_5m_unit);
 
-    let cost = if tariff.is_gemini {
-        let ordinary_input = fresh_input + tool;
-        let total_output = output + extra_reasoning.unwrap_or(0);
-        (ordinary_input as f64 * eff_input
-            + cache_read as f64 * eff_read
-            + cache_write_5m as f64 * write_5m_unit
-            + cache_write_1h as f64 * write_1h_unit
-            + total_output as f64 * eff_output)
-            / 1_000_000.0
-    } else {
-        (fresh_input as f64 * eff_input
-            + output as f64 * eff_output
-            + cache_read as f64 * eff_read
-            + cache_write_5m as f64 * write_5m_unit
-            + cache_write_1h as f64 * write_1h_unit)
-            / 1_000_000.0
-    };
+    let ordinary_input = if tariff.is_gemini { fresh_input + tool } else { fresh_input };
+    let total_output = output + extra_reasoning.unwrap_or(0);
+    let cost = (ordinary_input as f64 * eff_input
+        + cache_read as f64 * eff_read
+        + cache_write_5m as f64 * write_5m_unit
+        + cache_write_1h as f64 * write_1h_unit
+        + total_output as f64 * eff_output)
+        / 1_000_000.0;
 
     let applied = AppliedPrice {
         input: eff_input,
@@ -862,7 +853,7 @@ fn compute_tariff_cost(
         billing_mode: billing_mode.as_str().into(),
         long_context,
         off_peak,
-        reasoning_billed: tariff.is_gemini && extra_reasoning.is_some(),
+        reasoning_billed: extra_reasoning.is_some(),
         tool_billed: tariff.is_gemini,
     };
 
@@ -1451,8 +1442,8 @@ mod tests {
     fn fresher_models_dev_overrides_builtin_prices_while_preserving_special_rules() {
         use crate::gateway::models_dev::{ModelCost, ModelMeta};
         let db = crate::db::open(std::path::Path::new(":memory:")).unwrap();
-        let after_verified = at_utc(2026, 12, 7, 12).timestamp_millis();
-        let same_day = at_utc(2026, 11, 3, 23).timestamp_millis();
+        let after_verified = at_utc(2026, 12, 20, 12).timestamp_millis();
+        let same_day = at_utc(2026, 12, 19, 23).timestamp_millis();
 
         let fresh_catalog = Arc::new(CachedCatalog {
             fetched_ms: after_verified,
@@ -1705,5 +1696,133 @@ mod tests {
         assert!((rollup("gemini", 1_000_000) - 2.0 * output_only).abs() < 1e-6);
         assert!((rollup("opencode", 1_000_000) - output_only).abs() < 1e-6, "OpenCode 聚合也不能重复计思考");
         assert!((rollup("zcode", 1_000_000) - output_only).abs() < 1e-6);
+    }
+
+    #[test]
+    fn qwen_reasoning_tokens_are_billed_in_row_and_rollup_pricing() {
+        let db = crate::db::open(std::path::Path::new(":memory:")).unwrap();
+        let mut resolver = PriceResolver::load(&db);
+        let at = at_utc(2026, 12, 19, 12);
+        let base = resolver.price_request(&PriceRequest {
+            platform: "qwen",
+            model: Some("qwen4-max"),
+            upstream_model: None,
+            served_model: None,
+            connection_id: None,
+            input_semantics: "excludes_cache",
+            input: Some(0),
+            output: Some(1_000_000),
+            cache_read: Some(0),
+            cache_write: Some(0),
+            cache_write_1h: 0,
+            reasoning: 0,
+            tool: 0,
+            at,
+        });
+        let with_reasoning = resolver.price_request(&PriceRequest {
+            platform: "qwen",
+            model: Some("qwen4-max"),
+            upstream_model: None,
+            served_model: None,
+            connection_id: None,
+            input_semantics: "excludes_cache",
+            input: Some(0),
+            output: Some(1_000_000),
+            cache_read: Some(0),
+            cache_write: Some(0),
+            cache_write_1h: 0,
+            reasoning: 1_000_000,
+            tool: 0,
+            at,
+        });
+        assert!(with_reasoning.applied.as_ref().unwrap().reasoning_billed);
+        assert!((with_reasoning.cost.unwrap() - 2.0 * base.cost.unwrap()).abs() < 1e-6);
+        let rollup_base = resolver
+            .resolve_spec(None, "qwen", Some("qwen4-max"), None, None)
+            .rollup_cost(at, 0, 0, 1_000_000, 0, 0, 0, 0, 0)
+            .unwrap()
+            .0;
+        let rollup_with = resolver
+            .resolve_spec(None, "qwen", Some("qwen4-max"), None, None)
+            .rollup_cost(at, 0, 0, 1_000_000, 0, 0, 0, 1_000_000, 0)
+            .unwrap()
+            .0;
+        assert!((rollup_with - 2.0 * rollup_base).abs() < 1e-6);
+    }
+
+    #[test]
+    fn dec_2026_flagships_and_haiku_long_context_resolve_from_builtin_table() {
+        let db = crate::db::open(std::path::Path::new(":memory:")).unwrap();
+        let mut resolver = PriceResolver::load(&db);
+        let at = at_utc(2026, 12, 19, 12);
+        for (platform, model, exp_in, exp_out) in [
+            ("codex", "gpt-6.3-astra", 8.0, 40.0),
+            ("claude", "claude-fable-5-2", 8.0, 40.0),
+            ("gemini", "gemini-helium", 1.5, 7.5),
+            ("zcode", "glm-5.4", 1.4, 4.4),
+            ("minimax", "MiniMax-M4", 0.8, 3.1),
+        ] {
+            let res = resolver.price_request(&PriceRequest {
+                platform,
+                model: Some(model),
+                upstream_model: None,
+                served_model: None,
+                connection_id: None,
+                input_semantics: "excludes_cache",
+                input: Some(1_000),
+                output: Some(1_000),
+                cache_read: Some(0),
+                cache_write: Some(0),
+                cache_write_1h: 0,
+                reasoning: 0,
+                tool: 0,
+                at,
+            });
+            let applied = res.applied.unwrap_or_else(|| panic!("{model} 应命中内置定价"));
+            assert!((applied.input - exp_in).abs() < 1e-6, "{model} input");
+            assert!((applied.output - exp_out).abs() < 1e-6, "{model} output");
+        }
+        // GPT-6.3 Astra >272K 触发 2× input / 1.5× output 长上下文计价
+        let long_gpt = resolver.price_request(&PriceRequest {
+            platform: "codex",
+            model: Some("gpt-6.3-astra"),
+            upstream_model: None,
+            served_model: None,
+            connection_id: None,
+            input_semantics: "excludes_cache",
+            input: Some(300_000),
+            output: Some(1_000),
+            cache_read: Some(0),
+            cache_write: Some(0),
+            cache_write_1h: 0,
+            reasoning: 0,
+            tool: 0,
+            at,
+        });
+        let applied_gpt = long_gpt.applied.unwrap();
+        assert!(applied_gpt.long_context);
+        assert!((applied_gpt.input - 16.0).abs() < 1e-6);
+        assert!((applied_gpt.output - 60.0).abs() < 1e-6);
+        // Claude Haiku 5.5 >100K 触发 5× 长上下文计价
+        let long_haiku = resolver.price_request(&PriceRequest {
+            platform: "claude",
+            model: Some("claude-haiku-5-5"),
+            upstream_model: None,
+            served_model: None,
+            connection_id: None,
+            input_semantics: "excludes_cache",
+            input: Some(120_000),
+            output: Some(1_000),
+            cache_read: Some(0),
+            cache_write: Some(0),
+            cache_write_1h: 0,
+            reasoning: 0,
+            tool: 0,
+            at,
+        });
+        let applied = long_haiku.applied.unwrap();
+        assert!(applied.long_context);
+        assert!((applied.input - 0.5).abs() < 1e-6);
+        assert!((applied.output - 2.5).abs() < 1e-6);
     }
 }

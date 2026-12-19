@@ -3,7 +3,7 @@
 //! 规则：
 //! - 仅在全局 `auto_checkin_enabled = true` 且非隔离验收环境时执行；
 //! - 只对 `auto_checkin = 1` 且未暂停的可手动签到版本（`workbuddy:cn`、`qoder:cn`、
-//!   `qoder:global`、`trae:cn`）执行查询与就绪领取；
+//!   `qoder:global`、`trae:cn`、`minimax:cn`、`minimax:global`、`codearts:cn`、`croli:main`）执行查询与就绪领取；
 //! - ZCode 因需要客户端/浏览器人机验证（3007），绝不自动提交代领，仅保留只读查询；
 //! - 每个日期档位（`startup`、`00:05`、`10:05`）进程内去重，不重复触发。
 
@@ -28,7 +28,12 @@ pub fn due_slot(date: &str, hour: u32, minute: u32, ran: &HashSet<String>) -> Op
 fn claimable_edition(platform: &str, edition: Option<&str>) -> bool {
     matches!(
         (platform, edition.unwrap_or_default()),
-        ("workbuddy", "cn") | ("qoder", "cn" | "global") | ("trae", "cn") | ("codearts", "cn") | ("croli", "main")
+        ("workbuddy", "cn")
+            | ("qoder", "cn" | "global")
+            | ("trae", "cn")
+            | ("minimax", "cn" | "global")
+            | ("codearts", "cn")
+            | ("croli", "main")
     )
 }
 
@@ -138,6 +143,8 @@ mod tests {
         assert!(claimable_edition("trae", Some("cn")));
         assert!(claimable_edition("qoder", Some("global")));
         assert!(claimable_edition("workbuddy", Some("cn")));
+        assert!(claimable_edition("minimax", Some("cn")));
+        assert!(claimable_edition("minimax", Some("global")));
         assert!(claimable_edition("codearts", Some("cn")));
         assert!(claimable_edition("croli", Some("main")));
         assert!(!claimable_edition("codearts", Some("global")));
