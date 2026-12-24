@@ -87,6 +87,12 @@ test("压缩只对 Claude Code / Codex 会话开放（P4 审计 §3.2）", async
   for (const platform of ["zcode", "opencode", "qoder", "kimi", "pi", "dsh", "antigravity"]) assert.equal(canCompress(platform), false, platform)
 })
 
+test("继续入口对 Claude Code / Codex / Antigravity 开放", async () => {
+  const { canContinue } = await import("./sessionThreads.ts")
+  for (const platform of ["claude", "codex", "antigravity"]) assert.equal(canContinue(platform), true, platform)
+  for (const platform of ["zcode", "opencode", "qoder", "kimi", "pi", "dsh"]) assert.equal(canContinue(platform), false, platform)
+})
+
 test("Antigravity 等不提供 cache_write 的平台仍正确汇总顶部统计，无标题时剥掉 native 前缀", async () => {
   const { sessionTitle } = await import("./sessionThreads.ts")
   const agy = { ...item("native:antigravity:ccs-337fd115:a52d96ef-f771", "D:/develop/Jolu", 3, [20, 80, null, 10]), platform: "antigravity" }

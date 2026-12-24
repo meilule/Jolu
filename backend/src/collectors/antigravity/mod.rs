@@ -50,8 +50,13 @@ pub fn discover_roots(home: &Path) -> Vec<Root> {
     }
     candidates.push((
         "default".into(),
-        "Antigravity CLI".into(),
+        "Antigravity".into(),
         home.join(".gemini").join("antigravity"),
+    ));
+    candidates.push((
+        "cli".into(),
+        "Antigravity CLI".into(),
+        home.join(".gemini").join("antigravity-cli"),
     ));
 
     let ccs_root = home.join(".cc-switch").join("agy");

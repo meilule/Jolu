@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
 use super::source::{read_cwd, source_files};
 
@@ -18,8 +18,38 @@ pub(crate) fn tool_command(platform: &str) -> Option<(&'static str, &'static [&'
     match platform {
         "claude" => Some(("claude", &["--resume"])),
         "codex" => Some(("codex", &["resume"])),
+        "antigravity" => Some(("agy", &["--resume"])),
         _ => None,
     }
+}
+
+/// Antigravity 入库 ID 带 `native:antigravity:<instance>:` 前缀，传给 `agy --resume` 时需剥离出末尾会话 UUID
+fn cli_session_id<'a>(platform: &str, session_id: &'a str) -> &'a str {
+    if platform == "antigravity" {
+        session_id.rsplit(':').next().unwrap_or(session_id)
+    } else {
+        session_id
+    }
+}
+
+fn resolve_cwd(conn: &Connection, platform: &str, session_id: &str) -> rusqlite::Result<Option<String>> {
+    // Antigravity 的 cwd 来自 conversation_summaries.db 并已落入 sessions 表，transcript.jsonl 本身不带 cwd 字段
+    if platform == "antigravity" {
+        let mut stmt = conn.prepare_cached(
+            "SELECT cwd FROM sessions WHERE platform = ?1 AND session_id = ?2",
+        )?;
+        let cwd = stmt
+            .query_row([platform, session_id], |row| row.get::<_, Option<String>>(0))
+            .optional()?
+            .flatten()
+            .filter(|value| !value.trim().is_empty());
+        return Ok(cwd);
+    }
+    let files = source_files(conn)?;
+    Ok(files
+        .get(&(platform.to_string(), session_id.to_string()))
+        .filter(|p| p.exists())
+        .and_then(|p| read_cwd(p)))
 }
 
 /// 在 PATH 里找可执行文件（Windows 按 PATHEXT 补扩展名）
@@ -46,9 +76,9 @@ pub(crate) fn safe_id(id: &str) -> bool {
 }
 
 pub fn continue_check(conn: &Connection, platform: &str, session_id: &str) -> rusqlite::Result<ContinueCheck> {
-    let files = source_files(conn)?;
-    let cwd = files.get(&(platform.to_string(), session_id.to_string())).filter(|p| p.exists()).and_then(|p| read_cwd(p));
-    let supported = tool_command(platform).is_some() && safe_id(session_id);
+    let cwd = resolve_cwd(conn, platform, session_id)?;
+    let target_id = cli_session_id(platform, session_id);
+    let supported = tool_command(platform).is_some() && safe_id(target_id);
     Ok(ContinueCheck {
         supported,
         tool_found: tool_command(platform).is_some_and(|(name, _)| find_executable(name).is_some()),
@@ -66,7 +96,8 @@ pub fn continue_session(conn: &Connection, platform: &str, session_id: &str) -> 
     }
     let dir = check.cwd.filter(|_| check.cwd_accessible).ok_or("项目目录不可访问")?;
     let exe = find_executable(name).ok_or_else(|| format!("未检测到 {name} 命令，请安装或配置后重试"))?;
-    let mut command = continue_command(&exe, args, session_id, &dir);
+    let target_id = cli_session_id(platform, session_id);
+    let mut command = continue_command(&exe, args, target_id, &dir);
     command.spawn().map(|_| ()).map_err(|e| format!("打开 {name} 失败：{e}"))
 }
 
@@ -167,5 +198,32 @@ mod tests {
         let env = command.get_envs().find(|(k, _)| k.to_string_lossy().eq_ignore_ascii_case("NoDefaultCurrentDirectoryInExePath"));
         assert_eq!(env.and_then(|(_, v)| v).map(|v| v.to_string_lossy().into_owned()).as_deref(), Some("1"), "子进程不再从当前目录找命令");
         assert_eq!(command.get_current_dir(), Some(Path::new(r"D:\untrusted\repo")), "仍在项目目录里运行");
+    }
+
+    #[test]
+    fn antigravity_continue_check_strips_prefix_and_reads_session_cwd() {
+        let conn = crate::db::open(Path::new(":memory:")).unwrap();
+        let dir = std::env::temp_dir().join(format!("jolu-agy-resume-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir_str = dir.to_string_lossy().into_owned();
+        let sid = "native:antigravity:default:d4c273b2-b25f-4ec8-a5e2-118a05c1d934";
+        conn.execute(
+            "INSERT INTO sessions(platform, session_id, cwd) VALUES('antigravity', ?1, ?2)",
+            rusqlite::params![sid, &dir_str],
+        )
+        .unwrap();
+
+        assert_eq!(tool_command("antigravity"), Some(("agy", &["--resume"][..])));
+        assert_eq!(cli_session_id("antigravity", sid), "d4c273b2-b25f-4ec8-a5e2-118a05c1d934");
+
+        let check = continue_check(&conn, "antigravity", sid).unwrap();
+        assert!(check.supported);
+        assert_eq!(check.cwd.as_deref(), Some(dir_str.as_str()));
+        assert!(check.cwd_accessible);
+
+        let unsafe_check = continue_check(&conn, "antigravity", "native:antigravity:default:bad & calc").unwrap();
+        assert!(!unsafe_check.supported);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

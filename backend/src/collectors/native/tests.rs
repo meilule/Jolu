@@ -1283,7 +1283,7 @@
     fn missing_sources_are_not_created_or_reported_connected() {
         let path = std::env::temp_dir().join(format!("missing-native-{}", std::process::id()));
         let list = sources_at(&path, &path);
-        assert_eq!(list.len(), 17);
+        assert_eq!(list.len(), 18);
         assert!(list.iter().all(|s| !s.available));
         assert!(!path.exists());
         assert!(readonly(&path.join("missing.db")).is_err());
