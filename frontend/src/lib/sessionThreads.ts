@@ -183,9 +183,9 @@ export function sinceFor(preset: TimePreset, now: Date = new Date()): number | n
   return preset === "today" ? midnight : midnight - (preset === "7d" ? 6 : 29) * 86_400_000
 }
 
-/** 只有这两个来源有可靠的命令行续聊入口 */
+/** 只有这三个来源有可靠的命令行续聊入口 */
 export function canContinue(platform: string): boolean {
-  return platform === "claude" || platform === "codex"
+  return platform === "claude" || platform === "codex" || platform === "antigravity"
 }
 
 /**

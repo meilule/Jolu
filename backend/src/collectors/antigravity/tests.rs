@@ -632,3 +632,21 @@
 
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    #[test]
+    fn discover_roots_includes_antigravity_cli_dir() {
+        let dir = std::env::temp_dir().join(format!(
+            "jolu-ag-cli-root-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        let cli_dir = dir.join(".gemini").join("antigravity-cli");
+        std::fs::create_dir_all(&cli_dir).unwrap();
+
+        let roots = discover_roots(&dir);
+        let cli = roots.iter().find(|r| r.source_id == "native:antigravity:cli");
+        assert!(cli.is_some(), "应自动发现 ~/.gemini/antigravity-cli 目录");
+        assert_eq!(cli.unwrap().path, cli_dir);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
